@@ -761,7 +761,7 @@ class TestDoctorRecallFirst(StoreFixture):
         buf = io.StringIO()
         with (
             redirect_stdout(buf),
-            mock.patch.object(admin, "_current_crontab", return_value=[]),
+            mock.patch("cairn.schedule._current_crontab", return_value=[]),
         ):
             rc = admin.doctor_main([])
         out = buf.getvalue()

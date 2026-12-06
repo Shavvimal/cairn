@@ -34,7 +34,7 @@ from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
-from . import power
+from . import power, runtime
 from .config import MAX_EMBED_SESSIONS, CairnConfig, get_config
 from .procs import run_capped
 from .qmd import (
@@ -63,11 +63,6 @@ EMBED_TIMEOUT_S = 3600
 # before 2.21. The rank decides which skipped request a running sync services.
 MODE_RANK = {"hook": 0, "light": 1, "nightly": 2, "cron": 3, "all": 4}
 EMBEDDING_MODES = ("nightly", "cron", "all")
-
-
-def _log_file() -> Path:
-    """The sync log path (under the configured ``data_root``)."""
-    return get_config().data_root / "logs" / "context-sync.log"
 
 
 def _export(source: str, *extra: str) -> list[str]:
@@ -103,7 +98,7 @@ MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate once the log passes ~5 MB
 
 def rotate_log():
     """Keep the log bounded: move the current file aside once it gets large."""
-    log_file = _log_file()
+    log_file = runtime.sync_log(get_config())
     try:
         if log_file.exists() and log_file.stat().st_size > MAX_LOG_BYTES:
             log_file.replace(log_file.with_suffix(".log.1"))
@@ -118,7 +113,7 @@ def log(msg):
     SessionEnd hook, or a manual run). Under cron stdout is not a TTY, so we do
     NOT print - that avoids the crontab's `2>&1` redirect duplicating every line.
     """
-    log_file = _log_file()
+    log_file = runtime.sync_log(get_config())
     log_file.parent.mkdir(parents=True, exist_ok=True)
     with open(log_file, "a") as f:
         f.write(msg + "\n")

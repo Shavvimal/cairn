@@ -13,7 +13,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, fields
@@ -60,23 +59,6 @@ from .qmd import (
     read_embed_stamp,
 )
 from .sync import SOURCE_COLLECTIONS
-
-_CRON_TAG = "cairn sync"  # substring used to find/replace our line idempotently
-
-
-def _cairn_invocation() -> list[str]:
-    """A PATH-independent way to invoke the ``cairn`` CLI from cron.
-
-    Prefer the installed console script's absolute path; fall back to
-    ``<python> -m cairn`` (``sys.executable`` is always absolute).
-    """
-    found = shutil.which("cairn")
-    return [found] if found else [sys.executable, "-m", "cairn"]
-
-
-def _log_file() -> Path:
-    return get_config().data_root / "logs" / "context-sync.log"
-
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -916,50 +898,6 @@ def config_main(argv: list[str] | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _current_crontab() -> list[str]:
-    """The user's current crontab lines, or ``[]`` when they simply have no crontab.
-
-    ``crontab -l`` exits non-zero both when no crontab exists yet (benign) and on
-    real failures (crontab not installed, permission denied). We treat only the
-    well-known "no crontab" case as empty and surface anything else loudly - a
-    swallowed read error would let install clobber entries or make uninstall falsely
-    report "nothing to remove".
-    """
-    try:
-        result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    except FileNotFoundError as e:
-        raise ConfigError("`crontab` command not found; cannot manage cron entries.") from e
-    if result.returncode == 0:
-        return result.stdout.strip().split("\n") if result.stdout.strip() else []
-    if "no crontab" in result.stderr.lower():
-        return []
-    raise ConfigError(
-        f"`crontab -l` failed (exit {result.returncode}): "
-        f"{result.stderr.strip() or 'unknown error'}"
-    )
-
-
-def _write_crontab(lines: list[str]) -> None:
-    subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
-
-
-def _without_cairn_lines(lines: list[str]) -> list[str]:
-    """Drop any prior cairn/context-sync cron line so re-running is idempotent."""
-    return [ln for ln in lines if _CRON_TAG not in ln and "context_sync.py" not in ln]
-
-
-def _cron_install() -> int:
-    from . import schedule
-
-    return schedule.install(get_config())
-
-
-def _cron_uninstall() -> int:
-    from . import schedule
-
-    return schedule.uninstall()
-
-
 def build_cron_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cairn cron",
@@ -986,9 +924,9 @@ def cron_main(argv: list[str] | None = None) -> int:
     args = build_cron_parser().parse_args(argv)
     try:
         if args.action == "install":
-            return _cron_install()
+            return schedule.install(get_config())
         if args.action == "uninstall":
-            return _cron_uninstall()
+            return schedule.uninstall()
         return schedule.status(get_config(), args.json)
     except ConfigError as e:
         return errors.fail(e.code, str(e), exit=2, prefix="Error: ")

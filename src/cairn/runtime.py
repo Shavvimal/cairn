@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 from pathlib import Path
 
 from .config import CairnConfig
@@ -25,6 +27,21 @@ def qmd_resources() -> tuple[Path, Path]:
     """
     config_dir, database = _qmd_locations()
     return (config_dir / "index.yml").resolve(), database.resolve()
+
+
+def cairn_invocation() -> list[str]:
+    """A PATH-independent way to invoke the ``cairn`` CLI from cron or launchd.
+
+    Prefer the installed console script's absolute path; fall back to
+    ``<python> -m cairn`` (``sys.executable`` is always absolute).
+    """
+    found = shutil.which("cairn")
+    return [found] if found else [sys.executable, "-m", "cairn"]
+
+
+def sync_log(config: CairnConfig) -> Path:
+    """The sync log path (under the configured ``data_root``)."""
+    return config.data_root / "logs" / "context-sync.log"
 
 
 def background_environment(config: CairnConfig, *, pin_agent_homes: bool = False) -> dict[str, str]:

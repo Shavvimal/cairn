@@ -84,7 +84,6 @@ _SAME_BODY_ALLOWED: dict[frozenset[str], str] = {
     frozenset(
         {"cairn.instructions:_now", "cairn.qmd:_now_iso", "cairn.sources.guards:_now"}
     ): "known copy, not yet merged",
-    frozenset({"cairn.admin:_log_file", "cairn.sync:_log_file"}): "known copy, not yet merged",
     frozenset({"cairn.routine_run:_as_text", "cairn.sync:_as_text"}): "known copy, not yet merged",
     frozenset({"cairn.frames:read_text", "cairn.verify:_read"}): "known copy, not yet merged",
     frozenset(
@@ -137,6 +136,147 @@ class TestOneBodyOneFunction(unittest.TestCase):
         self.assertFalse(
             stale,
             "remove these entries from _SAME_BODY_ALLOWED, the copies are gone:\n"
+            + "\n".join("  " + ", ".join(sorted(group)) for group in sorted(stale, key=sorted)),
+        )
+
+
+# ---------------------------------------------------------------------------
+# No import cycle
+# ---------------------------------------------------------------------------
+
+# An import inside a function counts: it hides a cycle from the interpreter, not from
+# the reader, and the two modules still cannot be understood or changed apart. An
+# import under ``if TYPE_CHECKING:`` does not count, because it never runs.
+# Each entry is one group of modules that import each other, and why it stays.
+_CYCLES_ALLOWED: dict[frozenset[str], str] = {
+    frozenset(
+        {"cairn", "cairn.cli", "cairn.export_receipt"}
+    ): "the package root re-exports cli, and export_receipt reads __version__ from the root",
+    frozenset(
+        {
+            "cairn.config",
+            "cairn.harnesses",
+            "cairn.harnesses.antigravity",
+            "cairn.harnesses.claude",
+            "cairn.harnesses.codex",
+        }
+    ): "config checks a profile's extra_args with the adapter's rules; get_harness "
+    "imports the adapters that import the package's event types",
+    frozenset({"cairn.claude_memory", "cairn.decisions"}): "known cycle, not yet removed",
+    frozenset({"cairn.exchange", "cairn.invoke"}): "known cycle, not yet removed",
+}
+
+
+def _is_type_checking(node: ast.AST) -> bool:
+    if not isinstance(node, ast.If):
+        return False
+    test = node.test
+    name = test.attr if isinstance(test, ast.Attribute) else getattr(test, "id", None)
+    return name == "TYPE_CHECKING"
+
+
+def _runtime_imports(tree: ast.AST) -> Iterator[ast.Import | ast.ImportFrom]:
+    """Every import statement that can run, at any depth."""
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            yield node
+        elif _is_type_checking(node):
+            for statement in node.orelse:  # type: ignore[attr-defined]
+                yield from _runtime_imports(ast.Module(body=[statement], type_ignores=[]))
+        else:
+            yield from _runtime_imports(node)
+
+
+def _is_package(module: str) -> bool:
+    return any(other.startswith(module + ".") for other in _modules())
+
+
+def _targets(module: str, node: ast.Import | ast.ImportFrom) -> Iterator[tuple[str, str | None]]:
+    """``(imported module, name taken from it or None)`` for the package's own modules."""
+    modules = _modules()
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            if alias.name in modules:
+                yield alias.name, None
+        return
+    base = node.module or ""
+    if node.level:
+        anchor = module.split(".") if _is_package(module) else module.split(".")[:-1]
+        anchor = anchor[: len(anchor) - (node.level - 1)]
+        base = ".".join([*anchor, base] if base else anchor)
+    for alias in node.names:
+        if f"{base}.{alias.name}" in modules:
+            yield f"{base}.{alias.name}", None
+        elif base in modules:
+            yield base, alias.name
+
+
+@cache
+def _import_graph() -> dict[str, frozenset[str]]:
+    return {
+        module: frozenset(
+            target
+            for node in _runtime_imports(tree)
+            for target, _name in _targets(module, node)
+            if target != module
+        )
+        for module, tree in _modules().items()
+    }
+
+
+def _cycles() -> set[frozenset[str]]:
+    """The groups of modules that reach each other (strongly connected components)."""
+    graph = _import_graph()
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    found: set[frozenset[str]] = set()
+
+    def visit(module: str) -> None:
+        index[module] = low[module] = len(index)
+        stack.append(module)
+        on_stack.add(module)
+        for target in sorted(graph[module]):
+            if target not in index:
+                visit(target)
+                low[module] = min(low[module], low[target])
+            elif target in on_stack:
+                low[module] = min(low[module], index[target])
+        if low[module] == index[module]:
+            group = set()
+            while True:
+                member = stack.pop()
+                on_stack.discard(member)
+                group.add(member)
+                if member == module:
+                    break
+            if len(group) > 1:
+                found.add(frozenset(group))
+
+    for module in sorted(graph):
+        if module not in index:
+            visit(module)
+    return found
+
+
+class TestNoImportCycle(unittest.TestCase):
+    def test_no_new_import_cycle(self):
+        unexpected = _cycles() - set(_CYCLES_ALLOWED)
+        self.assertFalse(
+            unexpected,
+            "these modules import each other (an import inside a function counts); move "
+            "the shared piece to the module that owns it, so the imports go one way:\n"
+            + "\n".join(
+                "  " + ", ".join(sorted(group)) for group in sorted(unexpected, key=sorted)
+            ),
+        )
+
+    def test_cycle_allowlist_has_no_stale_entry(self):
+        stale = set(_CYCLES_ALLOWED) - _cycles()
+        self.assertFalse(
+            stale,
+            "remove these entries from _CYCLES_ALLOWED, the cycle is gone or has changed:\n"
             + "\n".join("  " + ", ".join(sorted(group)) for group in sorted(stale, key=sorted)),
         )
 
