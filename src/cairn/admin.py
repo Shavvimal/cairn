@@ -58,7 +58,7 @@ from .qmd import (
     qmd_version,
     read_embed_stamp,
 )
-from .sync import SOURCE_COLLECTIONS
+from .registry import SOURCE_COLLECTIONS
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -327,7 +327,6 @@ _ROUTINE_SCALARS = (
 )
 _ROUTINE_ARGV_FIELDS = ("prepare", "validate", "terminal_hook")
 _ROUTINE_SET_FIELDS = (*_ROUTINE_SCALARS, "sources", *_ROUTINE_ARGV_FIELDS)
-_PROFILE_SET_FIELDS = ("base", "extra_args")
 _ROUTINE_KEY_HINT = (
     "routines.<name> '{...}', routines.<name>.<field>, routines.<name>.outputs.<key>"
 )
@@ -1359,7 +1358,6 @@ def _check_exporters(config: CairnConfig) -> None:
 def _check_gaps(config: CairnConfig) -> None:
     """Warn-only, read-only gap check: no heal (that is 'cairn sync')."""
     from .gaps import GAP_WINDOW_DAYS, gap_sources, refs, scan
-    from .registry import SOURCE_COLLECTIONS
 
     for source in gap_sources(config):
         label = f"gap check [{SOURCE_COLLECTIONS[source]}]"

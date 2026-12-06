@@ -12,7 +12,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from cairn import config, sync
+from cairn import config, registry, sync
 from cairn.admin import _apply_choices
 
 
@@ -142,7 +142,7 @@ class TestSyncPlan(unittest.TestCase):
 
     def test_cron_runs_every_configured_source(self):
         steps = sync._plan(self._all_enabled(), "cron")
-        self.assertEqual({n for n, _ in steps}, set(sync.SOURCE_COLLECTIONS.values()))
+        self.assertEqual({n for n, _ in steps}, set(registry.SOURCE_COLLECTIONS.values()))
 
     def test_hook_defaults_to_claude_only(self):
         # No on_hook in config -> binding defaults (Claude True, others False).
@@ -208,7 +208,7 @@ class TestConfigInitChoices(unittest.TestCase):
 
     def test_enable_none_disables_all_known_sources(self):
         out = json.loads(_apply_choices(self.template, None, []))
-        for collection in sync.SOURCE_COLLECTIONS.values():
+        for collection in registry.SOURCE_COLLECTIONS.values():
             self.assertFalse(out["collections"][collection]["sync"]["enabled"])
 
 

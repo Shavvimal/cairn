@@ -36,8 +36,6 @@ RUNNING_FILE = "running.json"
 LAST_RUN_FILE = "last-run.json"
 RESUME_FILES = (PAUSED_FILE, DISABLED_FILE, BREAKER_FILE)
 
-STATES = ("disabled", "paused", "running", "never_run", "stale", "fresh")
-
 
 def parse_time(value: object) -> datetime | None:
     """An aware ISO-8601 timestamp, or ``None`` when it cannot be parsed."""

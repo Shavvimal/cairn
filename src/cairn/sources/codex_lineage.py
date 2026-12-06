@@ -136,9 +136,6 @@ class Lineage:
         """Rollout files of every direct child of ``parent_id``."""
         return list(self._children.get(parent_id, []))
 
-    def children_of_all(self) -> dict[str, list[Path]]:
-        return {parent: list(paths) for parent, paths in self._children.items()}
-
     def parent_of(self, child_id: str) -> str | None:
         return self._parents.get(child_id)
 

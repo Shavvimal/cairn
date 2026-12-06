@@ -110,9 +110,6 @@ def _project_for_jsonl(jsonl_path: Path) -> tuple[str, str]:
 # Parsing
 # =============================================================================
 
-# Shared JSONL parsing lives in cairn.jsonl (reused by cairn.recall). Keep the
-# private name as a thin alias so the export body below reads unchanged.
-_tool_result_text = tool_result_text
 
 # Child transcripts carry bulky request-replay records (a third of the largest
 # file) that the extractor never reads; skip them before JSON decoding.
@@ -146,14 +143,6 @@ class _FileOps:
 
     def result(self) -> dict:
         return {"created": self.created, "modified": list(self.modified - set(self.created))}
-
-
-def extract_file_operations(records: Iterable[dict]) -> dict:
-    """Extract files created and modified from toolUseResult records."""
-    ops = _FileOps()
-    for record in records:
-        ops.add(record)
-    return ops.result()
 
 
 def _content_text(content: object) -> str:
@@ -343,7 +332,7 @@ def extract_session_data(
                             {
                                 "role": "tool",
                                 "timestamp": timestamp,
-                                "text": _tool_result_text(item.get("content"), tool_image),
+                                "text": tool_result_text(item.get("content"), tool_image),
                             }
                         )
                 joined = _with_images(

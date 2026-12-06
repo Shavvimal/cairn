@@ -53,7 +53,7 @@ from .qmd import (
     record_update,
     write_owed,
 )
-from .registry import SOURCE_COLLECTIONS as SOURCE_COLLECTIONS
+from .registry import SOURCE_COLLECTIONS
 from .registry import SOURCES as _BINDINGS
 from .storage import atomic_write, lock_path, locked
 
@@ -171,7 +171,7 @@ def run_embed(qmd: str, timeout: int = EMBED_TIMEOUT_S) -> tuple[bool, bool]:
     QMD exits 0 even when chunks fail, so exit 0 alone is not success: the full
     output is checked for failure reports before it is truncated for the log.
     ``exited`` is True when QMD ran to a normal exit (any code), which is when the
-    caller verifies the index with :func:`verify_index` under the same lock. A clean
+    caller verifies the index with :func:`verify_index_status` under the same lock. A clean
     exit logs ``exited 0``, never ``ok``: only ``[qmd-verify]`` gives the verdict.
     """
     start = time.time()
@@ -232,11 +232,6 @@ def verify_index_status(qmd: str) -> tuple[str | None, IndexStatus | None]:
     else:
         log(f"  [qmd-verify] ok - {status.describe()}")
     return None, status
-
-
-def verify_index(qmd: str) -> str | None:
-    """The failed-step label of :func:`verify_index_status`, or None when complete."""
-    return verify_index_status(qmd)[0]
 
 
 def local_now() -> datetime:

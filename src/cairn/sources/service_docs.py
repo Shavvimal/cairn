@@ -119,14 +119,12 @@ def cmd_export(args):
 
     total_copied = 0
     total_unchanged = 0
-    total_removed = 0
 
     for name, source_dir in SOURCES.items():
         print(f"\n  [{name}] {source_dir}")
         copied, unchanged, removed = sync_service(name, source_dir, quiet=args.quiet)
         total_copied += copied
         total_unchanged += unchanged
-        total_removed += removed
         if not args.quiet:
             print(f"    {copied} copied, {unchanged} unchanged, {removed} removed")
 

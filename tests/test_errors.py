@@ -394,7 +394,7 @@ class TestInvokeSite(unittest.TestCase):
         with (
             mock.patch.object(invoke, "get_config", return_value=cfg),
             mock.patch.object(
-                invoke, "Runner", side_effect=invoke.UsageError("--permission-mode is Claude-only")
+                invoke, "Runner", side_effect=invoke.UsageError("--fork needs --resume THREAD_ID")
             ),
         ):
             code, out, _ = self.run_invoke(["codex", "--json", "--prompt", "x"])

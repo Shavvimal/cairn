@@ -1532,14 +1532,6 @@ class Runner:
                 "another peer unless --allow-nested is passed",
                 code="INVOKE_NESTED",
             )
-        if self.peer != "claude" and getattr(args, "permission_mode", None):
-            raise UsageError("--permission-mode is Claude-only; use --profile or the peer's flag")
-        if self.peer != "codex" and getattr(args, "sandbox", None):
-            raise UsageError("--sandbox is Codex-only; use --profile or the peer's flag")
-        if self.peer != "antigravity" and getattr(args, "mode", None):
-            raise UsageError("--mode is Antigravity-only; use --profile or the peer's flag")
-        if self.peer != "antigravity" and getattr(args, "billing", None):
-            raise UsageError("--billing is Antigravity-only")
         if args.fork and not args.resume:
             raise UsageError("--fork needs --resume THREAD_ID (the thread to fork)")
         if args.fork and self.peer == "antigravity":

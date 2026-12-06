@@ -897,11 +897,6 @@ def grant_rules(path: Path, allow: list[str], deny: list[str]) -> dict:
     return {"added_allow": added_allow, "added_deny": added_deny, "skipped_deny": skipped_deny}
 
 
-def grant_commands(path: Path, commands: tuple[str, ...]) -> list[str]:
-    """Add ``command(...)`` allow rules only (no deny set). Returns the rules added."""
-    return list(grant_rules(path, command_rules(commands), [])["added_allow"])
-
-
 def billing_problems(billing: BillingPolicy, env: Mapping[str, str]) -> list[str]:
     """Why a run under ``billing`` must not be spawned (empty when it may)."""
     if billing.route != "gcp":

@@ -9,8 +9,9 @@ exception cannot stay listed.
 from __future__ import annotations
 
 import ast
+import re
 import unittest
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
@@ -258,6 +259,115 @@ class TestNoImportCycle(unittest.TestCase):
             stale,
             "remove these entries from _CYCLES_ALLOWED, the cycle is gone or has changed:\n"
             + "\n".join("  " + ", ".join(sorted(group)) for group in sorted(stale, key=sorted)),
+        )
+
+
+# ---------------------------------------------------------------------------
+# No dead code
+# ---------------------------------------------------------------------------
+
+# Names that only tests use, as "module:name", and why each stays.
+_TEST_ONLY_ALLOWED: dict[str, str] = {
+    "cairn.store:read_record": "the catalog-free parse that tests compare the catalog with",
+}
+
+
+def _is_dunder(name: str) -> bool:
+    return name.startswith("__") and name.endswith("__")
+
+
+def _docstrings(tree: ast.AST) -> set[int]:
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            first = node.body[0] if node.body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                found.add(id(first.value))
+    return found
+
+
+def _module_level_names(tree: ast.Module) -> Iterator[str]:
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            yield node.name
+        elif isinstance(node, ast.Assign):
+            yield from (target.id for target in node.targets if isinstance(target, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            yield node.target.id
+
+
+def _unreferenced() -> set[str]:
+    """Module-level names and methods of the package that the package never uses.
+
+    A module-level name is used when its own module reads it, when another module
+    imports it or reads it through the module (``module.name``), or when a string
+    outside a docstring holds it as a word (the dispatch tables of ``__main__`` and
+    ``getattr`` lookups name functions that way). A method is used when any module
+    reads an attribute of that name. Tests do not count: code that only its own test
+    reaches is dead. Class fields are not checked.
+    """
+    modules = _modules()
+    imported: dict[str, set[str]] = defaultdict(set)  # module -> names others take from it
+    read: dict[str, set[str]] = {}  # module -> names it reads itself
+    attributes: set[str] = set()
+    words: set[str] = set()
+    for module, tree in modules.items():
+        alias: dict[str, str] = {}
+        for statement in _runtime_imports(tree):
+            for target, name in _targets(module, statement):
+                if name is not None:
+                    imported[target].add(name)
+                else:
+                    for imported_name in statement.names:
+                        if target.rsplit(".", 1)[-1] == imported_name.name.rsplit(".", 1)[-1]:
+                            alias[imported_name.asname or imported_name.name] = target
+        docstrings = _docstrings(tree)
+        read[module] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                attributes.add(node.attr)
+                if isinstance(node.value, ast.Name) and node.value.id in alias:
+                    imported[alias[node.value.id]].add(node.attr)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                read[module].add(node.id)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if id(node) not in docstrings:
+                    words.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", node.value))
+    dead = set()
+    for module, tree in modules.items():
+        for name in _module_level_names(tree):
+            if _is_dunder(name) or name in read[module] | imported[module] | words:
+                continue
+            dead.add(f"{module}:{name}")
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for method in node.body:
+                if not isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                name = method.name
+                if _is_dunder(name) or name in attributes | words | read[module]:
+                    continue
+                dead.add(f"{module}:{node.name}.{name}")
+    return dead
+
+
+class TestNoDeadCode(unittest.TestCase):
+    def test_every_name_is_used_by_the_package(self):
+        unexpected = _unreferenced() - set(_TEST_ONLY_ALLOWED)
+        self.assertFalse(
+            unexpected,
+            "nothing in src/cairn uses these names (a test of its own does not count); "
+            "delete them, or call them from the code that needs them:\n"
+            + "\n".join(f"  {name}" for name in sorted(unexpected)),
+        )
+
+    def test_test_only_allowlist_has_no_stale_entry(self):
+        stale = set(_TEST_ONLY_ALLOWED) - _unreferenced()
+        self.assertFalse(
+            stale,
+            "remove these entries from _TEST_ONLY_ALLOWED, the package uses them now "
+            "or they are gone:\n" + "\n".join(f"  {name}" for name in sorted(stale)),
         )
 
 
