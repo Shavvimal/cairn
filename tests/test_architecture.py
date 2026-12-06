@@ -138,14 +138,12 @@ _CYCLES_ALLOWED: dict[frozenset[str], str] = {
     ): "the package root re-exports cli, and export_receipt reads __version__ from the root",
     frozenset(
         {
-            "cairn.config",
             "cairn.harnesses",
             "cairn.harnesses.antigravity",
             "cairn.harnesses.claude",
             "cairn.harnesses.codex",
         }
-    ): "config checks a profile's extra_args with the adapter's rules; get_harness "
-    "imports the adapters that import the package's event types",
+    ): "get_harness imports the adapters, and they import the package's event types",
 }
 
 

@@ -58,9 +58,12 @@ import subprocess
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ..config import BillingPolicy
 from . import Event, InvokeRequest, SessionEvent, clip
+
+if TYPE_CHECKING:
+    from ..config import BillingPolicy
 
 # Shared profile -> agy flags. ``plan`` keeps workspace writes and shell commands
 # deferred until a human approves the plan (verified live: the file was not created),
