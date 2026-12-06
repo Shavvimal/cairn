@@ -9,6 +9,7 @@ exception cannot stay listed.
 from __future__ import annotations
 
 import ast
+import copy
 import re
 import unittest
 from collections import Counter, defaultdict
@@ -92,13 +93,44 @@ def _body(node: ast.FunctionDef) -> list[ast.stmt]:
     return body
 
 
+class _LocalNames(ast.NodeTransformer):
+    """Replace each parameter and local variable with its order of first use, so a
+    copy with renamed variables still compares equal."""
+
+    def __init__(self, function: ast.FunctionDef) -> None:
+        self.names: dict[str, str] = {}
+        arguments = function.args
+        for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]:
+            self._add(argument.arg)
+        for extra in (arguments.vararg, arguments.kwarg):
+            if extra is not None:
+                self._add(extra.arg)
+        for node in ast.walk(function):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                self._add(node.id)
+
+    def _add(self, name: str) -> None:
+        self.names.setdefault(name, f"local{len(self.names)}")
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        node.id = self.names.get(node.id, node.id)
+        return node
+
+    def visit_arg(self, node: ast.arg) -> ast.arg:
+        node.arg = self.names.get(node.arg, node.arg)
+        return node
+
+
 def _same_body_groups() -> set[frozenset[str]]:
     by_body: dict[str, set[str]] = defaultdict(set)
     for module, tree in _modules().items():
         for name, node in _functions(tree):
             body = _body(node)
             if sum(1 for statement in body for _ in ast.walk(statement)) >= _MIN_BODY_NODES:
-                dump = "".join(ast.dump(statement) for statement in body)
+                rename = _LocalNames(node)
+                dump = "".join(
+                    ast.dump(rename.visit(copy.deepcopy(statement))) for statement in body
+                )
                 by_body[dump].add(f"{module}:{name}")
     return {frozenset(names) for names in by_body.values() if len(names) > 1}
 
@@ -192,17 +224,40 @@ def _targets(module: str, node: ast.Import | ast.ImportFrom) -> Iterator[tuple[s
             yield base, alias.name
 
 
+def _dynamic_targets(tree: ast.AST) -> Iterator[str]:
+    """Modules that an ``import_module("cairn...")`` call can load. A literal names one
+    module; an f-string names every module under its literal prefix. A call on a
+    variable (the dispatch table of ``__main__``) names none."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and node.args):
+            continue
+        function = node.func
+        name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", "")
+        if name != "import_module":
+            continue
+        argument = node.args[0]
+        if isinstance(argument, ast.JoinedStr) and argument.values:
+            argument = argument.values[0]
+            exact = False
+        else:
+            exact = True
+        if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+            prefix = argument.value
+            for module in _modules():
+                if module == prefix or (not exact and module.startswith(prefix)):
+                    yield module
+
+
 @cache
 def _import_graph() -> dict[str, frozenset[str]]:
-    return {
-        module: frozenset(
-            target
-            for node in _runtime_imports(tree)
-            for target, _name in _targets(module, node)
-            if target != module
-        )
-        for module, tree in _modules().items()
-    }
+    graph = {}
+    for module, tree in _modules().items():
+        targets = {
+            target for node in _runtime_imports(tree) for target, _ in _targets(module, node)
+        }
+        targets.update(_dynamic_targets(tree))
+        graph[module] = frozenset(targets - {module})
+    return graph
 
 
 def _cycles() -> set[frozenset[str]]:
