@@ -8,7 +8,15 @@ helpers are identical for every source.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
+
+
+def collision_path(planned: Path, session_id: str) -> Path:
+    """``planned`` with a suffix derived from ``session_id``: the path a session takes
+    when another session already holds ``planned``."""
+    digest = hashlib.sha256(session_id.encode()).hexdigest()[:16]
+    return planned.with_stem(planned.stem + "-" + digest)
 
 
 def get_output_path(

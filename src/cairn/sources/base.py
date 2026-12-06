@@ -29,14 +29,13 @@ from .. import frontmatter as fm_mod
 from .. import listing, mutations, provenance, qmd
 from ..catalog import Catalog, load_catalog
 from ..jsonl import JsonlStats
-from ..paths import get_output_path
+from ..paths import collision_path, get_output_path
 from ..registry import SOURCES
 from ..rendering import render_conversation, strip_lone_surrogates
 from ..schema import Message, SessionData
 from ..storage import atomic_write, document_lock, lock_path, locked
 from ..store import SessionRecord, metadata_lines, native_id_of, record_from_frontmatter
 from . import guards
-from .family import collision_path
 from .spec_targets import SpecTarget
 
 

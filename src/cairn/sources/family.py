@@ -15,18 +15,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..frontmatter import FrontmatterParseError, read_frontmatter_head
-from ..paths import session_dir_of, subagent_path
+from ..paths import collision_path, session_dir_of, subagent_path
 from ..schema import SubagentRef
 
 if TYPE_CHECKING:
     from .base import ConversationSource
-
-
-def collision_path(planned: Path, session_id: str) -> Path:
-    """``planned`` with a suffix derived from ``session_id``: the path a session takes
-    when another session already holds ``planned``."""
-    digest = hashlib.sha256(session_id.encode()).hexdigest()[:16]
-    return planned.with_stem(planned.stem + "-" + digest)
 
 
 def depth(session_id: str, sessions: Mapping[str, Mapping[str, Any]]) -> int:
