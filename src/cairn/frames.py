@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .store import _date
+from .timeutil import parse_iso_utc
 
 MARKER = re.compile(r"<!-- cairn:turn (\d+) -->\n")
 # A body that is only a header (no text, no tools) loses its trailing newline to the
@@ -120,7 +120,7 @@ def _walk(text: str, anchor: int) -> tuple[list[Frame] | None, int]:
                 length=length,
                 role=header[1].lower(),
                 ts_raw=ts_raw,
-                ts=_date(ts_raw),
+                ts=parse_iso_utc(ts_raw),
                 body=body,
             )
         )

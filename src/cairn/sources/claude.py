@@ -32,7 +32,7 @@ from .. import cli
 from ..config import get_config
 from ..frontmatter import (
     FrontmatterParseError,
-    _escape_scalar,
+    escape_scalar,
     head_close,
     head_open,
     parse_frontmatter,
@@ -593,7 +593,7 @@ def _index_lines(refs: list[SubagentRef]) -> list[str]:
 
 
 def _quoted(key: str, value: str) -> str:
-    return f'{key}: "{_escape_scalar(_one_line(value))}"'
+    return f'{key}: "{escape_scalar(_one_line(value))}"'
 
 
 def _one_line(value: str) -> str:

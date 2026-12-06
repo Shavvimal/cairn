@@ -361,9 +361,7 @@ class Verifier:
         sessions = []
         for path in sorted(self.directory.iterdir()):
             if not (
-                path.is_file()
-                and path.name.endswith(".md")
-                and digest._DIGEST_FILE.match(path.name)
+                path.is_file() and path.name.endswith(".md") and digest.DIGEST_FILE.match(path.name)
             ):
                 continue
             try:

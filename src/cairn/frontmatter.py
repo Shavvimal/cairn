@@ -42,7 +42,9 @@ DECISIONS_SECTION = "## Decisions"
 Span = tuple[int, int]
 
 _DOCUMENT_RE = re.compile(r"\A(---\n)(.*?)(\n---\n)(.*)\Z", re.DOTALL)
-_TAIL_KEYS = ("status:", "tags:", "rating:", "comments:", "projects:", "links:", "owner:")
+# The fields of the preserved tail of a head, in the order preserved_tail() writes them.
+TAIL_FIELDS = ("status", "tags", "rating", "comments", "projects", "links", "owner")
+_TAIL_KEYS = tuple(f"{name}:" for name in TAIL_FIELDS)
 
 
 class FrontmatterParseError(ValueError):
@@ -55,7 +57,7 @@ class FrontmatterParseError(ValueError):
     """
 
 
-def _escape_scalar(value: str) -> str:
+def escape_scalar(value: str) -> str:
     r"""Escape ``"`` as ``\"`` for a double-quoted frontmatter scalar.
 
     Quote-only (backslashes are left as-is) so it is the exact inverse of
@@ -67,7 +69,7 @@ def _escape_scalar(value: str) -> str:
 
 
 def _unescape_scalar(value: str) -> str:
-    r"""Reverse :func:`_escape_scalar` - collapse ``\"`` back to ``"``."""
+    r"""Reverse :func:`escape_scalar` - collapse ``\"`` back to ``"``."""
     return value.replace('\\"', '"')
 
 
@@ -243,7 +245,7 @@ def scan_annotations(
     never captured. It runs to the next ``## `` line outside a fence, or to the end.
     Each scan falls back to a scan without fences when a fence is left open.
     """
-    bare = [_bare_line(line) for line in lines]
+    bare = [bare_line(line) for line in lines]
     notes = _scan_my_notes(bare, track_fences=True, conversation_heading=conversation_heading)
     if notes == "unclosed":
         notes = _scan_my_notes(bare, track_fences=False, conversation_heading=conversation_heading)
@@ -260,15 +262,15 @@ def scan_annotations(
 
 
 _TURN_MARKER = "<!-- cairn:turn "
-_LINE_BREAKS = "\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+LINE_BREAKS = "\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 
 
-def _bare_line(line: str) -> str:
+def bare_line(line: str) -> str:
     """``line`` without the line break that ``splitlines(keepends=True)`` kept."""
-    return line.rstrip(_LINE_BREAKS)
+    return line.rstrip(LINE_BREAKS)
 
 
-def _fence_token(line: str) -> str | None:
+def fence_token(line: str) -> str | None:
     match = re.match(r"(`{3,}|~{3,})", line.lstrip())
     return match[1] if match else None
 
@@ -281,7 +283,7 @@ def _scan_my_notes(
     fence = None
     for index, line in enumerate(lines):
         if track_fences:
-            token = _fence_token(line)
+            token = fence_token(line)
             if token:
                 if fence is None:
                     fence = token
@@ -317,7 +319,7 @@ def _section_end(
         if anchor is not None and line == anchor and _turn_follows(lines, index):
             return index
         if track_fences:
-            token = _fence_token(line)
+            token = fence_token(line)
             if token:
                 if fence is None:
                     fence = token
@@ -354,7 +356,7 @@ def title_line(title: str) -> str:
     spaces: a title is one frontmatter line, whatever the source put in it.
     """
     flat = " ".join(title.split())  # any line break or whitespace run becomes one space
-    return f'title: "{_escape_scalar(flat)}"'
+    return f'title: "{escape_scalar(flat)}"'
 
 
 _PLAIN_SCALAR = re.compile(r"[A-Za-z0-9._-]+")
@@ -366,7 +368,7 @@ def scalar_line(key: str, value: object, *, always_quote: bool = False) -> str:
     text = str(value)
     if not always_quote and _PLAIN_SCALAR.fullmatch(text):
         return f"{key}: {text}"
-    return f'{key}: "{_escape_scalar(text.replace(chr(10), " "))}"'
+    return f'{key}: "{escape_scalar(text.replace(chr(10), " "))}"'
 
 
 def head_open(session_type: str, date: str, id_field: str, id_value: str) -> list[str]:
@@ -396,7 +398,7 @@ def _list_item(value: object) -> str:
     """A block-list item as written: bare, unless it starts with a quote, in which case
     it is quoted and escaped so that :func:`parse_frontmatter` reads it back unchanged."""
     text = str(value)
-    return f'"{_escape_scalar(text)}"' if text.startswith('"') else text
+    return f'"{escape_scalar(text)}"' if text.startswith('"') else text
 
 
 def preserved_tail(existing_fm: dict | None, default_status: str = "active") -> list[str]:
@@ -499,11 +501,16 @@ def notes_block(my_notes: str | None, preserved_note: str = "syncs") -> list[str
 
 __all__ = [
     "DECISIONS_SECTION",
+    "LINE_BREAKS",
     "PRESERVED_FIELDS",
     "PRESERVED_SECTION",
+    "TAIL_FIELDS",
     "FrontmatterParseError",
+    "bare_line",
+    "escape_scalar",
     "extract_annotations",
     "extract_my_notes_section",
+    "fence_token",
     "head_close",
     "head_open",
     "notes_block",
@@ -511,6 +518,7 @@ __all__ = [
     "preserved_tail",
     "resolve_title",
     "rewrite_preserved_tail",
+    "scalar_line",
     "scan_annotations",
     "title_line",
 ]

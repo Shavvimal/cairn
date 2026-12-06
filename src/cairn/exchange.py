@@ -32,7 +32,7 @@ from pathlib import Path
 
 from .config import CairnConfig
 from .frontmatter import (
-    _TAIL_KEYS,
+    TAIL_FIELDS,
     FrontmatterParseError,
     extract_annotations,
     head_close,
@@ -51,7 +51,6 @@ from .timeutil import now_iso
 EXCHANGE_TYPE = "agent-exchange"
 ROUNDS_HEADING = "## Rounds"
 _FORBIDDEN_HEAD_KEYS = ("source", "native_id")
-_TAIL_NAMES = tuple(key.rstrip(":") for key in _TAIL_KEYS)
 TITLE_PROMPT_CHARS = 60
 
 
@@ -241,7 +240,7 @@ def validate_head(lines: list[str]) -> None:
         key = line.split(":", 1)[0].strip()
         if key in _FORBIDDEN_HEAD_KEYS:
             raise ValueError(f"exchange head must not carry {key!r}")
-        if key.startswith(_TAIL_NAMES):
+        if key.startswith(TAIL_FIELDS):
             raise ValueError(f"exchange head key {key!r} collides with a preserved-tail key")
 
 

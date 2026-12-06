@@ -43,11 +43,11 @@ from typing import TYPE_CHECKING, Final
 from . import errors, withdrawals
 from .config import get_config
 from .frontmatter import (
-    _LINE_BREAKS,
     DECISIONS_SECTION,
+    LINE_BREAKS,
     FrontmatterParseError,
-    _bare_line,
-    _fence_token,
+    bare_line,
+    fence_token,
     parse_frontmatter,
     scan_annotations,
 )
@@ -115,7 +115,7 @@ _DATE_RE: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _NUMBER_RE: Final = re.compile(r"^[1-9][0-9]{0,8}$")
 MAX_ROW_NUMBER: Final = 999_999_999
 # Every character str.splitlines() breaks a line at; a claim turns each into a space.
-_LINE_BREAKS_RE: Final = re.compile(f"[{re.escape(_LINE_BREAKS)}]")
+_LINE_BREAKS_RE: Final = re.compile(f"[{re.escape(LINE_BREAKS)}]")
 _TURN_PREFIX: Final = "<!-- cairn:turn "
 
 KINDS: Final = ("decision", "fact", "commitment", "hunch")
@@ -354,7 +354,7 @@ def parse_table(lines: list[str], span: tuple[int, int]) -> tuple[list[DecisionR
     numbered: set[int] = set()
     expect = "header"
     for index in range(start + 1, end):
-        text = _bare_line(lines[index]).strip()
+        text = bare_line(lines[index]).strip()
         if not text:
             continue
         number = index + 1
@@ -420,7 +420,7 @@ Edit = Callable[[list[DecisionRow]], list[DecisionRow]]
 
 
 def _ending(line: str) -> str:
-    return line[len(_bare_line(line)) :]
+    return line[len(bare_line(line)) :]
 
 
 def rewrite(
@@ -464,14 +464,14 @@ def rewrite(
         return "".join(lines), new_rows
     if section is not None:
         start, end = section
-        last = max(i for i in range(start, end) if _bare_line(lines[i]).strip())
+        last = max(i for i in range(start, end) if bare_line(lines[i]).strip())
         if not _ending(lines[last]):
             lines[last] += newline
         lines[last + 1 : last + 1] = added
         return "".join(lines), new_rows
     start, end = notes
     position = end
-    while position > start + 1 and not _bare_line(lines[position - 1]).strip():
+    while position > start + 1 and not bare_line(lines[position - 1]).strip():
         position -= 1
     if not _ending(lines[position - 1]):
         lines[position - 1] += newline
@@ -902,7 +902,7 @@ def cmd_forget(source: ConversationSource, session_id: str, args: argparse.Names
 # --------------------------------------------------------------------------
 
 
-def _read_prefix(path: Path, heading: str | None) -> str:
+def read_prefix(path: Path, heading: str | None) -> str:
     """The text before the frame anchor, read line by line.
 
     The anchor is the first ``heading`` line outside a fence that is followed by a
@@ -923,8 +923,8 @@ def _read_prefix(path: Path, heading: str | None) -> str:
                 if seen == 2 and line.startswith(_TURN_PREFIX):
                     return "".join(parts[:anchor])
                 anchor = -1
-            bare = _bare_line(line)
-            token = _fence_token(bare)
+            bare = bare_line(line)
+            token = fence_token(bare)
             if token:
                 if fence is None:
                     fence = token
@@ -940,7 +940,7 @@ def _read_prefix(path: Path, heading: str | None) -> str:
 
 def read_table(path: Path, heading: str | None) -> tuple[list[DecisionRow], list[Problem]]:
     """The rows of the document at ``path``, read only up to its frame anchor."""
-    lines = _read_prefix(path, heading).splitlines(keepends=True)
+    lines = read_prefix(path, heading).splitlines(keepends=True)
     _notes, section = scan_annotations(lines, conversation_heading=heading)
     if section is None:
         return [], []
@@ -1269,12 +1269,14 @@ __all__ = [
     "full_ref",
     "memory_directory",
     "memory_document",
+    "memory_label",
     "memory_records",
     "mutate_table",
     "overdue_rows",
     "parse",
     "parse_row",
     "parse_table",
+    "read_prefix",
     "read_table",
     "render",
     "render_row",

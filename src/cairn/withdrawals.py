@@ -287,10 +287,15 @@ def _append(path: Path, entry: dict) -> None:
 # --------------------------------------------------------------------------
 
 
-def load(path: Path) -> dict[str, Withdrawal]:
-    """The ledger state, read once under the ledger lock; empty when there is no file."""
+def load(path: Path, *, lock: bool = True) -> dict[str, Withdrawal]:
+    """The ledger state, read once under the ledger lock; empty when there is no file.
+
+    ``lock=False`` reads without the lock, for a dry run that must write nothing: taking
+    the lock creates the lock file."""
     if not path.exists():
         return {}
+    if not lock:
+        return _read(path)
     with locked(ledger_lock(path)):
         return _read(path)
 

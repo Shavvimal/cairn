@@ -773,10 +773,15 @@ class TestSecondReview(MemoryFixture):
                 row=9,
                 reason="hallucination",
             )
-        with mock.patch.object(
-            claude_memory, "_ledger_state", return_value={}
-        ):  # planned before the withdrawals were seen
+        real_load = withdrawals.load
+        planned: list[dict] = [{}]  # the import plans before the withdrawals are seen
+
+        def load(path, **kwargs):
+            return planned.pop() if planned else real_load(path, **kwargs)
+
+        with mock.patch.object(withdrawals, "load", side_effect=load):
             code, data, _ = self.run_json()
+        self.assertEqual(planned, [])
         self.assertEqual((code, data["added"], data["skipped_withdrawn"]), (0, 1, 2))
         self.assertFalse(self.project_doc.exists())
 

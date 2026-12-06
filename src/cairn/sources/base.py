@@ -254,6 +254,10 @@ class ConversationSource(ABC):
             f"parser drift: {self.source_name}:{native_id}; see 'cairn doctor'"
         )
 
+    def discard_catalog(self) -> None:
+        """Forget the loaded catalog without saving it; the next use reads it again."""
+        self._catalog = None
+
     def flush_catalog(self) -> None:
         """Persist catalog changes (no-op when nothing changed or never loaded)."""
         if self._catalog is not None:
@@ -461,7 +465,7 @@ class ConversationSource(ABC):
         Regenerated on every export like the other metadata lines. A nested mapping
         would not parse (the frontmatter parser and the catalog take flat values).
         """
-        lines = [f'exporter_version: "{fm_mod._escape_scalar(self.version)}"']
+        lines = [f'exporter_version: "{fm_mod.escape_scalar(self.version)}"']
         if self.spec_target is not None:
             lines.append(f'exporter_spec_target: "{self.spec_target.checked}"')
         return lines

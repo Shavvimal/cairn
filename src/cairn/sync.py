@@ -39,11 +39,11 @@ from .config import MAX_EMBED_SESSIONS, CairnConfig, get_config
 from .procs import as_text, run_capped
 from .qmd import (
     IndexStatus,
-    _has_markdown,
     analyze_if_stale,
     clear_owed,
     embed_failures,
     ensure_collection,
+    has_markdown,
     index_status,
     list_collections,
     locked_index,
@@ -524,7 +524,7 @@ def _registered(config: CairnConfig) -> list[str]:
     return [
         name
         for name, coll in sorted(config.collections.items())
-        if coll.sync.enabled and _has_markdown(config.output_dir(name))
+        if coll.sync.enabled and has_markdown(config.output_dir(name))
     ]
 
 

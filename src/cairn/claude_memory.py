@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Final
 from . import decisions, errors, withdrawals
 from .config import get_config
 from .decisions import DecisionRow
-from .frontmatter import _escape_scalar
+from .frontmatter import escape_scalar
 from .harnesses.claude import PROJECT_DIR_NAME_LIMIT, claude_project_dir_name, projects_root
 from .mutations import FindFile
 from .projects import project_name_from_dir, project_root
@@ -422,7 +422,7 @@ def _labels_in(path: Path, labels: set[str], heading: str | None) -> frozenset[s
     its frame anchor (the whole file when it is not UTF-8); ``None`` when unreadable."""
     try:
         try:
-            text = decisions._read_prefix(path, heading)
+            text = decisions.read_prefix(path, heading)
         except UnicodeDecodeError:
             text = path.read_bytes().decode("utf-8", "replace")
     except OSError:
@@ -526,7 +526,7 @@ def _frontmatter_value(value: str) -> str:
         and not value.endswith(":")
     ):
         return value
-    return f'"{_escape_scalar(value)}"'
+    return f'"{escape_scalar(value)}"'
 
 
 def _home_relative(path: Path) -> str:
@@ -761,12 +761,6 @@ def _uncoded_failure(message: str, as_json: bool) -> int:
     return 1
 
 
-def _ledger_state(ledger: Path, *, lock: bool) -> dict[str, withdrawals.Withdrawal]:
-    if lock:
-        return withdrawals.load(ledger)
-    return withdrawals._read(ledger) if ledger.exists() else {}  # a dry run takes no lock
-
-
 def _short(ref: str) -> str:
     """``claude:<uuid>[#n]`` as ``claude:<first 8>[#n]``; ``memory:<label>[#n]`` as is."""
     document, hash_, number = ref.partition("#")
@@ -808,7 +802,7 @@ def cmd_memory_import(source: ConversationSource, args: argparse.Namespace) -> i
             return _import(source, args, config, found, as_json=as_json, quiet=quiet)
     finally:
         if dry_run:
-            source._catalog = None  # a dry run leaves the catalog cache as it was
+            source.discard_catalog()  # a dry run leaves the catalog cache as it was
 
 
 def _import(
@@ -823,7 +817,7 @@ def _import(
     dry_run = bool(args.dry_run)
     ledger = withdrawals.ledger_path(config)
     try:
-        state = _ledger_state(ledger, lock=not dry_run)
+        state = withdrawals.load(ledger, lock=not dry_run)
     except withdrawals.LedgerError as exc:
         return _uncoded_failure(str(exc), as_json)
 

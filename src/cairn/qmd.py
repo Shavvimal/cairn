@@ -440,7 +440,7 @@ def read_stamp() -> dict | None:
     return data
 
 
-def _has_markdown(path: Path) -> bool:
+def has_markdown(path: Path) -> bool:
     """True iff ``path`` is a directory containing at least one ``.md`` file."""
     return path.is_dir() and next(path.rglob("*.md"), None) is not None
 
@@ -475,7 +475,7 @@ def ensure_collection(
         timeout = IndexPolicy().collection_timeout_s
     qmd_binary = qmd_binary or get_config().qmd_binary
     path = Path(path)
-    if not _has_markdown(path):
+    if not has_markdown(path):
         return "skipped"
     if known is None:
         known = list_collections(qmd_binary)
@@ -748,6 +748,7 @@ __all__ = [
     "embed_failures",
     "embed_stamp_path",
     "ensure_collection",
+    "has_markdown",
     "index_status",
     "list_collections",
     "mark_catchup",

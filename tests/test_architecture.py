@@ -371,5 +371,51 @@ class TestNoDeadCode(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# No use of another module's private name
+# ---------------------------------------------------------------------------
+
+# Private names of the standard library that the package reads, and why.
+_STDLIB_PRIVATE: dict[str, str] = {
+    "_SubParsersAction": "argparse gives the type of add_subparsers() no public name",
+    "_actions": "argparse has no public way to list the actions of a parser",
+}
+
+
+def _is_private(name: str) -> bool:
+    return name.startswith("_") and not name.startswith("__")
+
+
+def _private_uses() -> set[str]:
+    """Where a module takes a ``_name`` from another module, or reads ``x._name`` on
+    anything but ``self`` and ``cls``. A name that two modules need is part of its
+    owner's interface: the owner gives it a public name."""
+    found = set()
+    for module, tree in _modules().items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                for target, name in _targets(module, node):
+                    if name is not None and _is_private(name) and target != module:
+                        found.add(f"{module}: from {target} import {name}")
+            elif isinstance(node, ast.Attribute) and _is_private(node.attr):
+                owner = node.value
+                if isinstance(owner, ast.Name) and owner.id in ("self", "cls"):
+                    continue
+                if node.attr not in _STDLIB_PRIVATE:
+                    found.add(f"{module}: {ast.unparse(owner)}.{node.attr}")
+    return found
+
+
+class TestNoPrivateNameAcrossModules(unittest.TestCase):
+    def test_no_private_name_is_used_from_outside(self):
+        uses = _private_uses()
+        self.assertFalse(
+            uses,
+            "a private name is used outside the module or object that owns it; give "
+            "it a public name in its owner, or add a method that does the job:\n"
+            + "\n".join(f"  {use}" for use in sorted(uses)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -134,6 +134,13 @@ def parse_iso(value: str | None) -> datetime | None:
         return None
 
 
+def parse_iso_utc(value: object) -> datetime | None:
+    """:func:`parse_iso` for a value of any type, converted to UTC. ``None`` when the
+    value is not a string that holds an ISO timestamp."""
+    result = parse_iso(value) if isinstance(value, str) else None
+    return result.astimezone(UTC) if result else None
+
+
 def now_iso() -> str:
     """The current UTC time as an ISO-8601 string with second precision and a
     ``+00:00`` offset: the form of the invoke and routine records."""
@@ -161,8 +168,11 @@ def recent_cutoff_timestamp() -> float:
 
 __all__ = [
     "SECONDS_PER_DAY",
+    "now_iso",
+    "now_iso_z",
     "parse_date_range",
     "parse_iso",
+    "parse_iso_utc",
     "parse_since",
     "recent_cutoff_timestamp",
     "today_str",

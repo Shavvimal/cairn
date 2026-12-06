@@ -11,10 +11,10 @@ from pathlib import Path
 
 from .catalog import Catalog, load_catalog
 from .config import CairnConfig
-from .frontmatter import _escape_scalar, parse_frontmatter
+from .frontmatter import escape_scalar, parse_frontmatter
 from .registry import SOURCES
 from .schema import Message, SessionData
-from .timeutil import parse_iso
+from .timeutil import parse_iso_utc
 
 SCHEMA_VERSION = 2
 
@@ -29,7 +29,7 @@ def metadata_lines(source: str, native_id: str, data: SessionData) -> list[str]:
     times = sorted({ts for m in messages if (ts := m.get("timestamp"))})
     # Day granularity is all recall needs; every turn header in the body keeps the
     # full timestamp, so the frontmatter stays small even for thousand-turn sessions.
-    days = sorted({d.date().isoformat() for ts in times if (d := _date(ts)) is not None})
+    days = sorted({d.date().isoformat() for ts in times if (d := parse_iso_utc(ts)) is not None})
     first = data.get("first_timestamp") or data.get("created_at")
     last = data.get("last_timestamp") or data.get("last_activity")
     values: dict[str, object] = {
@@ -50,7 +50,7 @@ def metadata_lines(source: str, native_id: str, data: SessionData) -> list[str]:
         else None,
     }
     lines = [
-        f'{k}: "{_escape_scalar(str(v).replace(chr(10), " "))}"'
+        f'{k}: "{escape_scalar(str(v).replace(chr(10), " "))}"'
         for k, v in values.items()
         if v is not None
     ]
@@ -82,11 +82,6 @@ def _number(value: object) -> int | None:
         return int(str(value)) if value is not None else None
     except ValueError:
         return None
-
-
-def _date(value: object) -> datetime | None:
-    result = parse_iso(value) if isinstance(value, str) else None
-    return result.astimezone(UTC) if result else None
 
 
 def _utc_day(value: object) -> datetime | None:
@@ -156,7 +151,7 @@ def _activity_days(fm: dict) -> tuple[datetime, ...]:
                 {
                     d.replace(hour=0, minute=0, second=0, microsecond=0)
                     for s in stamps
-                    if (d := _date(s)) is not None
+                    if (d := parse_iso_utc(s)) is not None
                 }
             )
         )
@@ -188,13 +183,13 @@ def record_from_frontmatter(
     if fm.get("source", source) != source:
         raise ValueError("source disagrees with collection")
     activity = _activity_days(fm)
-    first = _date(fm.get("started_at"))
+    first = parse_iso_utc(fm.get("started_at"))
     precision = "messages"
     if not activity:
         # Only endpoints prove activity; never interpolate the intervening days.
-        last = _date(fm.get("activity_at"))
+        last = parse_iso_utc(fm.get("activity_at"))
         if not fm.get("cairn_schema"):
-            last = _date(fm.get("last_activity"))
+            last = parse_iso_utc(fm.get("last_activity"))
         activity = tuple(t for t in (first, last) if t is not None)
         precision = "endpoints"
         date = _utc_day(fm.get("date"))

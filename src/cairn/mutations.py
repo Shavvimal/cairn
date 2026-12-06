@@ -34,7 +34,7 @@ FindFile = Callable[[str], "Path | None"]
 # shape it points at. Declared here so every writer validates links identically.
 LINK_ROLES: Final[frozenset[str]] = frozenset({"parent", "child", "peer"})
 _LINK_SOURCES: Final[tuple[str, ...]] = tuple(s.source for s in SOURCES if s.session_type)
-_LINK_REF: Final[re.Pattern[str]] = re.compile(rf"^({'|'.join(_LINK_SOURCES)}):\S+$")
+LINK_REF: Final[re.Pattern[str]] = re.compile(rf"^({'|'.join(_LINK_SOURCES)}):\S+$")
 
 # An owner label (``cairn invoke --owner``): safe to emit unquoted in front matter.
 OWNER_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -172,7 +172,7 @@ def set_session_tags(find_file: FindFile, session_id: str, tags: list[str]) -> b
     return _mutate_file(find_file, session_id, mutate)
 
 
-def _bare_link(item: object) -> str:
+def bare_link(item: object) -> str:
     """One ``links:`` entry without surrounding quotes or stray whitespace."""
     text = str(item).strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
@@ -194,7 +194,7 @@ def add_link(find_file: FindFile, session_id: str, role: str, ref: str) -> bool:
         valid = ", ".join(sorted(LINK_ROLES))
         print(f"Error: invalid link role {role!r}. Must be one of: {valid}", file=sys.stderr)
         return False
-    if not _LINK_REF.match(ref):
+    if not LINK_REF.match(ref):
         print(
             f"Error: invalid link reference {ref!r}. Expected <{'|'.join(_LINK_SOURCES)}>:<id>",
             file=sys.stderr,
@@ -208,7 +208,7 @@ def add_link(find_file: FindFile, session_id: str, role: str, ref: str) -> bool:
         existing = fm.get("links")
         # A hand-edited quoted entry ("peer claude:x") parses with its quotes; compare
         # and store the bare form so one relationship can never appear twice.
-        links = [_bare_link(item) for item in existing] if isinstance(existing, list) else []
+        links = [bare_link(item) for item in existing] if isinstance(existing, list) else []
         if entry not in links:
             links.append(entry)
             added = True
@@ -238,12 +238,14 @@ def set_owner(find_file: FindFile, session_id: str, owner: str) -> bool:
 
 
 __all__ = [
+    "LINK_REF",
     "LINK_ROLES",
     "OWNER_RE",
     "ROUTINE_OWNER_PREFIX",
     "VALID_STATUSES",
     "add_comment",
     "add_link",
+    "bare_link",
     "invalid_owner_message",
     "invalid_status_message",
     "is_valid_status",
