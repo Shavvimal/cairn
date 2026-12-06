@@ -15,7 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Code that nothing reached: `sources.claude.extract_file_operations`,
   `Lineage.children_of_all`, `routine_state.STATES`, `sync.verify_index`,
   `admin._log_file`, `harnesses.antigravity.grant_commands` (only its test called it),
-  and four flag checks in `cairn invoke` that argparse made unreachable.
+  `agents.codex_turn_outcome`, `decisions.mutate_table`, `decisions.render`,
+  `errors.CONTRACT`, `exchange.resolve_anchor`, `schedule.JOB_NAMES`,
+  `schedule.remove_agents`, `sources.spec_targets.spec_target_of`, the unused state
+  lists in `health` and `recall_search`, and four flag checks in `cairn invoke` that
+  argparse made unreachable.
 
 ### Changed
 - An internal refactor with no change to behaviour, to the CLI or to a stored format.
@@ -25,11 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `routine`; `exchange` and `invoke`; `decisions` and `claude_memory`; `config` and
   the harness adapters. `clip`, `now_iso`, `now_iso_z` and `as_text` have one
   definition each. A name that modules shared with a leading underscore has a public
-  name in its owner (`frontmatter.escape_scalar`, `mutations.bare_link`,
-  `qmd.has_markdown` and seven more).
-- `tests/test_architecture.py` (new) holds four rules on the parsed source: no import
+  name in its owner (`frontmatter.escape_scalar`, `frontmatter.read_prefix`,
+  `mutations.bare_link`, `qmd.has_markdown` and six more).
+- `tests/test_architecture.py` (new) holds five rules on the parsed source: no import
   cycle, no function body written twice, no name that the package never uses, no
-  private name used outside its owner. See CONTRIBUTING.md, "Architecture rules".
+  private name used outside its owner, no name imported from a module that only
+  imported it. See CONTRIBUTING.md, "Architecture rules".
 - `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
   two checks on shipped skills (description length, and frontmatter inside the YAML
   subset that Codex and Antigravity parse) with the subset check moved in from

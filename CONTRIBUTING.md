@@ -124,15 +124,18 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 
 ## Architecture rules
 
-`tests/test_architecture.py` parses `src/cairn` and holds four rules:
+`tests/test_architecture.py` parses `src/cairn` and holds five rules:
 
 - No import cycle between modules. An import inside a function counts. An import under
   `if TYPE_CHECKING:` does not.
 - No function body written twice. Keep one definition in the module that owns the
   concept, and import it.
-- No name that the package never uses. A function that only its own test calls is dead.
-- No `_private` name used outside the module or the object that owns it. Give the name
-  a public form in its owner, or add a method that does the job.
+- No name that the package never uses. A test of its own and a listing in `__all__` are
+  not a use.
+- No `_private` name used outside the module that defines it. Give the name a public
+  form in its owner, or add a method that does the job.
+- No name imported from a module that only imported it. Import each name from the
+  module that defines it. A package `__init__` is the one place that hands names on.
 
 Each rule has a short allowlist with one reason per entry. The lists only shrink: the
 test also fails when an entry no longer applies. Fix the code before you add an entry.
