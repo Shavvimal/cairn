@@ -60,7 +60,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..config import BillingPolicy
-from . import Event, InvokeRequest, SessionEvent
+from . import Event, InvokeRequest, SessionEvent, clip
 
 # Shared profile -> agy flags. ``plan`` keeps workspace writes and shell commands
 # deferred until a human approves the plan (verified live: the file was not created),
@@ -105,11 +105,6 @@ _CREDENTIAL_REJECTED = (
 )
 ADC_PROBE_COMMAND = ("gcloud", "auth", "application-default", "print-access-token")
 _VERTEX_URL = re.compile(r"https://aiplatform\.googleapis\.com/v1/projects/([^/\s]+)/")
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 TRANSCRIPT_NAMES = ("transcript_full.jsonl", "transcript.jsonl")
@@ -405,9 +400,9 @@ class Antigravity:
         try:
             data = json.loads(line)
         except ValueError:
-            return [Event("notice", text=f"non-JSON stdout: {_clip(line, 500)}")]
+            return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         if not isinstance(data, dict):
-            return [Event("notice", text=f"non-JSON stdout: {_clip(line, 500)}")]
+            return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         event = str(data.get("event") or "")
         if event == "init":
             raw_init = data.get("init")
@@ -470,7 +465,7 @@ class Antigravity:
             else:
                 arguments = json.dumps(parameters, ensure_ascii=False)
                 events.append(
-                    Event("progress", text=f"tool: {name} {_clip(arguments, 120)}", raw_type=raw)
+                    Event("progress", text=f"tool: {name} {clip(arguments, 120)}", raw_type=raw)
                 )
         if state in ("DONE", "ERROR"):
             self._tools_started.discard(key)
@@ -485,7 +480,7 @@ class Antigravity:
                 events.append(
                     Event(
                         "progress",
-                        text=f"tool failed: {name}: {_clip(str(detail), 200)}",
+                        text=f"tool failed: {name}: {clip(str(detail), 200)}",
                         raw_type=raw,
                     )
                 )
@@ -501,7 +496,7 @@ class Antigravity:
             events.append(
                 Event(
                     "progress",
-                    text=f"subagents: {_clip(', '.join(names), 200)}",
+                    text=f"subagents: {clip(', '.join(names), 200)}",
                     raw_type=raw,
                 )
             )
@@ -973,7 +968,7 @@ def adc_token_check(
     if probe.returncode == 0:
         return "ok", None
     stderr = " ".join((probe.stderr or "").split())
-    reason = _clip(stderr, 300) or f"gcloud exited {probe.returncode}"
+    reason = clip(stderr, 300) or f"gcloud exited {probe.returncode}"
     if credential_rejected(stderr):
         return "refused", f"Google rejected the ADC refresh token ({reason}); {ADC_LOGIN_HINT}"
     return "unverified", f"the ADC token probe failed ({reason})"
@@ -1017,7 +1012,7 @@ def observe_billing(log_path: Path) -> dict:
             m.start() > last for m in _AUTH_LINE.finditer(text)
         )
         if not later_ok:
-            auth_error = _clip(failures[-1].group(1).strip(), 300)
+            auth_error = clip(failures[-1].group(1).strip(), 300)
     return {
         "auth_method": method,
         "quota_project": project or None,

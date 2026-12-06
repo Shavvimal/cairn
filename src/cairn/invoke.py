@@ -76,8 +76,16 @@ from .config import (
     get_config,
     resolve_profile,
 )
-from .exchange import ThreadState, billing_text, now_iso, write_exchange
-from .harnesses import Event, Harness, InvokeRequest, detect_harness, get_harness, is_client_error
+from .exchange import ThreadState, billing_text, write_exchange
+from .harnesses import (
+    Event,
+    Harness,
+    InvokeRequest,
+    clip,
+    detect_harness,
+    get_harness,
+    is_client_error,
+)
 from .harnesses.antigravity import (
     ANTIGRAVITY_MODES,
     COMMAND_TOOL,
@@ -100,6 +108,7 @@ from .health import Health, classify, heartbeat, identity_alive, parse_iso, proc
 from .mutations import invalid_owner_message, valid_owner
 from .registry import BY_NAME
 from .storage import atomic_write, lock_path, locked
+from .timeutil import now_iso
 
 # Exit codes (the contract the skills read).
 EXIT_OK = 0
@@ -178,11 +187,6 @@ class UsageError(Exception):
 
 def invoke_root(config: CairnConfig) -> Path:
     return config.data_root / "logs" / "invoke"
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def _nn(number: int) -> str:
@@ -305,7 +309,7 @@ class Replay:
     observed: list[dict] = field(default_factory=list)
 
     def add_progress(self, text: str) -> None:
-        self.progress.append(_clip(text, PROGRESS_CHARS))
+        self.progress.append(clip(text, PROGRESS_CHARS))
         if len(self.progress) > PROGRESS_CAP:
             excess = len(self.progress) - PROGRESS_CAP
             del self.progress[:excess]
@@ -315,7 +319,7 @@ class Replay:
         for event in events:
             label = event.raw_type or event.kind
             detail = event.text or event.error or event.thread_id or ""
-            self.last_event = _clip(f"{label} {detail}".strip(), 160)
+            self.last_event = clip(f"{label} {detail}".strip(), 160)
             if event.kind == "thread_started" and event.thread_id:
                 self.thread_id = event.thread_id
             elif event.kind == "message" and event.text:
@@ -335,7 +339,7 @@ class Replay:
                 self.denied.append({"tool": tool, "target": event.text or ""})
                 self.add_progress(f"denied: {tool} {event.text or ''}".rstrip())
             elif event.kind == "notice" and event.text:
-                self.notices.append(_clip(event.text, 500))
+                self.notices.append(clip(event.text, 500))
             elif event.kind == "done":
                 self.done = event
 
@@ -462,7 +466,7 @@ def _mark(round_: dict, step: str, error: str | None) -> None:
         pending.pop(step, None)
     else:
         publication.pop(step, None)
-        pending[step] = _clip(error, 1000)
+        pending[step] = clip(error, 1000)
 
 
 def _collection_of(config: CairnConfig, path: Path) -> str | None:
@@ -710,7 +714,7 @@ def publish_round(
                 _STEP_FUNCTIONS[step](config, state, round_)
         except Exception as exc:  # a publishing failure is data, never a crash
             _mark(round_, step, str(exc) or type(exc).__name__)
-            warnings.append(f"{step}: {_clip(str(exc), 500)}")
+            warnings.append(f"{step}: {clip(str(exc), 500)}")
         else:
             _mark(round_, step, None)
             for later in DOWNSTREAM[step]:
@@ -2104,7 +2108,7 @@ class Runner:
         try:
             write_exchange(self.config, self.state, describe_folder=not self.args.no_index)
         except Exception as exc:  # mid-run refresh is best effort
-            note = f"exchange refresh: {_clip(str(exc), 300)}"
+            note = f"exchange refresh: {clip(str(exc), 300)}"
             if note not in self.warnings:
                 self.warnings.append(note)
             return
@@ -2341,7 +2345,7 @@ def tail_line(event: Event) -> str | None:
     if event.kind == "denied":
         return f"DENIED {event.error or 'tool'} {text}".rstrip()
     if event.kind == "message":
-        return f"MSG {_clip(text, 200)}"
+        return f"MSG {clip(text, 200)}"
     if event.kind == "progress":
         for prefix, label in (
             ("tool failed: ", "FAILED "),
@@ -2352,7 +2356,7 @@ def tail_line(event: Event) -> str | None:
                 return label + text[len(prefix) :]
         return f"STEP {text}"
     if event.kind == "notice":
-        return f"NOTICE {_clip(text, 200)}"
+        return f"NOTICE {clip(text, 200)}"
     return None
 
 

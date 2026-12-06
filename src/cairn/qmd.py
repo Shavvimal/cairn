@@ -25,6 +25,7 @@ from .config import IndexPolicy, get_config, state_home
 from .procs import run_capped
 from .runtime import qmd_resources
 from .storage import atomic_write, lock_path, locked
+from .timeutil import now_iso_z
 
 COLLECTION_TIMEOUT = 30  # discovery must not hold sync locks indefinitely
 
@@ -237,10 +238,6 @@ def _iso(ns: int) -> str:
     return datetime.fromtimestamp(ns / 1e9, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def parse_iso(value: object) -> datetime | None:
     """A ``YYYY-MM-DDTHH:MM:SSZ`` stamp as an aware datetime, else ``None``."""
     if not isinstance(value, str):
@@ -297,7 +294,7 @@ def record_embed(
     if outcome not in EMBED_OUTCOMES:
         raise ValueError(f"unknown embed outcome {outcome!r}")
     previous = read_embed_stamp() or {}
-    now = _now_iso()
+    now = now_iso_z()
     ran = exited and outcome not in ("deferred", "skipped")
     payload = {
         "version": STAMP_VERSION,
@@ -349,7 +346,7 @@ def write_owed(reason: str) -> None:
     payload = {
         "version": STAMP_VERSION,
         "database": _current_database(),
-        "since": previous["since"] if previous else _now_iso(),
+        "since": previous["since"] if previous else now_iso_z(),
         "reason": reason,
         "catchup_on": previous.get("catchup_on") if previous else None,
     }
@@ -581,7 +578,7 @@ def analyze_if_stale(database: Path | None = None) -> str:
         "database": str(database),
         # Read again: the statistics tables themselves grow a small file.
         "size": database.stat().st_size,
-        "analyzed_at": _now_iso(),
+        "analyzed_at": now_iso_z(),
     }
     try:
         atomic_write(analyze_stamp_path(), json.dumps(payload) + "\n")

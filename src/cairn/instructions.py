@@ -23,7 +23,6 @@ import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +31,7 @@ from .config import state_home
 from .harnesses.claude import claude_home
 from .harnesses.codex_models import codex_home
 from .storage import ConcurrentChangeError, atomic_write, lock_path, locked
+from .timeutil import now_iso_z
 
 # The block text version. It changes only when the text changes, never with a release.
 BLOCK_VERSION = 1
@@ -252,10 +252,6 @@ def _ledger_lock() -> Iterator[None]:
         except OSError as exc:
             raise InstructionsError(f"cannot take the recall-first lock: {exc}") from exc
         yield
-
-
-def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +509,7 @@ def _decline(
             "path": str(path),
             "reason": reason,
             "status": "declined",
-            "updated_at": _now(),
+            "updated_at": now_iso_z(),
         }
     )
     ledger["harnesses"][harness] = record
@@ -596,7 +592,7 @@ def _installed_record(
         "path": str(path),
         "reason": None,
         "status": "installed",
-        "updated_at": _now(),
+        "updated_at": now_iso_z(),
     }
 
 
@@ -633,7 +629,7 @@ def install(harness: str, *, force: bool = False, dry_run: bool = False) -> Resu
                 save_ledger(ledger)
                 record = ledger["harnesses"][harness]
             else:
-                record = {**record, "reason": REASON_DELETED, "updated_at": _now()}
+                record = {**record, "reason": REASON_DELETED, "updated_at": now_iso_z()}
             if not force:
                 return result(state, "skipped", _skipped(harness, record))
         if (record or {}).get("status") == "declined" and not force:

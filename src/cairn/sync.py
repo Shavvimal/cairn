@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import power, runtime
 from .config import MAX_EMBED_SESSIONS, CairnConfig, get_config
-from .procs import run_capped
+from .procs import as_text, run_capped
 from .qmd import (
     IndexStatus,
     _has_markdown,
@@ -133,14 +133,10 @@ def _log_output(text, prefix="      "):
         log(prefix + line)
 
 
-def _as_text(value: str | bytes | None) -> str:
-    return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
-
-
 def _log_timeout_output(error: subprocess.TimeoutExpired) -> None:
     """Log the partial stdout and stderr a timed-out command left behind."""
-    _log_output(_as_text(error.stdout))
-    stderr = _as_text(error.stderr)
+    _log_output(as_text(error.stdout))
+    stderr = as_text(error.stderr)
     if stderr.strip():
         _log_output(stderr, prefix="      [stderr] ")
 

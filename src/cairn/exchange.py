@@ -28,7 +28,6 @@ import sys
 import time
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, field, fields
-from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import CairnConfig
@@ -47,17 +46,13 @@ from .frontmatter import (
 )
 from .paths import exchange_path, session_dir_of
 from .storage import atomic_write, document_lock, locked
+from .timeutil import now_iso
 
 EXCHANGE_TYPE = "agent-exchange"
 ROUNDS_HEADING = "## Rounds"
 _FORBIDDEN_HEAD_KEYS = ("source", "native_id")
 _TAIL_NAMES = tuple(key.rstrip(":") for key in _TAIL_KEYS)
 TITLE_PROMPT_CHARS = 60
-
-
-def now_iso() -> str:
-    """The current UTC time as an ISO-8601 string with second precision."""
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +475,6 @@ __all__ = [
     "document_owner",
     "exchange_destination",
     "exchange_document_path",
-    "now_iso",
     "peer_short_id",
     "render_exchange",
     "resolve_anchor",

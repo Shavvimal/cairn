@@ -490,7 +490,7 @@ class TestEmbedStamp(StoreFixture):
 
     def test_round_trip_and_copy_forward(self):
         clock = iter(f"2026-11-0{d}T03:00:00Z" for d in range(1, 9))
-        with patch("cairn.qmd._now_iso", side_effect=lambda: next(clock)):
+        with patch("cairn.qmd.now_iso_z", side_effect=lambda: next(clock)):
             first = qmd.record_embed("complete", "nightly", 1, self.status(0))
             stamp = qmd.read_embed_stamp()
             self.assertEqual(stamp, first)

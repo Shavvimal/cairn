@@ -39,6 +39,12 @@ def is_client_error(text: str) -> bool:
     return any(marker.lower() in low for marker in CLIENT_ERROR_MARKERS)
 
 
+def clip(text: str, limit: int) -> str:
+    """``text`` on one line, cut to ``limit`` characters with a trailing ``...``."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
 @dataclass(frozen=True)
 class SessionEvent:
     harness: str

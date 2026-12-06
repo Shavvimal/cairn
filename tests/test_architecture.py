@@ -69,29 +69,13 @@ _SAME_BODY_ALLOWED: dict[frozenset[str], str] = {
     ): "each host adapter decodes its SessionEnd payload with the shared decode_event",
     frozenset(
         {"cairn.decisions:today", "cairn.routine_plan:utc_today"}
-    ): "known copy, not yet merged",
-    frozenset(
-        {
-            "cairn.harnesses.antigravity:_clip",
-            "cairn.harnesses.claude:_clip",
-            "cairn.harnesses.codex:_clip",
-            "cairn.invoke:_clip",
-        }
-    ): "known copy, not yet merged",
-    frozenset(
-        {"cairn.exchange:now_iso", "cairn.routine_state:now_iso"}
-    ): "known copy, not yet merged",
-    frozenset(
-        {"cairn.instructions:_now", "cairn.qmd:_now_iso", "cairn.sources.guards:_now"}
-    ): "known copy, not yet merged",
-    frozenset({"cairn.routine_run:_as_text", "cairn.sync:_as_text"}): "known copy, not yet merged",
-    frozenset({"cairn.frames:read_text", "cairn.verify:_read"}): "known copy, not yet merged",
+    ): "each is the clock that its own module's tests replace",
     frozenset(
         {
             "cairn.registry:Source.session_types",
             "cairn.sources.base:ConversationSource.session_types",
         }
-    ): "known copy, not yet merged",
+    ): "an adapter class and its registry row both declare the session and subagent types",
 }
 
 

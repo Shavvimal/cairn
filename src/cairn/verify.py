@@ -661,11 +661,6 @@ def fix_text(lines: list[str], blocks: list[Block]) -> tuple[str, int]:
     return text, len(moving)
 
 
-def _read(path: Path) -> str:
-    with path.open(encoding="utf-8", newline="") as handle:
-        return handle.read()
-
-
 def _replace(path: Path, snapshot: str, text: str, shown: str) -> None:
     """Write the fixed journal unless it changed since ``snapshot`` was read.
 
@@ -674,7 +669,7 @@ def _replace(path: Path, snapshot: str, text: str, shown: str) -> None:
     """
     target = path.resolve()
     with locked(document_lock(target)):
-        if _read(target) != snapshot:
+        if read_text(target) != snapshot:
             raise ValueError(f"{shown} changed while verify ran; nothing written, run it again")
         atomic_write(target, text, mode=stat.S_IMODE(target.stat().st_mode))
 
@@ -691,7 +686,7 @@ def run_verify(args: argparse.Namespace, store: SessionStore) -> int:
         raise ValueError(f"no such file: {args.file}")
     directory = Path(args.digest).expanduser()
     verifier = Verifier(directory, store)
-    snapshot = _read(path)
+    snapshot = read_text(path)
     lines = _LINE.findall(snapshot)
     if (opened := unclosed_fence(lines)) is not None:
         print(

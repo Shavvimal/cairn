@@ -23,6 +23,11 @@ class ProcessCleanupError(RuntimeError):
     """The child's process-group leader was not reaped within the bound after SIGKILL."""
 
 
+def as_text(value: str | bytes | None) -> str:
+    """The output of a child as text; a timed-out child can leave bytes or nothing."""
+    return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+
+
 def _signal_group(pgid: int, sig: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, sig)

@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..jsonl import find_session_jsonl
-from . import Event, InvokeRequest, SessionEvent, decode_event
+from . import Event, InvokeRequest, SessionEvent, clip, decode_event
 
 # Shared profile -> Claude permission flags. These are tool-permission guarantees
 # only, not an OS sandbox: Claude's own sandbox settings govern process isolation.
@@ -111,11 +111,6 @@ def projects_root(store: Path) -> Path:
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         return claude_home() / "projects"
     return store
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def check_profile_args(base: str, args: tuple[str, ...]) -> None:
@@ -226,7 +221,7 @@ def _assistant_events(message: object) -> list[Event]:
             tools.append(
                 Event(
                     "progress",
-                    text=f"tool: {block.get('name', '?')} {_clip(arguments, 120)}",
+                    text=f"tool: {block.get('name', '?')} {clip(arguments, 120)}",
                     raw_type="assistant:tool_use",
                 )
             )
@@ -327,9 +322,9 @@ class Claude:
         try:
             data = json.loads(line)
         except ValueError:
-            return [Event("notice", text=f"non-JSON stdout: {_clip(line, 500)}")]
+            return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         if not isinstance(data, dict):
-            return [Event("notice", text=f"non-JSON stdout: {_clip(line, 500)}")]
+            return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         event_type = str(data.get("type") or "")
         if event_type == "system":
             if data.get("subtype") == "init":

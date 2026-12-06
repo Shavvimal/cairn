@@ -134,6 +134,18 @@ def parse_iso(value: str | None) -> datetime | None:
         return None
 
 
+def now_iso() -> str:
+    """The current UTC time as an ISO-8601 string with second precision and a
+    ``+00:00`` offset: the form of the invoke and routine records."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def now_iso_z() -> str:
+    """The current UTC time as ``YYYY-MM-DDTHH:MM:SSZ``: the form of the index
+    stamps, the instruction ledger and the exporter findings."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def today_str() -> str:
     """Today's date as ``YYYY-MM-DD`` (local time).
 
