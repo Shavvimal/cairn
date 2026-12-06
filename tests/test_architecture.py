@@ -162,8 +162,6 @@ _CYCLES_ALLOWED: dict[frozenset[str], str] = {
         }
     ): "config checks a profile's extra_args with the adapter's rules; get_harness "
     "imports the adapters that import the package's event types",
-    frozenset({"cairn.claude_memory", "cairn.decisions"}): "known cycle, not yet removed",
-    frozenset({"cairn.exchange", "cairn.invoke"}): "known cycle, not yet removed",
 }
 
 

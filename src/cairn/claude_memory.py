@@ -26,7 +26,6 @@ import contextlib
 import io
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,7 +38,7 @@ from .decisions import DecisionRow
 from .frontmatter import _escape_scalar
 from .harnesses.claude import PROJECT_DIR_NAME_LIMIT, claude_project_dir_name, projects_root
 from .mutations import FindFile
-from .projects import project_name_from_dir, repo_name_from_dir
+from .projects import project_name_from_dir, project_root
 from .storage import atomic_write, document_lock, lock_path, locked
 
 if TYPE_CHECKING:
@@ -236,39 +235,9 @@ class MemoryDir:
     cwd: str | None
 
 
-def project_root(cwd: Path) -> Path:
-    """The project root Claude Code names the memory directory after.
-
-    The main checkout of the git repository that holds ``cwd`` (a linked worktree
-    resolves to it through ``--git-common-dir``), else the repository top level, else
-    ``cwd`` when git is absent or ``cwd`` is not in a repository.
-    """
-
-    def git(*argv: str) -> str | None:
-        try:
-            done = subprocess.run(
-                ["git", *argv],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        out = done.stdout.strip()
-        return out if done.returncode == 0 and out else None
-
-    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common is not None and Path(common).name == ".git":
-        return Path(common).parent
-    top = git("rev-parse", "--show-toplevel")
-    return Path(top) if top is not None else cwd
-
-
 def _label(encoded: str) -> str:
-    label = repo_name_from_dir(encoded).lstrip("-")
-    if not decisions.MEMORY_LABEL_RE.fullmatch(label):
+    label = decisions.memory_label(encoded)
+    if label is None:
         raise MemoryImportError(
             f"cannot derive a project label from the directory name {encoded!r}"
         )
@@ -1044,10 +1013,8 @@ __all__ = [
     "Memory",
     "MemoryProblem",
     "add_parser",
-    "claude_project_dir_name",
     "cmd_memory_import",
     "parse_head",
     "project_document_text",
-    "project_root",
     "read_memory",
 ]

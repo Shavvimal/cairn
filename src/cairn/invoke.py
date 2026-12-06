@@ -76,7 +76,7 @@ from .config import (
     get_config,
     resolve_profile,
 )
-from .exchange import ThreadState, now_iso, write_exchange
+from .exchange import ThreadState, billing_text, now_iso, write_exchange
 from .harnesses import Event, Harness, InvokeRequest, detect_harness, get_harness, is_client_error
 from .harnesses.antigravity import (
     ANTIGRAVITY_MODES,
@@ -2756,24 +2756,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def billing_text(billing: dict) -> str:
-    """One line for a round's billing record: the route asked for and what agy did."""
-    parts = [f"route={billing.get('route')}"]
-    if billing.get("project"):
-        parts.append(f"project={billing['project']}")
-    observed = billing.get("observed") or {}
-    if observed.get("auth_method"):
-        parts.append(f"auth={observed['auth_method']}")
-    if observed.get("quota_project"):
-        parts.append(f"quota_project={observed['quota_project']}")
-    problem = billing.get("problem")
-    if problem:
-        parts.append(f"PROBLEM: {problem}")
-    elif observed and billing.get("route") == "gcp":
-        parts.append("verified")
-    return " ".join(parts)
-
-
 def _summary(result: dict, run_dir: Path | None) -> str:
     lines = [
         f"{result['peer']} thread {result.get('thread_id')} round {result.get('round')}: "
@@ -2860,7 +2842,6 @@ __all__ = [
     "Observation",
     "Replay",
     "adopt",
-    "billing_text",
     "drain_publications",
     "invoke_root",
     "iter_run_dirs",

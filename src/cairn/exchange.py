@@ -261,6 +261,24 @@ def _title_from(state: ThreadState) -> str:
     return f"{state.peer} round 1: {words[:TITLE_PROMPT_CHARS]}".rstrip()
 
 
+def billing_text(billing: dict) -> str:
+    """One line for a round's billing record: the route asked for and what agy did."""
+    parts = [f"route={billing.get('route')}"]
+    if billing.get("project"):
+        parts.append(f"project={billing['project']}")
+    observed = billing.get("observed") or {}
+    if observed.get("auth_method"):
+        parts.append(f"auth={observed['auth_method']}")
+    if observed.get("quota_project"):
+        parts.append(f"quota_project={observed['quota_project']}")
+    problem = billing.get("problem")
+    if problem:
+        parts.append(f"PROBLEM: {problem}")
+    elif observed and billing.get("route") == "gcp":
+        parts.append("verified")
+    return " ".join(parts)
+
+
 def _usage_text(usage: object) -> str:
     if not isinstance(usage, dict) or not usage:
         return "n/a"
@@ -295,8 +313,6 @@ def _round_lines(round_: dict) -> list[str]:
     ]
     billing = round_.get("billing")
     if isinstance(billing, dict):
-        from .invoke import billing_text
-
         lines.append(f"- billing: {billing_text(billing)}")
     files = round_.get("files_written")
     if isinstance(files, list):
@@ -460,6 +476,7 @@ __all__ = [
     "EXCHANGE_TYPE",
     "ROUNDS_HEADING",
     "ThreadState",
+    "billing_text",
     "document_owner",
     "exchange_destination",
     "exchange_document_path",

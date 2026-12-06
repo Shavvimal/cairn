@@ -17,10 +17,41 @@ and is identical for every source.
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from urllib.parse import unquote
 
 from .config import get_config
+
+
+def project_root(cwd: Path) -> Path:
+    """The project root Claude Code names the memory directory after.
+
+    The main checkout of the git repository that holds ``cwd`` (a linked worktree
+    resolves to it through ``--git-common-dir``), else the repository top level, else
+    ``cwd`` when git is absent or ``cwd`` is not in a repository.
+    """
+
+    def git(*argv: str) -> str | None:
+        try:
+            done = subprocess.run(
+                ["git", *argv],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = done.stdout.strip()
+        return out if done.returncode == 0 and out else None
+
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is not None and Path(common).name == ".git":
+        return Path(common).parent
+    top = git("rev-parse", "--show-toplevel")
+    return Path(top) if top is not None else cwd
 
 
 def _strip_prefix(name: str, prefixes: tuple[str, ...]) -> str:

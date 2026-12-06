@@ -51,7 +51,9 @@ from .frontmatter import (
     parse_frontmatter,
     scan_annotations,
 )
+from .harnesses.claude import claude_project_dir_name
 from .mutations import FindFile, locate
+from .projects import project_root, repo_name_from_dir
 from .storage import atomic_write, document_lock, locked
 
 if TYPE_CHECKING:
@@ -1155,16 +1157,18 @@ def add_recall_parser(sub: argparse._SubParsersAction, session_sources: list[str
     cmd.add_argument("--json", action="store_true")
 
 
+def memory_label(encoded: str) -> str | None:
+    """The label of the project decisions document for a Claude project directory
+    name, or ``None`` when the name gives no valid label."""
+    label = repo_name_from_dir(encoded).lstrip("-")
+    return label if MEMORY_LABEL_RE.fullmatch(label) else None
+
+
 def _memory_here(cwd: str) -> tuple[Path, str | None]:
     """The git main checkout of ``cwd`` and the memory label `memory import` derives
     for it (``None`` when no label can be derived)."""
-    from .claude_memory import MemoryImportError, _label, claude_project_dir_name, project_root
-
     root = project_root(Path(cwd)).resolve()
-    try:
-        return root, _label(claude_project_dir_name(root))
-    except MemoryImportError:
-        return root, None
+    return root, memory_label(claude_project_dir_name(root))
 
 
 def _memory_match(

@@ -24,6 +24,7 @@ from unittest import mock
 from cairn import claude_memory, cli, config, decisions, recall, withdrawals
 from cairn.claude_memory import Memory, MemoryProblem, read_memory
 from cairn.harnesses.claude import claude_project_dir_name
+from cairn.projects import project_root
 from tests.test_decisions import SID, DecisionsFixture, doc
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "claude_memory"
@@ -248,9 +249,9 @@ class TestCurrentProject(MemoryFixture):
         linked = self.root / "repo" / "linked"
         run("worktree", "add", "-q", str(linked))
         (linked / "sub").mkdir()
-        resolved = claude_memory.project_root(linked / "sub")
+        resolved = project_root(linked / "sub")
         self.assertEqual(resolved.resolve(), main.resolve())
-        self.assertEqual(claude_memory.project_root(self.root).resolve(), self.root.resolve())
+        self.assertEqual(project_root(self.root).resolve(), self.root.resolve())
         target = self.projects / claude_project_dir_name(resolved) / "memory"
         shutil.copytree(FIXTURES, target)
         self.chdir(linked / "sub")
@@ -650,9 +651,7 @@ class TestImportSafety(MemoryFixture):
         main = self.root / "repo" / "example-app"
         (main / "sub").mkdir(parents=True)
         subprocess.run(["git", "init", "-q"], cwd=main, check=True)
-        target = (
-            self.projects / claude_project_dir_name(claude_memory.project_root(main)) / "memory"
-        )
+        target = self.projects / claude_project_dir_name(project_root(main)) / "memory"
         shutil.copytree(FIXTURES, target)
         self.chdir(main / "sub")
         self.assertEqual(self.run_import(memory_dir=False)[0], 0)
@@ -682,7 +681,7 @@ class TestSecondReview(MemoryFixture):
         main = self.root / "repo" / "example-app"
         main.mkdir(parents=True)
         subprocess.run(["git", "init", "-q"], cwd=main, check=True)
-        encoded = claude_project_dir_name(claude_memory.project_root(main))
+        encoded = claude_project_dir_name(project_root(main))
         shutil.copytree(FIXTURES, self.projects / encoded / "memory")
         code, text, _ = self.run_import("--all-projects", "--json", memory_dir=False)
         self.assertEqual(code, 0, text)
