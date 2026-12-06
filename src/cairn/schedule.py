@@ -30,7 +30,6 @@ from .config import SYNC_LABEL_PREFIX, CairnConfig, ConfigError
 from .qmd import read_embed_stamp, read_owed
 from .storage import atomic_write
 
-JOB_NAMES = ("light", "nightly")
 LAUNCHD_HINT = "set cron.backend to \"cron\", or use a schedule of the form 'M * * * *'"
 _MODE_FLAGS = {"--hook": "hook", "--light": "light", "--nightly": "nightly", "--cron": "cron"}
 
@@ -389,11 +388,6 @@ def uninstall() -> int:
     return 1 if failed else 0
 
 
-def remove_agents() -> bool:
-    """Boot out and delete every ``dev.cairn.sync.*`` plist; False when one stays loaded."""
-    return all(_remove_agent(path) for path in _plists())
-
-
 def inspect(config: CairnConfig) -> dict:
     """What is installed against what the config wants (read-only; see ``cron status``)."""
     chosen = backend(config)
@@ -533,7 +527,6 @@ def status(config: CairnConfig, as_json: bool) -> int:
 
 
 __all__ = [
-    "JOB_NAMES",
     "Job",
     "backend",
     "calendar_intervals",
@@ -543,7 +536,6 @@ __all__ = [
     "install",
     "jobs",
     "priority_prefix",
-    "remove_agents",
     "render_plist",
     "status",
     "uninstall",

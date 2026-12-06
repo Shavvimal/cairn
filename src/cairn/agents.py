@@ -321,12 +321,6 @@ def codex_turn_state(rollout: Path) -> str:
     return latest
 
 
-def codex_turn_outcome(rollout: Path) -> str | None:
-    """The terminal outcome of a fragment's latest own turn, else ``None``."""
-    state = codex_turn_state(rollout)
-    return state if state in TERMINAL else None
-
-
 def classify_codex_child(
     fragments: list[tuple[str, dict | None]], age_s: float, thresholds: Thresholds
 ) -> tuple[str, str, float | None, str | None]:
@@ -623,7 +617,6 @@ __all__ = [
     "Row",
     "classify_claude_child",
     "classify_codex_child",
-    "codex_turn_outcome",
     "codex_turn_state",
     "collect",
     "main",

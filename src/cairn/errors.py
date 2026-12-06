@@ -33,7 +33,6 @@ from typing import Any
 PLACEHOLDERS = ("name", "thread_id", "peer", "harness")
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
 
-CONTRACT = "On a failure, read `code`, run `cairn errors CODE`, run its verify command, then act."
 RENDER_COMMAND = "python -m cairn.errors --render > docs/error-codes.md"
 
 
@@ -858,7 +857,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
-    "CONTRACT",
     "PLACEHOLDERS",
     "REGISTRY",
     "ErrorCode",

@@ -177,13 +177,6 @@ def _anchor(state: ThreadState) -> tuple[Path, str | None, bool] | None:
     return None
 
 
-def resolve_anchor(config: CairnConfig, state: ThreadState) -> Path | None:
-    """The folder the exchange document lives in: the recorded anchor, else the
-    caller session's folder, else the peer session's folder, else ``None``."""
-    found = _anchor(state)
-    return found[0] if found else None
-
-
 def document_owner(path: Path) -> str | None:
     """The ``thread_id`` of an existing exchange document (``""`` when it has none),
     or ``None`` when no file is there. An unparseable file raises ``ValueError``."""
@@ -476,7 +469,6 @@ __all__ = [
     "exchange_document_path",
     "peer_short_id",
     "render_exchange",
-    "resolve_anchor",
     "validate_head",
     "write_exchange",
 ]

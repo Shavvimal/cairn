@@ -25,10 +25,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
-EXECUTION_STATES = ("pending", "running", "orphaned", "exited", "unknown")
-ACTIVITY_STATES = ("active", "quiet", "silent", "none")
-OUTCOMES = ("succeeded", "failed", "timeout", "idle_timeout", "cancelled", "aborted", "unknown")
-
 
 class Thresholds(Protocol):
     """The two activity thresholds (a :class:`cairn.config.PeerPolicy` satisfies it)."""
@@ -244,9 +240,6 @@ def classify(
 
 
 __all__ = [
-    "ACTIVITY_STATES",
-    "EXECUTION_STATES",
-    "OUTCOMES",
     "Health",
     "Heartbeat",
     "activity_of",

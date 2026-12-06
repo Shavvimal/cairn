@@ -18,7 +18,7 @@ other marker exactly as written and classifies such a row as ``struck``. Readers
 struck rows by default, and also an unstruck row whose claim the withdrawal ledger
 (:mod:`cairn.withdrawals`) lists as withdrawn.
 
-Writes go through :func:`mutate_table`: under the document lock it parses the table,
+Writes go through :func:`apply`: under the document lock it parses the table,
 applies an edit to the rows, rewrites only the lines of changed rows, inserts new rows
 after the last one, and leaves every other byte of the file as it was. The bytes from
 the conversation anchor to the end of the file never change, so frame offsets and
@@ -259,11 +259,6 @@ def strike_withdrawn(row: DecisionRow, reason: str) -> DecisionRow:
 def render_row(row: DecisionRow) -> str:
     """The canonical line of one row, without a line break."""
     return "| " + " | ".join(row.cells()) + " |"
-
-
-def render(rows: list[DecisionRow]) -> list[str]:
-    """The canonical table: header, separator and one line per row (no heading)."""
-    return [HEADER, SEPARATOR, *(render_row(row) for row in rows)]
 
 
 # --------------------------------------------------------------------------
@@ -560,31 +555,6 @@ def _identity(text: str, id_field: str, session_id: str) -> tuple[str, str | Non
         fm = {}
     native_id = fm.get("native_id") or fm.get(id_field) or session_id.split(":", 1)[-1]
     return str(native_id), fm.get("title") or None, fm.get("project") or None
-
-
-def mutate_table(
-    find_file: FindFile,
-    session_id: str,
-    edit: Edit,
-    *,
-    source: str,
-    conversation_heading: str | None = _CONVERSATION,
-    id_field: str = "session_id",
-    on_read: Callable[[str], None] | None = None,
-) -> bool:
-    """:func:`apply`, reduced to whether the write happened."""
-    return (
-        apply(
-            find_file,
-            session_id,
-            edit,
-            source=source,
-            conversation_heading=conversation_heading,
-            id_field=id_field,
-            on_read=on_read,
-        )
-        is not None
-    )
 
 
 # --------------------------------------------------------------------------
@@ -1234,13 +1204,11 @@ __all__ = [
     "memory_document",
     "memory_label",
     "memory_records",
-    "mutate_table",
     "overdue_rows",
     "parse",
     "parse_row",
     "parse_table",
     "read_table",
-    "render",
     "render_row",
     "rewrite",
     "row_json",

@@ -44,18 +44,6 @@ MAX_N = 20
 MAX_RESULTS = 20
 RRF_K = 60
 
-HYBRID_STATUSES = (
-    "not-needed",
-    "disabled",
-    "ran",
-    "skipped-no-vectors",
-    "skipped-stale",
-    "skipped-status-unreadable",
-    "timeout",
-    "failed",
-    "unsupported",
-)
-
 
 def _env() -> dict[str, str]:
     return {**os.environ, "NO_COLOR": "1"}
@@ -101,6 +89,8 @@ class Search:
         # file -> merged result
         self.results: dict[str, dict] = {}
         self.bm25 = {"calls": 0, "failed": 0, "documents": 0, "elapsed_s": 0.0}
+        # status is one of: not-needed, disabled, ran, skipped-no-vectors, skipped-stale,
+        # skipped-status-unreadable, timeout, failed, unsupported.
         self.hybrid: dict = {
             "status": "not-needed",
             "trigger": None,
@@ -398,4 +388,4 @@ def run(args: argparse.Namespace) -> int:
     return Search(args).run()
 
 
-__all__ = ["HYBRID_STATUSES", "Search", "collection_of", "parse_hits", "run"]
+__all__ = ["Search", "collection_of", "parse_hits", "run"]

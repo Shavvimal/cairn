@@ -150,8 +150,4 @@ SPEC_TARGETS: dict[str, SpecTarget] = {
 }
 
 
-def spec_target_of(source: str) -> SpecTarget | None:
-    return SPEC_TARGETS.get(source)
-
-
-__all__ = ["SPEC_TARGETS", "SpecTarget", "spec_target_of"]
+__all__ = ["SPEC_TARGETS", "SpecTarget"]
