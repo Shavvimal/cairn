@@ -122,6 +122,22 @@ looser rule than a fence: it can name a command group or a flag without its requ
 arguments (`cairn routine`, `cairn recall digest --out`), but an unknown flag still fails.
 The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations.
 
+## Architecture rules
+
+`tests/test_architecture.py` parses `src/cairn` and holds four rules:
+
+- No import cycle between modules. An import inside a function counts. An import under
+  `if TYPE_CHECKING:` does not.
+- No function body written twice. Keep one definition in the module that owns the
+  concept, and import it.
+- No name that the package never uses. A function that only its own test calls is dead.
+- No `_private` name used outside the module or the object that owns it. Give the name
+  a public form in its owner, or add a method that does the job.
+
+Each rule has a short allowlist with one reason per entry. The lists only shrink: the
+test also fails when an entry no longer applies. Fix the code before you add an entry.
+Rerun the check alone with `uv run python -m unittest tests.test_architecture`.
+
 ## Public-repo hygiene
 
 This repository is public. Do not commit a private project or client name, a private

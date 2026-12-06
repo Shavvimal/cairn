@@ -8,7 +8,7 @@ CLI. Each source under :mod:`cairn.sources` subclasses
 
 from __future__ import annotations
 
-__version__ = "2.23.0"
+__version__ = "2.23.1"
 
 from . import (
     cli,

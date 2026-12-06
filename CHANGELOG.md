@@ -5,15 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.23.1]
 
 ### Removed
 - The repo-local `skill-review` skill (`.agents/skills/skill-review` and its
   `.claude/skills` link), with its rubric, references and `measure.py`. The review
   skill now lives in the maintainer's personal plugin set, so one copy serves every
-  repository. Not shipped in the plugin, so no version changes.
+  repository. Not shipped in the plugin.
+- Code that nothing reached: `sources.claude.extract_file_operations`,
+  `Lineage.children_of_all`, `routine_state.STATES`, `sync.verify_index`,
+  `admin._log_file`, `harnesses.antigravity.grant_commands` (only its test called it),
+  and four flag checks in `cairn invoke` that argparse made unreachable.
 
 ### Changed
+- An internal refactor with no change to behaviour, to the CLI or to a stored format.
+  The Codex and Antigravity exporters share one copy of the subagent-family helpers
+  (`sources/family.py`, `frontmatter.scalar_line`, `paths.collision_path`). Four
+  import cycles that imports inside functions hid are gone: `admin`, `schedule` and
+  `routine`; `exchange` and `invoke`; `decisions` and `claude_memory`; `config` and
+  the harness adapters. `clip`, `now_iso`, `now_iso_z` and `as_text` have one
+  definition each. A name that modules shared with a leading underscore has a public
+  name in its owner (`frontmatter.escape_scalar`, `mutations.bare_link`,
+  `qmd.has_markdown` and seven more).
+- `tests/test_architecture.py` (new) holds four rules on the parsed source: no import
+  cycle, no function body written twice, no name that the package never uses, no
+  private name used outside its owner. See CONTRIBUTING.md, "Architecture rules".
 - `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
   two checks on shipped skills (description length, and frontmatter inside the YAML
   subset that Codex and Antigravity parse) with the subset check moved in from
