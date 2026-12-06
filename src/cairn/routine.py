@@ -708,6 +708,7 @@ __all__ = [
     "install",
     "kickstart",
     "launchctl",
+    "launchd_domain",
     "main",
     "pause",
     "render_plist",

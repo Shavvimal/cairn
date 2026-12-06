@@ -19,12 +19,12 @@ import sys
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import CairnConfig, user_config_path
 from ..runtime import background_environment
 from ..storage import atomic_write, lock_path, locked
+from ..timeutil import now_iso
 from . import codex_trust as trust
 from .codex import Codex
 
@@ -279,7 +279,7 @@ def _receipt(
         "codex_version": version,
         "commands": sorted(commands),
         "entries": entries,
-        "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "updated_at": now_iso(),
     }
 
 

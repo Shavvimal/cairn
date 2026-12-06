@@ -21,6 +21,8 @@ from ..schema import SubagentRef
 if TYPE_CHECKING:
     from .base import ConversationSource
 
+__all__ = ["depth", "parent_revision", "plan_targets", "subagent_index", "subagent_ref"]
+
 
 def depth(session_id: str, sessions: Mapping[str, Mapping[str, Any]]) -> int:
     """Ancestors of ``session_id`` present in this run (cycle-safe)."""
@@ -34,7 +36,7 @@ def depth(session_id: str, sessions: Mapping[str, Mapping[str, Any]]) -> int:
     return count
 
 
-def safe_target(
+def _safe_target(
     source: ConversationSource, session_id: str, planned: Path, claimed: dict[Path, str]
 ) -> Path:
     """``planned``, or its collision-suffixed form when another session already holds
@@ -78,7 +80,7 @@ def plan_targets(
             planned = source.output_path(
                 sid, data["date"], data.get("project"), data.get("repo_subdir")
             )
-        targets[sid] = safe_target(source, sid, planned, claimed)
+        targets[sid] = _safe_target(source, sid, planned, claimed)
         claimed[targets[sid]] = sid
     return targets
 

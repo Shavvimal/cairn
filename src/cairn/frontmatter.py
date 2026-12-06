@@ -270,7 +270,7 @@ def bare_line(line: str) -> str:
     return line.rstrip(LINE_BREAKS)
 
 
-def fence_token(line: str) -> str | None:
+def _fence_token(line: str) -> str | None:
     match = re.match(r"(`{3,}|~{3,})", line.lstrip())
     return match[1] if match else None
 
@@ -283,7 +283,7 @@ def _scan_my_notes(
     fence = None
     for index, line in enumerate(lines):
         if track_fences:
-            token = fence_token(line)
+            token = _fence_token(line)
             if token:
                 if fence is None:
                     fence = token
@@ -319,7 +319,7 @@ def _section_end(
         if anchor is not None and line == anchor and _turn_follows(lines, index):
             return index
         if track_fences:
-            token = fence_token(line)
+            token = _fence_token(line)
             if token:
                 if fence is None:
                     fence = token
@@ -336,6 +336,42 @@ def _section_end(
 def _turn_follows(lines: list[str], index: int) -> bool:
     following = lines[index + 1 : index + 3]
     return len(following) == 2 and following[0] == "" and following[1].startswith(_TURN_MARKER)
+
+
+def read_prefix(path: Path, heading: str | None) -> str:
+    """The text before the frame anchor, read line by line.
+
+    The anchor is the first ``heading`` line outside a fence that is followed by a
+    blank line and a turn marker, or that ends the file: the rule of
+    :func:`cairn.frames.locate`. The whole file when ``heading`` is ``None`` or no
+    anchor is found.
+    """
+    parts: list[str] = []
+    fence: str | None = None
+    anchor = -1  # index in ``parts`` of a candidate heading line
+    with path.open(encoding="utf-8", newline="") as handle:
+        for line in handle:
+            if anchor >= 0:
+                seen = len(parts) - anchor  # lines read since the heading
+                if seen == 1 and line == "\n":
+                    parts.append(line)
+                    continue
+                if seen == 2 and line.startswith(_TURN_MARKER):
+                    return "".join(parts[:anchor])
+                anchor = -1
+            bare = bare_line(line)
+            token = _fence_token(bare)
+            if token:
+                if fence is None:
+                    fence = token
+                elif token[0] == fence[0] and len(token) >= len(fence):
+                    fence = None
+            elif fence is None and heading is not None and line == heading + "\n":
+                anchor = len(parts)
+            parts.append(line)
+    if anchor >= 0 and len(parts) - anchor == 1:
+        return "".join(parts[:anchor])  # the heading ends the file
+    return "".join(parts)
 
 
 def resolve_title(
@@ -510,12 +546,12 @@ __all__ = [
     "escape_scalar",
     "extract_annotations",
     "extract_my_notes_section",
-    "fence_token",
     "head_close",
     "head_open",
     "notes_block",
     "parse_frontmatter",
     "preserved_tail",
+    "read_prefix",
     "resolve_title",
     "rewrite_preserved_tail",
     "scalar_line",

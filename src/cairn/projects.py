@@ -201,6 +201,7 @@ __all__ = [
     "project_from_file_uris",
     "project_from_folder_path",
     "project_name_from_dir",
+    "project_root",
     "repo_label",
     "repo_name_from_dir",
     "repo_subdir_from_name",

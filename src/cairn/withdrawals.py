@@ -27,11 +27,12 @@ import sys
 import unicodedata
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from .storage import lock_path, locked
+from .timeutil import now_iso_z
 
 if TYPE_CHECKING:
     from .config import CairnConfig
@@ -142,17 +143,13 @@ def ledger_lock(path: Path) -> Path:
     return lock_path(path, "withdrawals")
 
 
-def _now() -> str:
-    return datetime.now(UTC).strftime(_TS_FORMAT)
-
-
 def record(
     event: str, *, fingerprint: str, source: str, session_id: str, row: int, reason: str | None
 ) -> dict:
     """A ledger record, keys in :data:`FIELDS` order."""
     return {
         "v": RECORD_VERSION,
-        "ts": _now(),
+        "ts": now_iso_z(),
         "event": event,
         "source": source,
         "session_id": session_id,

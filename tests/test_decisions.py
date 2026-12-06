@@ -33,7 +33,12 @@ from cairn.decisions import (
     rewrite,
 )
 from cairn.frames import locate
-from cairn.frontmatter import extract_annotations, extract_my_notes_section, scan_annotations
+from cairn.frontmatter import (
+    extract_annotations,
+    extract_my_notes_section,
+    read_prefix,
+    scan_annotations,
+)
 from tests.test_recall_digest import document, msg
 from tests.test_shared_store import StoreFixture
 
@@ -790,7 +795,7 @@ class TestRecallDecisions(DecisionsFixture):
 
     def test_reader_stops_at_frame_anchor(self):
         text = self.path.read_text()
-        prefix = decisions.read_prefix(self.path, "## Conversation")
+        prefix = read_prefix(self.path, "## Conversation")
         self.assertEqual(prefix, text[: text.index("## Conversation\n\n<!-- cairn:turn ")])
         # A fenced fake anchor in My Notes does not stop the reader early.
         fenced = notes_with(None) + "\n\n```md\n## Conversation\n<!-- cairn:turn 9 -->\n```"
@@ -804,7 +809,7 @@ class TestRecallDecisions(DecisionsFixture):
         rows, problems = decisions.read_table(path, "## Conversation")
         self.assertEqual(([r.claim for r in rows], problems), (["Kept"], []))
         # A meeting has no frame anchor: the reader reads to the end.
-        self.assertEqual(decisions.read_prefix(self.path, None), text)
+        self.assertEqual(read_prefix(self.path, None), text)
 
     def test_read_cost_on_two_thousand_documents(self):
         """The cost of reading every table up to the anchor, on 2,000 invented documents."""

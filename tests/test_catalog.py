@@ -52,6 +52,16 @@ class TestCatalog(CatalogFixture):
         saved = json.loads(catalog_path(self.output_dir()).read_text())
         self.assertEqual(len(saved["entries"]), 2)
 
+    def test_discard_catalog_also_drops_the_id_index(self):
+        self.native("codex", "alpha")
+        self.run_cli("codex", "export", "--all")
+        source = self.source()
+        self.assertIsNotNone(source.find_record("alpha"))
+        self.native("codex", "beta")
+        self.run_cli("codex", "export", "--all")
+        source.discard_catalog()
+        self.assertIsNotNone(source.find_record("beta"))
+
     def test_scan_matches_walk(self):
         for sid in ("alpha", "beta"):
             self.native("codex", sid)

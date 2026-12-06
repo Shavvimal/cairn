@@ -47,8 +47,8 @@ from .frontmatter import (
     LINE_BREAKS,
     FrontmatterParseError,
     bare_line,
-    fence_token,
     parse_frontmatter,
+    read_prefix,
     scan_annotations,
 )
 from .harnesses.claude import claude_project_dir_name
@@ -116,7 +116,6 @@ _NUMBER_RE: Final = re.compile(r"^[1-9][0-9]{0,8}$")
 MAX_ROW_NUMBER: Final = 999_999_999
 # Every character str.splitlines() breaks a line at; a claim turns each into a space.
 _LINE_BREAKS_RE: Final = re.compile(f"[{re.escape(LINE_BREAKS)}]")
-_TURN_PREFIX: Final = "<!-- cairn:turn "
 
 KINDS: Final = ("decision", "fact", "commitment", "hunch")
 CONFIDENCES: Final = ("high", "medium", "low")
@@ -902,42 +901,6 @@ def cmd_forget(source: ConversationSource, session_id: str, args: argparse.Names
 # --------------------------------------------------------------------------
 
 
-def read_prefix(path: Path, heading: str | None) -> str:
-    """The text before the frame anchor, read line by line.
-
-    The anchor is the first ``heading`` line outside a fence that is followed by a
-    blank line and a turn marker, or that ends the file: the rule of
-    :func:`cairn.frames.locate`. The whole file when ``heading`` is ``None`` or no
-    anchor is found.
-    """
-    parts: list[str] = []
-    fence: str | None = None
-    anchor = -1  # index in ``parts`` of a candidate heading line
-    with path.open(encoding="utf-8", newline="") as handle:
-        for line in handle:
-            if anchor >= 0:
-                seen = len(parts) - anchor  # lines read since the heading
-                if seen == 1 and line == "\n":
-                    parts.append(line)
-                    continue
-                if seen == 2 and line.startswith(_TURN_PREFIX):
-                    return "".join(parts[:anchor])
-                anchor = -1
-            bare = bare_line(line)
-            token = fence_token(bare)
-            if token:
-                if fence is None:
-                    fence = token
-                elif token[0] == fence[0] and len(token) >= len(fence):
-                    fence = None
-            elif fence is None and heading is not None and line == heading + "\n":
-                anchor = len(parts)
-            parts.append(line)
-    if anchor >= 0 and len(parts) - anchor == 1:
-        return "".join(parts[:anchor])  # the heading ends the file
-    return "".join(parts)
-
-
 def read_table(path: Path, heading: str | None) -> tuple[list[DecisionRow], list[Problem]]:
     """The rows of the document at ``path``, read only up to its frame anchor."""
     lines = read_prefix(path, heading).splitlines(keepends=True)
@@ -1276,7 +1239,6 @@ __all__ = [
     "parse",
     "parse_row",
     "parse_table",
-    "read_prefix",
     "read_table",
     "render",
     "render_row",

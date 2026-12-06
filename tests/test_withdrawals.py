@@ -89,7 +89,7 @@ class WithdrawalFixture(StoreFixture):
         super().setUp()
         self.data = self.root / "data"
         self.ledger = self.data / "withdrawn.jsonl"
-        self.patch_now = mock.patch.object(withdrawals, "_now", return_value=TS)
+        self.patch_now = mock.patch.object(withdrawals, "now_iso_z", return_value=TS)
         self.patch_now.start()
         self.addCleanup(self.patch_now.stop)
 

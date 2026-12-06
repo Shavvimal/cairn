@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Final
 from . import decisions, errors, withdrawals
 from .config import get_config
 from .decisions import DecisionRow
-from .frontmatter import escape_scalar
+from .frontmatter import escape_scalar, read_prefix
 from .harnesses.claude import PROJECT_DIR_NAME_LIMIT, claude_project_dir_name, projects_root
 from .mutations import FindFile
 from .projects import project_name_from_dir, project_root
@@ -422,7 +422,7 @@ def _labels_in(path: Path, labels: set[str], heading: str | None) -> frozenset[s
     its frame anchor (the whole file when it is not UTF-8); ``None`` when unreadable."""
     try:
         try:
-            text = decisions.read_prefix(path, heading)
+            text = read_prefix(path, heading)
         except UnicodeDecodeError:
             text = path.read_bytes().decode("utf-8", "replace")
     except OSError:

@@ -62,4 +62,11 @@ def exchange_path(session_folder: Path, peer: str, thread_short: str) -> Path:
     return session_folder / f"exchange-{peer}-{thread_short}.md"
 
 
-__all__ = ["exchange_path", "get_output_path", "session_dir", "session_dir_of", "subagent_path"]
+__all__ = [
+    "collision_path",
+    "exchange_path",
+    "get_output_path",
+    "session_dir",
+    "session_dir_of",
+    "subagent_path",
+]

@@ -255,8 +255,11 @@ class ConversationSource(ABC):
         )
 
     def discard_catalog(self) -> None:
-        """Forget the loaded catalog without saving it; the next use reads it again."""
+        """Forget the loaded catalog and the id index built from it, without saving.
+        The next use reads the catalog again."""
         self._catalog = None
+        self._index = None
+        self._index_generation = -1
 
     def flush_catalog(self) -> None:
         """Persist catalog changes (no-op when nothing changed or never loaded)."""
