@@ -13,10 +13,7 @@ Usage:
 """
 
 import argparse
-import hashlib
 import json
-import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -25,23 +22,21 @@ from typing import Any, cast
 from .. import cli
 from ..config import get_config
 from ..frontmatter import (
-    FrontmatterParseError,
-    _escape_scalar,
     head_close,
     head_open,
-    read_frontmatter_head,
     resolve_title,
+    scalar_line,
     title_line,
 )
 from ..jsonl import JsonlStats, iter_jsonl
-from ..paths import session_dir_of, subagent_path
 from ..projects import project_from_folder_path, repo_label
-from ..schema import SessionData, SubagentRef
+from ..schema import SessionData
 from ..store import file_revision, is_current
 from ..timeutil import today_str
 from .base import ConversationSource
 from .codex_lineage import Lineage, rollout_id, rollout_lineage, spawn_fields
 from .codex_replay import LIVE_CHILD_WINDOW_S, REPLAY_HEURISTIC_VERSION, ReplayCut
+from .family import depth, parent_revision, plan_targets, subagent_index, subagent_ref
 from .guards import DRIFT_KINDS, ERROR, INFO, Finding
 from .spec_targets import SPEC_TARGETS
 
@@ -482,56 +477,8 @@ _CONTEXT_KEYS = (
     "forked_from_id",
 )
 _CHILD_KEYS = ("parent_session_id", "spawn_depth", "agent_type", "agent_nickname", "agent_path")
-_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9._-]+")
-
-
-def _scalar_line(key: str, value: object) -> str:
-    """``key: value``, double-quoted unless the value is a plain token."""
-    text = str(value)
-    if _PLAIN_SCALAR.fullmatch(text) and key not in ("agent_nickname", "agent_path"):
-        return f"{key}: {text}"
-    return f'{key}: "{_escape_scalar(text.replace(chr(10), " "))}"'
-
-
-def _depth(session_id: str, best: dict[str, tuple[float, dict]]) -> int:
-    """Ancestors of ``session_id`` present in this run (cycle-safe)."""
-    seen = {session_id}
-    depth = 0
-    parent = best[session_id][1].get("parent_session_id")
-    while parent and parent in best and parent not in seen:
-        seen.add(parent)
-        depth += 1
-        parent = best[parent][1].get("parent_session_id")
-    return depth
-
-
-def _subagent_ref(
-    child_id: str, child: dict, targets: dict[str, Path], parent_doc: Path
-) -> SubagentRef:
-    rel = Path(os.path.relpath(targets[child_id], parent_doc.parent)).as_posix()
-    return {
-        "agent_id": child_id,
-        "title": child.get("title") or "Untitled Session",
-        "agent_type": child.get("agent_type"),
-        "finished": bool(child.get("finished")),
-        "path": rel,
-    }
-
-
-def _parent_revision(file_rev: str, refs: list[SubagentRef]) -> str:
-    """The parent's revision folds in the index it renders (link paths included), so a
-    new, retitled, finished or relocated child re-renders an unchanged parent rollout."""
-    rows = sorted(
-        (
-            ref["agent_id"],
-            ref.get("title"),
-            ref.get("agent_type"),
-            ref.get("finished"),
-            ref.get("path"),
-        )
-        for ref in refs
-    )
-    return hashlib.sha256(f"{file_rev}|{rows!r}".encode()).hexdigest()
+# Free text from the spawn call: always quoted, also when it looks like a plain token.
+_QUOTED_KEYS = ("agent_nickname", "agent_path")
 
 
 def _family(lineage: Lineage, session_id: str) -> list[str]:
@@ -553,24 +500,6 @@ def _family(lineage: Lineage, session_id: str) -> list[str]:
                 family.append(meta.id)
                 queue.append(meta.id)
     return family
-
-
-def _subagent_index(refs: list[SubagentRef]) -> list[str]:
-    """``## Subagents`` lines for a parent document (empty without children)."""
-    if not refs:
-        return []
-    lines = ["## Subagents", ""]
-    for ref in refs:
-        title = ref.get("title", "").replace("[", "\\[").replace("]", "\\]")
-        rel = ref.get("path", "")
-        link = rel if rel.startswith("../") else f"./{rel}"
-        parts = [f"`{ref['agent_id']}`"]
-        if ref.get("agent_type"):
-            parts.append(str(ref["agent_type"]))
-        parts.append("finished" if ref.get("finished") else "running")
-        lines.append(f"- [{title}]({link}) - {', '.join(parts)}")
-    lines.append("")
-    return lines
 
 
 # =============================================================================
@@ -621,7 +550,11 @@ class CodexSource(ConversationSource):
         if data.get("model"):
             head.append(f"model: {data['model']}")
         keys = _CONTEXT_KEYS + (_CHILD_KEYS if child else ())
-        head.extend(_scalar_line(key, data.get(key)) for key in keys if data.get(key))
+        head.extend(
+            scalar_line(key, data.get(key), always_quote=key in _QUOTED_KEYS)
+            for key in keys
+            if data.get(key)
+        )
         if data.get("replay_unresolved"):
             head.append("replay_unresolved: true")
 
@@ -629,7 +562,7 @@ class CodexSource(ConversationSource):
         head.append(title_line(title))
         head.extend(head_close(data.get("last_timestamp"), data["message_count"]))
 
-        body_extra = _subagent_index(data.get("subagents") or [])
+        body_extra = subagent_index(data.get("subagents") or [])
         default_status = "done" if child and data.get("finished") else None
         return self.assemble(
             head, body_extra, title, existing_fm, my_notes, data["messages"], default_status
@@ -732,51 +665,6 @@ class CodexSource(ConversationSource):
                 best[data["session_id"]] = (score, source_mtime, data)
         return {sid: (mtime, data) for sid, (_score, mtime, data) in best.items()}
 
-    def _safe_target(self, session_id: str, planned: Path, claimed: dict[Path, str]) -> Path:
-        """``planned``, or its collision-suffixed form when another session already
-        holds it on disk or earlier in this run (mirrors :meth:`export_one`), so the
-        parent index links where the child is really written."""
-        holder = claimed.get(planned)
-        if holder is None and planned.exists():
-            try:
-                holder = read_frontmatter_head(planned).get(self.id_field)
-            except FrontmatterParseError:
-                holder = session_id  # export_one refuses it and records the finding
-        if holder is not None and holder != session_id:
-            digest = hashlib.sha256(session_id.encode()).hexdigest()[:16]
-            planned = planned.with_stem(planned.stem + "-" + digest)
-        return planned
-
-    def _plan_targets(
-        self, best: dict[str, tuple[float, dict]], order: list[str]
-    ) -> dict[str, Path]:
-        """Document path per session: an existing record's path, else the child folder
-        of the parent's (planned or existing) document, else the canonical path; new
-        paths get the same collision suffix :meth:`export_one` would give them."""
-        targets: dict[str, Path] = {}
-        claimed: dict[Path, str] = {}
-        for sid in order:
-            data = best[sid][1]
-            record = self.find_record(sid)
-            if record is not None:
-                targets[sid] = record.path
-                claimed[record.path] = sid
-                continue
-            parent = data.get("parent_session_id")
-            parent_doc = targets.get(parent) if parent else None
-            if parent and parent_doc is None:
-                parent_record = self.find_record(parent)
-                parent_doc = parent_record.path if parent_record else None
-            if parent_doc is not None:
-                planned = subagent_path(session_dir_of(parent_doc), self.short_id(sid))
-            else:
-                planned = self.output_path(
-                    sid, data["date"], data.get("project"), data.get("repo_subdir")
-                )
-            targets[sid] = self._safe_target(sid, planned, claimed)
-            claimed[targets[sid]] = sid
-        return targets
-
     def export_rollouts(
         self,
         date_filter: float | None = None,
@@ -792,8 +680,9 @@ class CodexSource(ConversationSource):
             if parent and parent != sid:
                 children.setdefault(parent, []).append(sid)
         # Parents before children, so a child lands in its parent's folder.
-        order = sorted(best, key=lambda sid: (_depth(sid, best), sid))
-        targets = self._plan_targets(best, order)
+        sessions = {sid: data for sid, (_mtime, data) in best.items()}
+        order = sorted(best, key=lambda sid: (depth(sid, sessions), sid))
+        targets = plan_targets(self, sessions, order)
 
         exported = 0
         for session_id in order:
@@ -805,10 +694,17 @@ class CodexSource(ConversationSource):
             if kids:
                 data = dict(data)
                 refs = [
-                    _subagent_ref(kid, best[kid][1], targets, targets[session_id]) for kid in kids
+                    subagent_ref(
+                        kid,
+                        sessions[kid],
+                        targets[kid],
+                        targets[session_id],
+                        agent_type=sessions[kid].get("agent_type"),
+                    )
+                    for kid in kids
                 ]
                 data["subagents"] = refs
-                data["source_revision"] = _parent_revision(data["source_revision"], refs)
+                data["source_revision"] = parent_revision(data["source_revision"], refs)
 
             record = self.find_record(session_id)
             if is_current(record, data["source_revision"]):

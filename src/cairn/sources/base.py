@@ -36,6 +36,7 @@ from ..schema import Message, SessionData
 from ..storage import atomic_write, document_lock, lock_path, locked
 from ..store import SessionRecord, metadata_lines, native_id_of, record_from_frontmatter
 from . import guards
+from .family import collision_path
 from .spec_targets import SpecTarget
 
 
@@ -408,11 +409,7 @@ class ConversationSource(ABC):
                     self._unparseable_document(source_id, output_file, exc)
                     return None
                 if existing.get(self.id_field) != source_id:
-                    import hashlib
-
-                    output_file = output_file.with_stem(
-                        output_file.stem + "-" + hashlib.sha256(source_id.encode()).hexdigest()[:16]
-                    )
+                    output_file = collision_path(output_file, source_id)
             with locked(document_lock(output_file)):
                 existing_fm, my_notes, ok = self.load_existing(output_file, source_id)
                 if not ok:

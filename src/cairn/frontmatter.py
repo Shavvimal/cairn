@@ -357,6 +357,18 @@ def title_line(title: str) -> str:
     return f'title: "{_escape_scalar(flat)}"'
 
 
+_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def scalar_line(key: str, value: object, *, always_quote: bool = False) -> str:
+    """``key: value`` for a head field: double-quoted unless the value is a plain token
+    (and ``always_quote`` is false). A line break in the value becomes a space."""
+    text = str(value)
+    if not always_quote and _PLAIN_SCALAR.fullmatch(text):
+        return f"{key}: {text}"
+    return f'{key}: "{_escape_scalar(text.replace(chr(10), " "))}"'
+
+
 def head_open(session_type: str, date: str, id_field: str, id_value: str) -> list[str]:
     """The opening frontmatter lines every adapter emits: fence, type, date, id.
 
