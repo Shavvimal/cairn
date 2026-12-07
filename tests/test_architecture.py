@@ -813,9 +813,19 @@ def _is_get_config(node: ast.AST) -> bool:
 
 
 def _runs_at_import(tree: ast.AST) -> Iterator[ast.AST]:
-    """Every node that runs when the module is imported: all but function bodies."""
+    """Every node that runs when the module is imported: all but function bodies. The
+    defaults and the decorators of a function run when it is defined, so they count."""
     for node in ast.iter_child_nodes(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            at_definition: list[ast.expr] = [
+                *node.args.defaults,
+                *(default for default in node.args.kw_defaults if default is not None),
+            ]
+            if not isinstance(node, ast.Lambda):
+                at_definition += node.decorator_list
+            for expression in at_definition:
+                yield expression
+                yield from _runs_at_import(expression)
             continue
         yield node
         yield from _runs_at_import(node)
@@ -845,7 +855,36 @@ def _config_reads_in_adapters() -> set[str]:
     return found
 
 
+_HOLDS_A_CONFIG = re.compile(r"\b(?:CairnConfig|ConversationSource)\b")
+
+
+def _config_reads_beside_a_given_config() -> set[str]:
+    """Functions that receive a config, or a source adapter (which holds one), and still
+    call ``get_config()``. Two configs can then disagree inside one operation."""
+    found = set()
+    for module, tree in _modules().items():
+        for name, function in _functions(tree):
+            arguments = function.args
+            given = any(
+                parameter.annotation is not None
+                and _HOLDS_A_CONFIG.search(ast.unparse(parameter.annotation))
+                for parameter in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)
+            )
+            if given and any(_is_get_config(node) for node in ast.walk(function)):
+                found.add(f"{module}:{name}")
+    return found
+
+
 class TestConfigComesThroughTheConstructor(unittest.TestCase):
+    def test_a_function_given_a_config_does_not_read_the_global_one(self):
+        reads = _config_reads_beside_a_given_config()
+        self.assertFalse(
+            reads,
+            "these functions receive a config (or an adapter that holds one) and call "
+            "get_config() too; use the one they receive:\n"
+            + "\n".join(f"  {use}" for use in sorted(reads)),
+        )
+
     def test_no_module_reads_the_config_at_import(self):
         reads = _config_reads_at_import()
         self.assertFalse(

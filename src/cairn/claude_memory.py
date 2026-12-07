@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from . import decisions, errors, withdrawals
-from .config import get_config
 from .decisions import DecisionRow
 from .frontmatter import escape_scalar, read_prefix
 from .harnesses.claude import PROJECT_DIR_NAME_LIMIT, claude_project_dir_name, projects_root
@@ -790,7 +789,7 @@ def cmd_memory_import(source: ConversationSource, args: argparse.Namespace) -> i
     as_json = bool(getattr(args, "json", False))
     quiet = bool(getattr(args, "quiet", False)) or as_json
     dry_run = bool(args.dry_run)
-    config = get_config()
+    config = source.config
     try:
         found = directories(args, config)
     except MemoryImportError as exc:

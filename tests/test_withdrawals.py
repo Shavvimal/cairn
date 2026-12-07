@@ -7,6 +7,7 @@ renderer, as in ``tests.test_decisions``.
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import importlib
 import io
@@ -100,10 +101,12 @@ class WithdrawalFixture(StoreFixture):
         path.write_bytes(text.encode("utf-8"))
         return path
 
-    def run_verb(self, *argv: str, source: str = "claude") -> tuple[int, str, str]:
+    def run_verb(
+        self, *argv: str, source: str = "claude", cfg: config.CairnConfig | None = None
+    ) -> tuple[int, str, str]:
         """Run ``cairn <source> <argv>`` in process, ``since`` pinned to 2026-10-30."""
         module = importlib.import_module(f"cairn.sources.{source}")
-        instance = getattr(module, SOURCES[source][1])(config.get_config())
+        instance = getattr(module, SOURCES[source][1])(cfg or config.get_config())
         gc.collect()  # a finaliser warning from an earlier test must not land in ``err``
         out, err = io.StringIO(), io.StringIO()
         with (
@@ -959,6 +962,22 @@ class TestProcesses(StoreFixture):
             {fingerprint(f"Claim number {sid}") for sid in sids},
         )
         self.assertEqual(os.stat(ledger).st_mode & 0o777, 0o600)
+
+
+class TestForgetUsesTheConfigOfItsSource(WithdrawalFixture):
+    def test_the_withdrawal_goes_to_the_ledger_of_the_source_config(self):
+        """The adapter holds the config it was built with. The verbs that receive the
+        adapter read that config, not the global one, so one operation has one data root."""
+        other = dataclasses.replace(config.get_config(), data_root=self.root / "other")
+        folder = other.data_root / SOURCES["claude"][0]
+        folder.mkdir(parents=True)
+        (folder / "a.md").write_bytes(doc(rows=ROWS).encode("utf-8"))
+        code, _, err = self.run_verb(
+            "forget", "2", "--reason", "wrong_source", "--session-id", SID, cfg=other
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((other.data_root / withdrawals.LEDGER_NAME).exists())
+        self.assertFalse(self.ledger.exists())
 
 
 if __name__ == "__main__":

@@ -41,7 +41,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from . import errors, withdrawals
-from .config import get_config
 from .frontmatter import (
     DECISIONS_SECTION,
     LINE_BREAKS,
@@ -619,7 +618,7 @@ def cmd_decide(source: ConversationSource, session_id: str, args: argparse.Names
     owed: list[withdrawals.Unwithdrawal] = []
     hold = ExitStack()
     guarded = bool(withdrawals.normalise_claim(claim))  # no fingerprint for "!!!"
-    config = get_config() if guarded else None
+    config = source.config if guarded else None
 
     def check(number: int) -> None:
         if config is None:
@@ -751,7 +750,7 @@ def cmd_forget(source: ConversationSource, session_id: str, args: argparse.Names
     """
     number: int = args.number
     reason: str = args.reason
-    config = get_config()
+    config = source.config
     ledger = withdrawals.ledger_path(config)
     native: list[str] = []
     outcome: dict = {}

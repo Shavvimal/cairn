@@ -137,8 +137,10 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 - No name imported from a module that only imported it. Import each name from the
   module that defines it. A package `__init__` is the one place that hands names on.
 - No list of harness names outside `src/cairn/registry.py`. Derive it from `HARNESSES`.
-- No read of the config at import, and no `get_config()` in a source adapter outside
-  its `main()`. An adapter gets the config through its constructor.
+- No read of the config at import (a default argument and a decorator count), and no
+  `get_config()` in a source adapter outside its `main()`. An adapter gets the config
+  through its constructor. A function that receives a config, or an adapter, uses that
+  one and does not call `get_config()` too.
 - No import in `src/cairn/__init__.py`. The package root holds `__version__` only.
 
 The allowlists are empty. An entry needs a reason, and the test fails when an entry

@@ -203,8 +203,9 @@ def token_unavailable_reason(store: Path) -> str:
     missing key file, not the installed version, so the reason names the migration as
     the likely cause and leaves the older-build case open.
     """
-    sealed = (store / ENC_ACCOUNTS_NAME).exists() or (store / ENC_SUPABASE_NAME).exists()
-    if not (store / DEK_NAME).exists() and sealed:
+    if not (store / DEK_NAME).exists() and (
+        (store / ENC_ACCOUNTS_NAME).exists() or (store / ENC_SUPABASE_NAME).exists()
+    ):
         return (
             f"an encrypted token store exists but {DEK_NAME} does not, so cairn "
             "cannot decrypt it. Granola 7.726 and later keep that key in an app-only "

@@ -52,7 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derive from the rows. The members, their order and every message are unchanged.
 - A source adapter takes the config through its constructor (`CodexSource(config)`,
   `load_source(name, config)`). No adapter module reads the config when it is imported,
-  so a module imports without a valid config and tests need no module reload.
+  so a module imports without a valid config and tests need no module reload. The
+  `decide`, `supersede`, `forget` and `memory import` verbs use the config of the
+  adapter they receive.
 - `tests/test_architecture.py` (new) holds eight rules on the parsed source: no import
   cycle, no function body written twice, no name that the package never uses, no
   private name used outside its owner, no name imported from a module that only

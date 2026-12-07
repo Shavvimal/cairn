@@ -7,9 +7,12 @@ with the shared flags; and that the dispatcher routes/fails as designed.
 
 from __future__ import annotations
 
+import argparse
 import importlib
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from cairn import cli, config
@@ -123,6 +126,48 @@ class TestDispatcher(unittest.TestCase):
         ):
             dispatcher.main()
         self.assertEqual(seen["argv"], ["cairn codex", "export", "--all"])
+
+
+class TestServiceDocsChecksTheCollectionFirst(unittest.TestCase):
+    """A config with no ``service-docs`` collection fails before a command touches the
+    output directory."""
+
+    def _config(self, output_dir: Path) -> mock.Mock:
+        missing = config.ConfigError("No collection 'service-docs'")
+        return mock.Mock(
+            output_dir=mock.Mock(return_value=output_dir),
+            collection=mock.Mock(side_effect=missing),
+        )
+
+    def test_clean_deletes_nothing_when_the_collection_is_missing(self):
+        from cairn.sources import service_docs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output_dir = Path(tmp) / "service-docs"
+            output_dir.mkdir()
+            kept = output_dir / "kept.md"
+            kept.write_text("kept")
+            with self.assertRaises(config.ConfigError):
+                service_docs.cmd_export(
+                    self._config(output_dir), argparse.Namespace(clean=True, quiet=True)
+                )
+            self.assertTrue(kept.exists())
+
+    def test_list_fails_when_the_collection_is_missing(self):
+        from cairn.sources import service_docs
+
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(config.ConfigError):
+            service_docs.cmd_list(self._config(Path(tmp) / "absent"), argparse.Namespace())
+
+    def test_main_checks_the_collection_before_the_arguments(self):
+        from cairn.sources import service_docs
+
+        broken = mock.Mock(collection=mock.Mock(side_effect=config.ConfigError("no collection")))
+        with (
+            mock.patch.object(service_docs, "get_config", return_value=broken),
+            self.assertRaises(config.ConfigError),
+        ):
+            service_docs.main(["--help"])
 
 
 if __name__ == "__main__":

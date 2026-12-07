@@ -109,6 +109,7 @@ def sync_service(
 
 def cmd_export(config: CairnConfig, args: argparse.Namespace) -> int:
     """Export command - copy docs from all configured sources into the collection."""
+    collection = config.collection(COLLECTION)  # before the clean: no collection, no delete
     output_dir = config.output_dir(COLLECTION)
     if args.clean and output_dir.exists():
         shutil.rmtree(output_dir)
@@ -118,7 +119,7 @@ def cmd_export(config: CairnConfig, args: argparse.Namespace) -> int:
     total_copied = 0
     total_unchanged = 0
 
-    for source in config.collection(COLLECTION).service_sources:
+    for source in collection.service_sources:
         print(f"\n  [{source.name}] {source.path}")
         copied, unchanged, removed = sync_service(
             output_dir, source.name, source.path, quiet=args.quiet
@@ -136,12 +137,13 @@ def cmd_export(config: CairnConfig, args: argparse.Namespace) -> int:
 
 def cmd_list(config: CairnConfig, args: argparse.Namespace) -> int:
     """List command - show synced documentation files."""
+    collection = config.collection(COLLECTION)
     output_dir = config.output_dir(COLLECTION)
     if not output_dir.exists():
         print("No service docs synced yet. Run: cairn service-docs export")
         return 0
 
-    for name in sorted(source.name for source in config.collection(COLLECTION).service_sources):
+    for name in sorted(source.name for source in collection.service_sources):
         service_dir = output_dir / name
         if not service_dir.exists():
             continue
@@ -205,8 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None):
+    # The config and the collection are checked before the arguments, as every source
+    # checks its store: a broken config fails first, whatever the command line holds.
+    config = get_config()
+    config.collection(COLLECTION)
     args = build_parser().parse_args(argv)
-    sys.exit(args.func(get_config(), args))
+    sys.exit(args.func(config, args))
 
 
 if __name__ == "__main__":
