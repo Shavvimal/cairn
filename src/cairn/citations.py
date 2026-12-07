@@ -56,7 +56,9 @@ JOURNAL: Final = re.compile(_pattern(_ANY_SOURCE, MIN_ID, _ANY_FRAME) + r"(?!\()
 STORED: Final = re.compile(_pattern(_SESSION_SOURCES, 1, _CANONICAL_FRAME))
 # Anything shaped like an attempt at a citation in prose. Where ``JOURNAL`` does not
 # match at the same position, the verifier reports a ``malformed-citation``.
-ATTEMPT: Final = re.compile(r"\[(?:[a-z][a-z0-9-]*:[^\][\s]*[ \t]+)?f[0-9]+[^\][\r\n]*\](?!\()")
+ATTEMPT: Final = re.compile(
+    rf"\[(?:{_ANY_SOURCE}:[^\][\s]*[ \t]+)?f{_ANY_FRAME}[^\][\r\n]*\](?!\()"
+)
 
 _ONE_INPUT: Final = _pattern(_SESSION_SOURCES, MIN_ID, _CANONICAL_FRAME, groups=False)
 _INPUT_LIST: Final = re.compile(rf"{_ONE_INPUT}(?: {_ONE_INPUT})*")

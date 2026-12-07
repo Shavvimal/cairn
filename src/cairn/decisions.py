@@ -34,14 +34,13 @@ import os
 import re
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
-from . import errors, withdrawals
+from . import errors, frames, withdrawals
 from .citations import MIN_ID, STORED, is_input
 from .frontmatter import (
     DECISIONS_SECTION,
@@ -1074,10 +1073,11 @@ def add_recall_parser(sub: argparse._SubParsersAction, session_sources: list[str
         description=(
             f"A ## Decisions row written before decide --source required {MIN_ID} characters "
             "can cite a session by a shorter id. This rewrites each such citation to the "
-            "full session id when it names exactly one session of the store. The frame "
-            "number and every other byte of the document stay. A citation that names no "
-            "session, or several, is listed and left as it is. Exit 0, or 1 when a "
-            "document could not be rewritten."
+            "full session id when it names exactly one session of the store and that "
+            "session holds the cited frame. Only the characters of the id change. A "
+            "citation that names no session, several, or a frame that the session does "
+            "not hold is listed and left as it is. Exit 0, or 1 when a document that "
+            "holds an upgradable citation could not be upgraded; --dry-run exits the same."
         ),
     )
     upgrade.add_argument("--dry-run", action="store_true", help="list the changes; write nothing")
@@ -1187,8 +1187,18 @@ class CitationUpgrade:
     reason: str = ""
 
 
-Resolve = Callable[[str], "SessionRecord"]
-_Outcome = tuple[int, str, str | None, str]  # row number, old citation, new citation, reason
+class Outcome(NamedTuple):
+    """What the upgrade does with one short citation of a row."""
+
+    number: int  # the row
+    old: str  # the citation as the reader shows it
+    new: str | None  # its text with the full id, or None when it stays
+    reason: str = ""  # why it stays
+
+
+# (source, short id, frame number) -> the one session that the citation names.
+# A ValueError says why there is none: no session, several, or no such frame.
+Cited = Callable[[str, str, str], "SessionRecord"]
 
 
 def _decoded_cell(raw: str) -> tuple[str, list[int]]:
@@ -1206,9 +1216,9 @@ def _decoded_cell(raw: str) -> tuple[str, list[int]]:
     return "".join(text), ends
 
 
-def _with_full_ids(raw: str, number: int, resolve: Resolve, outcomes: list[_Outcome]) -> str:
+def _with_full_ids(raw: str, number: int, cited: Cited) -> tuple[str, list[Outcome]]:
     """The raw source cell of row ``number`` with each short id that names exactly one
-    session made full, and the outcome of each short citation added to ``outcomes``.
+    session made full, and the outcome of each short citation.
 
     A citation is found in the unescaped text, as :attr:``DecisionRow.citations`` finds
     it, so one that is written with an escape (``\\[claude:3f2a f1\\]``) is not missed.
@@ -1218,33 +1228,35 @@ def _with_full_ids(raw: str, number: int, resolve: Resolve, outcomes: list[_Outc
     The full id, not a longer start of it: a start that names one session today can
     name two when the store grows, and the full id cannot."""
     text, ends = _decoded_cell(raw)
+    outcomes: list[Outcome] = []
     inserts: list[tuple[int, str]] = []
     for match in STORED.finditer(text):
-        short = match["id"]
+        source, short = match["source"], match["id"]
         if len(short) >= MIN_ID:
             continue
         old, new, reason = match[0], None, ""
         try:
-            session = resolve(f"{match['source']}:{short}")
-        except ValueError as exc:  # no session, or more than one
+            session = cited(source, short, match["ordinal"])
+        except ValueError as exc:
             reason = str(exc)
         else:
             rest = session.session_id[len(short) :]
             end = match.end("id") - match.start()
             new = old[:end] + rest + old[end:]
-            if session.session_id.startswith(short) and is_input(new):
+            fits = session.source == source and session.session_id.startswith(short)
+            if fits and is_input(new):
                 inserts.append((ends[match.end("id") - 1], rest))
             else:  # a native id that is too short, or that the format cannot hold
                 new, reason = None, f"the id of {session.reference} cannot be cited"
-        outcomes.append((number, old, new, reason))
+        outcomes.append(Outcome(number, old, new, reason))
     for position, rest in reversed(inserts):
         raw = raw[:position] + rest + raw[position:]
-    return raw
+    return raw, outcomes
 
 
 def plan_citation_upgrade(
-    text: str, heading: str | None, resolve: Resolve
-) -> tuple[str, list[_Outcome], list[Problem]]:
+    text: str, heading: str | None, cited: Cited
+) -> tuple[str, list[Outcome], list[Problem]]:
     """What the upgrade does to one document: the new text, the outcome of each short
     citation, and the problems of the table. It reads and writes nothing.
 
@@ -1258,90 +1270,117 @@ def plan_citation_upgrade(
     if section is None:
         return text, [], []
     rows, problems = parse_table(lines, section)
-    outcomes: list[_Outcome] = []
+    outcomes: list[Outcome] = []
     for row in rows:
         line = lines[row.line - 1]
-        indent = len(line) - len(line.lstrip())
-        spans = _cell_spans(bare_line(line).strip())
+        table = bare_line(line).strip()  # the text that parse_row read
+        spans = _cell_spans(table)
         if spans is None or len(spans) != 7:  # parse_row took this line, so it is a row
             raise DecisionError(f"row #{row.number} does not hold seven cells")
-        start, end = (indent + position for position in spans[6])
-        cell = _with_full_ids(line[start:end], row.number, resolve, outcomes)
+        offset = line.index(table)
+        start, end = (offset + position for position in spans[6])
+        cell, found = _with_full_ids(line[start:end], row.number, cited)
+        outcomes.extend(found)
         lines[row.line - 1] = line[:start] + cell + line[end:]
-    if problems or not any(new for _number, _old, new, _reason in outcomes):
+    if problems or all(outcome.new is None for outcome in outcomes):
         return text, outcomes, problems
     return "".join(lines), outcomes, problems
 
 
-def _upgrade_document(
-    record: SessionRecord, resolve: Resolve, *, write: bool
-) -> tuple[list[_Outcome], str]:
-    """The outcomes for one document, and the reason it could not be upgraded (empty
-    when it could, or when it needs nothing).
+def _cited_session(store: SessionStore, sessions: list[SessionRecord]) -> Cited:
+    """The :data:``Cited`` of a store. A short id is made full only when it names one
+    session and that session holds the cited frame: a short id whose own session is
+    gone can match one other session by chance, and the frame number tells them apart
+    when that session is shorter."""
+    frame_counts: dict[Path, int] = {}
 
-    The first read is the bounded prefix, without a lock: most documents hold no short
-    citation. A document that needs a write is read again whole under its lock, and the
-    outcomes come from that second read, so the report names what was written.
+    def cited(source: str, short: str, ordinal: str) -> SessionRecord:
+        session = store.resolve(f"{source}:{short}", sessions)  # ValueError: none, several
+        if session.path not in frame_counts:
+            try:
+                _anchor, found = frames.locate(frames.read_text(session.path))
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ValueError(f"cannot read {session.reference}: {exc}") from exc
+            except ValueError as exc:  # a legacy or a corrupt export has no frames
+                raise ValueError(f"{session.reference} has no frames to cite: {exc}") from exc
+            frame_counts[session.path] = len(found)
+        if int(ordinal) >= frame_counts[session.path]:
+            raise ValueError(f"{session.reference} has no frame {ordinal}")
+        return session
+
+    return cited
+
+
+def _upgrade_document(record: SessionRecord, cited: Cited, *, write: bool) -> list[Outcome]:
+    """The outcomes for one document. Raises when the document holds an upgradable
+    citation and cannot be upgraded: :class:``TableProblem`` for a table that does not
+    parse, ``OSError`` or ``UnicodeDecodeError`` for a file that cannot be read, and
+    :class:``~cairn.storage.ConcurrentChangeError`` for one that changed during the write.
+
+    The first read is the prefix that the table reader reads, without a lock: most
+    documents hold no short citation. A document that needs a write is read again
+    whole, under its lock in a real run, and the outcomes come from that second read.
+    So the report names what was written, and a dry run fails on the documents that a
+    real run cannot read or parse. Only the write itself can still fail later.
     """
     heading = _HEADINGS.get(record.source, _CONVERSATION)
     path = record.path
-    _text, outcomes, problems = plan_citation_upgrade(read_prefix(path, heading), heading, resolve)
-    wanted = any(new for _number, _old, new, _reason in outcomes)
-    if wanted and write and not problems:
-        with locked(document_lock(path)):
-            # Keep CRLF and every other byte exactly: frame lengths count them.
-            with path.open(encoding="utf-8", newline="") as handle:
-                text = handle.read()
-            new_text, outcomes, problems = plan_citation_upgrade(text, heading, resolve)
-            if not problems and new_text != text:
-                atomic_write(path, new_text, check_unchanged=True, expected=text.encode("utf-8"))
-    if problems and any(new for _number, _old, new, _reason in outcomes):
-        return outcomes, str(TableProblem(problems[0].line, problems[0].reason))
-    return outcomes, ""
+    _text, outcomes, _problems = plan_citation_upgrade(read_prefix(path, heading), heading, cited)
+    if all(outcome.new is None for outcome in outcomes):
+        return outcomes
+    with locked(document_lock(path)) if write else nullcontext():
+        # Keep CRLF and every other byte exactly: frame lengths count them.
+        with path.open(encoding="utf-8", newline="") as handle:
+            text = handle.read()
+        new_text, outcomes, problems = plan_citation_upgrade(text, heading, cited)
+        if problems and any(outcome.new is not None for outcome in outcomes):
+            raise TableProblem(problems[0].line, problems[0].reason)
+        if write and new_text != text:
+            atomic_write(path, new_text, check_unchanged=True, expected=text.encode("utf-8"))
+    return outcomes
 
 
 def upgrade_citations(
     store: SessionStore, *, write: bool
-) -> tuple[list[CitationUpgrade], list[Path]]:
+) -> tuple[list[CitationUpgrade], dict[Path, str]]:
     """Give each stored citation with an id under ``MIN_ID`` characters the full session id.
 
     A row written before ``decide --source`` required ``MIN_ID`` characters can hold a
     shorter id, which ``cairn recall verify`` calls malformed. Such a citation changes
-    only when it names exactly one session of the store, and only the characters of
-    the id change (:func:``plan_citation_upgrade``). A citation that names no session,
-    or several, is reported and left: :data:``cairn.citations.STORED`` still reads it.
+    only when it names exactly one session of the store and that session holds the
+    cited frame, and only the characters of the id change
+    (:func:``plan_citation_upgrade``). A citation that does not is reported and left:
+    :data:``cairn.citations.STORED`` still reads it.
 
-    ``write=False`` reads and reports only. Returns the outcome of each short citation,
-    and the documents that hold an upgradable citation and could not be written: the
-    table does not parse, the file cannot be read, or it changed during the write. The
-    reason is on stderr, and it is the same in a dry run.
+    ``write=False`` reads and reports only. Returns the outcome of each short citation
+    of the documents that could be upgraded, and for each document that holds an
+    upgradable citation and could not be, the reason. It prints nothing.
     """
     sessions = store.records(persist=write)
-    resolve = partial(store.resolve, records=sessions)
+    cited = _cited_session(store, sessions)
     found: list[CitationUpgrade] = []
-    failed: list[Path] = []
+    failed: dict[Path, str] = {}
     for record in [*sessions, *memory_records(store.config)]:
         try:
-            outcomes, refusal = _upgrade_document(record, resolve, write=write)
-        except (OSError, UnicodeDecodeError, ConcurrentChangeError) as exc:
-            print(f"Error: {record.path}: {exc}", file=sys.stderr)
-            failed.append(record.path)
-            continue
-        if refusal:
-            print(
-                f"Error: cannot parse ## Decisions in {record.path.name}: {refusal}",
-                file=sys.stderr,
-            )
-            failed.append(record.path)
-        found.extend(CitationUpgrade(record, *outcome) for outcome in outcomes)
+            outcomes = _upgrade_document(record, cited, write=write)
+        except TableProblem as exc:
+            failed[record.path] = f"cannot parse ## Decisions: {exc}"
+        except ConcurrentChangeError:
+            failed[record.path] = "the file changed during the write"
+        except (OSError, UnicodeDecodeError) as exc:
+            failed[record.path] = str(exc)
+        else:
+            found.extend(CitationUpgrade(record, *outcome) for outcome in outcomes)
     return found, failed
 
 
 def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
     """``cairn recall upgrade-citations``: list each short citation and its outcome."""
     found, failed = upgrade_citations(store, write=not args.dry_run)
-    changed = [u for u in found if u.new is not None and u.record.path not in failed]
-    left = [u for u in found if u.new is None]
+    changed = [upgrade for upgrade in found if upgrade.new is not None]
+    left = [upgrade for upgrade in found if upgrade.new is None]
+    for path, reason in failed.items():
+        print(f"Error: {path}: {reason}", file=sys.stderr)
 
     def entry(upgrade: CitationUpgrade) -> dict:
         return {
@@ -1356,9 +1395,9 @@ def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
         data = {
             "dry_run": bool(args.dry_run),
             "min_id": MIN_ID,
-            "upgraded": [entry(u) for u in changed],
-            "left": [entry(u) for u in left],
-            "failed": [str(path) for path in failed],
+            "upgraded": [entry(upgrade) for upgrade in changed],
+            "left": [entry(upgrade) for upgrade in left],
+            "failed": [{"path": str(path), "reason": reason} for path, reason in failed.items()],
         }
         print(json.dumps(data, indent=2))
         return 1 if failed else 0
@@ -1366,13 +1405,14 @@ def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
         ref = f"{shown_ref(upgrade.record.source, upgrade.record.session_id)}#{upgrade.number}"
         if upgrade.new is None:
             print(f"{ref}  {upgrade.old}  left: {upgrade.reason}")
-        elif upgrade.record.path in failed:
-            print(f"{ref}  {upgrade.old}  not written")
         else:
             print(f"{ref}  {upgrade.old} -> {upgrade.new}")
-    documents = len({u.record.path for u in changed})
+    documents = len({upgrade.record.path for upgrade in changed})
     verb = "to upgrade" if args.dry_run else "upgraded"
-    print(f"{len(changed)} citations {verb} in {documents} documents, {len(left)} left as they are")
+    print(
+        f"{len(changed)} citations {verb} in {documents} documents, "
+        f"{len(left)} left as they are, {len(failed)} documents failed"
+    )
     return 1 if failed else 0
 
 

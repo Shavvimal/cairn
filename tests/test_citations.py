@@ -27,6 +27,8 @@ SHORT_ROWS = (
     " supersedes #1 [claude:3f2a9 f0] [codex:9b f4] |\n"
     "| 4 | A start that two sessions share | decision | low | 2026-10-29 |  | [claude:3f2a f7] |"
 )
+# One row that cites the other session, so the document that holds it is not its target.
+OTHER_ROW = "| 1 | Cites the other session | decision | high | 2026-10-28 |  | [claude:3f2a0 f1] |"
 FULL_1 = f"[claude:{SID} f1]"
 FULL_0 = f"[claude:{SID} f0]"
 
@@ -102,9 +104,9 @@ class TestFormat(unittest.TestCase):
         self.assertEqual((stored["source"], stored["id"], stored["ordinal"]), ("codex", "9b", "4"))
 
 
-def one_session(reference: str) -> SimpleNamespace:
-    """A resolver for the plan tests: every reference names the session SID."""
-    return SimpleNamespace(session_id=SID, reference=f"claude:{SID}")
+def one_session(source: str, short: str, ordinal: str) -> SimpleNamespace:
+    """The session that a citation names, for the plan tests: always SID, of its source."""
+    return SimpleNamespace(source=source, session_id=SID, reference=f"{source}:{SID}")
 
 
 class TestPlan(unittest.TestCase):
@@ -168,8 +170,10 @@ class TestPlan(unittest.TestCase):
         self.assertEqual([old for _number, old, _new, _reason in outcomes], ["[claude:3f f2]"])
 
     def test_a_session_id_that_the_format_cannot_hold_is_left(self):
-        def odd(reference: str) -> SimpleNamespace:
-            return SimpleNamespace(session_id="abc:defghi", reference="claude:abc:defghi")
+        def odd(source: str, short: str, ordinal: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                source=source, session_id="abc:defghi", reference="claude:abc:defghi"
+            )
 
         row = "| 1 | A claim | decision | high | 2026-10-28 |  | [claude:abc f1] |"
         text, new, outcomes, _problems = self.plan(row, odd)
@@ -177,6 +181,17 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(
             outcomes,
             [(1, "[claude:abc f1]", None, "the id of claude:abc:defghi cannot be cited")],
+        )
+
+    def test_a_session_of_another_source_is_not_taken(self):
+        def other_source(source: str, short: str, ordinal: str) -> SimpleNamespace:
+            return SimpleNamespace(source="codex", session_id=SID, reference=f"codex:{SID}")
+
+        row = "| 1 | A claim | decision | high | 2026-10-28 |  | [claude:3f f1] |"
+        text, new, outcomes, _problems = self.plan(row, other_source)
+        self.assertEqual(new, text)
+        self.assertEqual(
+            outcomes, [(1, "[claude:3f f1]", None, f"the id of codex:{SID} cannot be cited")]
         )
 
     def test_a_table_with_a_problem_comes_back_unchanged(self):
@@ -204,14 +219,18 @@ class TestUpgrade(WithdrawalFixture):
             "claude:3f2a9c1e#3  [codex:9b f4]  left: no session found matching 'codex:9b'\n"
             "claude:3f2a9c1e#4  [claude:3f2a f7]  left: ambiguous session 'claude:3f2a'; "
             f"choose claude:{SID}, claude:{OTHER}\n"
-            "2 citations to upgrade in 1 documents, 2 left as they are\n",
+            "2 citations to upgrade in 1 documents, 2 left as they are, 0 documents failed\n",
         )
         self.assertEqual(tree(self.root), files)  # no document, cache or lock file
 
     def test_upgrade_changes_the_two_ids_and_no_other_byte(self):
         code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(code, 0)
-        self.assertTrue(text.endswith("2 citations upgraded in 1 documents, 2 left as they are\n"))
+        self.assertTrue(
+            text.endswith(
+                "2 citations upgraded in 1 documents, 2 left as they are, 0 documents failed\n"
+            )
+        )
         self.assertEqual(self.path.read_bytes(), upgraded(self.before.decode()).encode())
         rows = table_rows(self.path.read_text())
         self.assertEqual(
@@ -226,28 +245,43 @@ class TestUpgrade(WithdrawalFixture):
         line = f"claude:3f2a9c1e#1  [claude:3f2a9 f1] -> {FULL_1}\n"
         code, text, _ = self.recall("upgrade-citations", "--dry-run")
         self.assertEqual(
-            (code, text), (0, line + "1 citations to upgrade in 1 documents, 0 left as they are\n")
+            (code, text),
+            (
+                0,
+                line
+                + "1 citations to upgrade in 1 documents, 0 left as they are, 0 documents failed\n",
+            ),
         )
         self.assertEqual(path.read_bytes(), before)
         code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(
-            (code, text), (0, line + "1 citations upgraded in 1 documents, 0 left as they are\n")
+            (code, text),
+            (
+                0,
+                line
+                + "1 citations upgraded in 1 documents, 0 left as they are, 0 documents failed\n",
+            ),
         )
         self.assertEqual(path.read_bytes(), before.replace(b"3f2a9 f1", f"{SID} f1".encode()))
 
-    def test_crlf_documents_keep_their_line_breaks(self):
-        crlf = doc(rows=SHORT_ROWS).replace("\n", "\r\n").encode()
+    def test_a_crlf_document_keeps_its_line_breaks(self):
+        crlf = doc(rows=OTHER_ROW).replace("\n", "\r\n").encode()
         self.path.write_bytes(crlf)
         code, _text, err = self.recall("upgrade-citations")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.path.read_bytes(), upgraded(crlf.decode()).encode())
+        self.assertEqual(self.path.read_bytes(), crlf.replace(b"3f2a0 f1", f"{OTHER} f1".encode()))
+        self.assertNotIn(b"\r\r", self.path.read_bytes())
 
     def test_a_second_run_changes_nothing(self):
         self.recall("upgrade-citations")
         after = self.path.read_bytes()
         code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(code, 0)
-        self.assertTrue(text.endswith("0 citations upgraded in 0 documents, 2 left as they are\n"))
+        self.assertTrue(
+            text.endswith(
+                "0 citations upgraded in 0 documents, 2 left as they are, 0 documents failed\n"
+            )
+        )
         self.assertEqual(self.path.read_bytes(), after)
 
     def test_json_names_each_outcome(self):
@@ -265,16 +299,56 @@ class TestUpgrade(WithdrawalFixture):
         self.assertTrue(all(u["new"] is None and u["reason"] for u in data["left"]))
 
     def test_a_table_that_does_not_parse_fails_the_same_in_a_dry_run(self):
-        path = self.write_doc("a.md", doc(rows=SHORT_ROWS + "\n| x | not a row |"))
-        before = path.read_bytes()
+        """The dry run reads the whole document, as the write does, so both modes fail
+        on the same documents."""
+        content = doc(rows=SHORT_ROWS + "\n| x | not a row |").encode()
+        self.path.write_bytes(content)
         for argv in (("upgrade-citations", "--dry-run"), ("upgrade-citations",)):
             with self.subTest(argv=argv):
                 code, text, err = self.recall(*argv)
                 self.assertEqual(code, 1)
-                self.assertIn("Error: cannot parse ## Decisions in a.md: line ", err)
-                self.assertIn("claude:3f2a9c1e#1  [claude:3f2a9 f1]  not written\n", text)
-                self.assertIn("0 citations", text.splitlines()[-1])
-                self.assertEqual(path.read_bytes(), before)
+                self.assertIn(f"Error: {self.path}: cannot parse ## Decisions: line ", err)
+                self.assertTrue(text.endswith("0 left as they are, 1 documents failed\n"))
+                self.assertNotIn("->", text)  # no line claims an upgrade of this document
+                self.assertEqual(self.path.read_bytes(), content)
+
+    def test_a_document_that_the_store_cannot_read_is_skipped_in_both_modes(self):
+        """A document that is not UTF-8 is not a record of the store, so no reader and no
+        writer sees it. Both modes say the same and leave it."""
+        content = doc(rows=OTHER_ROW).encode() + b"\xff\n"
+        self.path.write_bytes(content)
+        for argv in (("upgrade-citations", "--dry-run"), ("upgrade-citations",)):
+            with self.subTest(argv=argv):
+                code, text, err = self.recall(*argv)
+                self.assertEqual(code, 0)
+                self.assertIn(f"Warning: skipping {self.path}: 'utf-8' codec can't decode", err)
+                self.assertTrue(text.startswith("0 citations "))
+                self.assertEqual(self.path.read_bytes(), content)
+
+    def test_json_gives_the_reason_of_a_failed_document(self):
+        self.path.write_bytes(doc(rows=SHORT_ROWS + "\n| x | not a row |").encode())
+        code, data, _err = self.recall("upgrade-citations", "--json")
+        self.assertEqual((code, data["upgraded"]), (1, []))
+        [failure] = data["failed"]
+        self.assertEqual(failure["path"], str(self.path))
+        self.assertTrue(failure["reason"].startswith("cannot parse ## Decisions: line "))
+
+    def test_a_frame_that_the_session_does_not_hold_keeps_the_short_id(self):
+        """A short id whose own session is gone can match one other session by chance.
+        The document of SID holds three frames, so frame 50 is not a pointer into it."""
+        rows = (
+            "| 1 | Cited | decision | high | 2026-10-28 |  | [claude:3f2a9 f50] [claude:3f2a9 f2] |"
+        )
+        self.path.write_bytes(doc(rows=rows).encode())
+        code, text, _ = self.recall("upgrade-citations")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            text,
+            f"claude:3f2a9c1e#1  [claude:3f2a9 f50]  left: claude:{SID} has no frame 50\n"
+            f"claude:3f2a9c1e#1  [claude:3f2a9 f2] -> [claude:{SID} f2]\n"
+            "1 citations upgraded in 1 documents, 1 left as they are, 0 documents failed\n",
+        )
+        self.assertIn(f"[claude:3f2a9 f50] [claude:{SID} f2]".encode(), self.path.read_bytes())
 
     def test_the_report_names_what_the_locked_read_found(self):
         """Another writer removes the short ids between the first read and the lock.
@@ -290,7 +364,11 @@ class TestUpgrade(WithdrawalFixture):
         with mock.patch.object(decisions, "read_prefix", first_read):
             code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(code, 0)
-        self.assertTrue(text.endswith("0 citations upgraded in 0 documents, 2 left as they are\n"))
+        self.assertTrue(
+            text.endswith(
+                "0 citations upgraded in 0 documents, 2 left as they are, 0 documents failed\n"
+            )
+        )
         self.assertEqual(self.path.read_bytes(), current)
 
 

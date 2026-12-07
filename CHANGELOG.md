@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `cairn recall upgrade-citations [--dry-run] [--json]` gives each stored citation with
-  an id under 8 characters the full session id, when it names exactly one session. The
-  frame number and every other byte of the document stay. A citation that names no
-  session, or several, is listed and left as it is.
+  an id under 8 characters the full session id, when it names exactly one session and
+  that session holds the cited frame. Only the characters of the id change: spacing,
+  escapes and line breaks of the row stay. A citation that names no session, several,
+  or a frame that the session does not hold is listed and left as it is.
 
 ### Changed
 - `decide --source` and `supersede --source` take a session id of 8 characters or more,
