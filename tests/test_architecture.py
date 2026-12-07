@@ -1033,14 +1033,24 @@ class TestPackageRoot(unittest.TestCase):
 # One owner of the citation format
 # ---------------------------------------------------------------------------
 
-# The mark of a pattern for ``[source:id fN]``: "f" and a digit class, then an escaped
-# closing bracket. The frame marker of a digest (``<!-- f12 ... -->``) has no bracket.
-_FRAME_THEN_BRACKET = re.compile(r"f(?:\(\?|\[0-9\]|\\d).*\\\]", re.DOTALL)
+# The mark of a pattern for a frame citation: "f" that does not end a word, an optional
+# group opener, a digit class (or a part that an f-string puts in), and later an
+# escaped closing bracket. It is a heuristic over the source text: the fixtures in
+# TestCitationFormatHasOneOwner state what it must and must not take.
+_FRAME_THEN_BRACKET = re.compile(
+    r"(?<![A-Za-z0-9_])f(?:\((?:\?(?::|P<\w+>))?)?(?:\[0-9\]|\\d|0\||\{\}).*\\\]", re.DOTALL
+)
 
 
 def _pattern_texts(tree: ast.AST) -> Iterator[tuple[int, str]]:
-    """``(line, text)`` of each string of a module. An f-string is one text, with ``{}``
-    where a value goes in, so a pattern that is built from parts is still one pattern."""
+    """(line, text) of each string of a module that is not a docstring. An f-string is
+    one text, with {} where a value goes in, so a pattern built from parts is still one
+    pattern."""
+    docstrings = {
+        id(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.JoinedStr):
             parts = (
@@ -1051,7 +1061,8 @@ def _pattern_texts(tree: ast.AST) -> Iterator[tuple[int, str]]:
             )
             yield node.lineno, "".join(parts)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            yield node.lineno, node.value
+            if id(node) not in docstrings:
+                yield node.lineno, node.value
 
 
 def _citation_patterns(module: str) -> set[str]:
@@ -1063,7 +1074,7 @@ def _citation_patterns(module: str) -> set[str]:
 
 
 def _own_citation_patterns() -> set[str]:
-    """Where a module other than ``cairn.citations`` writes a regular expression for a
+    """Where a module other than cairn.citations writes a regular expression for a
     frame citation. Two such patterns disagreed on the id length, so a command stored
     a citation that the verifier refused."""
     return {
@@ -1075,11 +1086,34 @@ def _own_citation_patterns() -> set[str]:
 
 
 class TestCitationFormatHasOneOwner(unittest.TestCase):
+    def test_the_mark_takes_citation_patterns_and_nothing_else(self):
+        citation_patterns = (
+            # the two patterns this rule replaced, and the near-miss pattern
+            r"\[(?P<source>[a-z][a-z0-9-]*):(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{7,}) f(?P<ordinal>[0-9]+)\](?!\()",
+            r"\[(?:{}):[A-Za-z0-9][A-Za-z0-9._-]* f(?:0|[1-9][0-9]*)\]",
+            r"\[(?:[a-z][a-z0-9-]*:[^\][\s]*[ \t]+)?f[0-9]+[^\][\r\n]*\](?!\()",
+            # a plain group, a digit escape, a frame that an f-string puts in
+            r"\[claude:[A-Za-z0-9._-]+ f([0-9]+)\]",
+            r"\[\w+:\w+ f\d+\]",
+            r"\[(?P<source>{}):(?P<id>{}) f(?P<ordinal>{})\]",
+        )
+        other_text = (
+            r"\[leaf[0-9]+\]",  # a word that ends in f
+            r"<!-- f\d+ ",  # the frame marker of a digest has no bracket
+            "write [SOURCE:ID fN] like [claude:3f2a9c1e f12]",  # prose, not a pattern
+        )
+        for text in citation_patterns:
+            with self.subTest(pattern=text):
+                self.assertIsNotNone(_FRAME_THEN_BRACKET.search(text))
+        for text in other_text:
+            with self.subTest(text=text):
+                self.assertIsNone(_FRAME_THEN_BRACKET.search(text))
+
     def test_the_guard_reads_the_patterns_of_the_owner(self):
-        """The mark must match what it guards: the pattern that is built from parts and
-        the pattern in one string. With no match in the owner, the check below passes on
-        any code."""
-        self.assertGreaterEqual(len(_citation_patterns("cairn.citations")), 2)
+        """Three texts of cairn/citations.py hold the format: the pattern with named
+        parts, the one without, and the near-miss pattern. With none found there, the
+        check below would pass on any code."""
+        self.assertEqual(len(_citation_patterns("cairn.citations")), 3)
 
     def test_no_module_writes_its_own_citation_pattern(self):
         patterns = _own_citation_patterns()

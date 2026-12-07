@@ -28,7 +28,7 @@ session is a question for the store, not for the format.
 from __future__ import annotations
 
 import re
-from typing import Final, NamedTuple
+from typing import Final
 
 from .registry import SOURCES
 
@@ -42,25 +42,10 @@ _ANY_FRAME: Final = r"[0-9]+"
 _CANONICAL_FRAME: Final = r"0|[1-9][0-9]*"
 
 
-class Citation(NamedTuple):
-    """The three parts of one citation. ``str()`` gives the canonical text."""
-
-    source: str
-    id: str
-    ordinal: int
-
-    @classmethod
-    def of(cls, match: re.Match[str]) -> Citation:
-        """The citation that a match of ``JOURNAL`` or ``STORED`` found."""
-        return cls(match["source"], match["id"], int(match["ordinal"]))
-
-    def __str__(self) -> str:
-        return f"[{self.source}:{self.id} f{self.ordinal}]"
-
-
 def _pattern(sources: str, min_id: int, frame: str, *, groups: bool = True) -> str:
-    """The regular expression text of one citation. ``groups`` names the three parts; a
-    pattern that holds the citation twice cannot name them, so it passes ``False``."""
+    """The regular expression text of one citation. ``groups`` names the three parts
+    (``source``, ``id``, ``ordinal``); a pattern that holds the citation twice cannot name
+    them, so it passes ``False``."""
     ident = rf"[A-Za-z0-9][A-Za-z0-9._-]{{{min_id - 1},}}"
     if groups:
         return rf"\[(?P<source>{sources}):(?P<id>{ident}) f(?P<ordinal>{frame})\]"
@@ -84,4 +69,4 @@ def is_input(value: str) -> bool:
     return _INPUT_LIST.fullmatch(value) is not None
 
 
-__all__ = ["ATTEMPT", "JOURNAL", "MIN_ID", "STORED", "Citation", "is_input"]
+__all__ = ["ATTEMPT", "JOURNAL", "MIN_ID", "STORED", "is_input"]
