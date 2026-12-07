@@ -124,6 +124,27 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(new, text.replace("3f2a9 f3", f"{SID} f3"))
         self.assertEqual(outcomes, [(7, "[claude:3f2a9 f3]", f"[claude:{SID} f3]", "")])
 
+    def test_a_citation_written_with_escapes_is_found_and_keeps_them(self):
+        """The reader unescapes a cell before it looks for citations, so the upgrade
+        must find what the reader finds."""
+        for cell, upgraded_cell in (
+            ("\\[claude:3f2a9 f1\\]", f"\\[claude:{SID} f1\\]"),
+            ("[claude:3f\\2a9 f1]", f"[claude:3f\\2a9{SID[5:]} f1]"),
+            (
+                "a \\| b [claude:3f f0] \\\\ [claude:3f2a f2]",
+                f"a \\| b [claude:{SID} f0] \\\\ [claude:{SID} f2]",
+            ),
+        ):
+            with self.subTest(cell=cell):
+                row = f"| 1 | A claim | decision | high | 2026-10-28 |  | {cell} |"
+                text, new, outcomes, problems = self.plan(row)
+                self.assertEqual(problems, [])
+                self.assertEqual(new, text.replace(cell, upgraded_cell))
+                self.assertEqual(decisions.unescape_cell(cell), decisions._decoded_cell(cell)[0])
+                # What the report shows is what the reader shows: the unescaped citation.
+                read = table_rows(new, conversation_heading=None)[0].citations
+                self.assertEqual([new_citation for _n, _old, new_citation, _r in outcomes], read)
+
     def test_a_struck_row_and_crlf_line_breaks_stay(self):
         rows = (
             "| 1 | ~~Old plan~~ superseded by #2 | decision | low | 2026-10-29 |  | [claude:3f f1] |\r\n"
@@ -197,6 +218,22 @@ class TestUpgrade(WithdrawalFixture):
             rows[2].citations, [FULL_0, "[codex:9b f4]"]
         )  # the reader still reads both
         self.assertTrue(is_input(FULL_1))
+
+    def test_an_escaped_citation_is_upgraded_in_both_modes(self):
+        rows = "| 1 | Escaped | decision | high | 2026-10-28 |  | \\[claude:3f2a9 f1\\] |"
+        path = self.write_doc("a.md", doc(rows=rows))
+        before = path.read_bytes()
+        line = f"claude:3f2a9c1e#1  [claude:3f2a9 f1] -> {FULL_1}\n"
+        code, text, _ = self.recall("upgrade-citations", "--dry-run")
+        self.assertEqual(
+            (code, text), (0, line + "1 citations to upgrade in 1 documents, 0 left as they are\n")
+        )
+        self.assertEqual(path.read_bytes(), before)
+        code, text, _ = self.recall("upgrade-citations")
+        self.assertEqual(
+            (code, text), (0, line + "1 citations upgraded in 1 documents, 0 left as they are\n")
+        )
+        self.assertEqual(path.read_bytes(), before.replace(b"3f2a9 f1", f"{SID} f1".encode()))
 
     def test_crlf_documents_keep_their_line_breaks(self):
         crlf = doc(rows=SHORT_ROWS).replace("\n", "\r\n").encode()

@@ -1191,31 +1191,55 @@ Resolve = Callable[[str], "SessionRecord"]
 _Outcome = tuple[int, str, str | None, str]  # row number, old citation, new citation, reason
 
 
-def _full_id_swap(number: int, resolve: Resolve, outcomes: list[_Outcome]) -> Callable:
-    """The replacement function of one row for :data:``cairn.citations.STORED``. It
-    changes the characters of a short id that names exactly one session to the full id
-    of that session, and records what it did with each short citation.
+def _decoded_cell(raw: str) -> tuple[str, list[int]]:
+    """The text that :func:``unescape_cell`` gives for a raw cell, and for each of its
+    characters the index in ``raw`` just after that character."""
+    text: list[str] = []
+    ends: list[int] = []
+    index = 0
+    while index < len(raw):
+        if raw[index] == "\\" and index + 1 < len(raw):
+            index += 1  # the backslash of an escape is not in the text
+        text.append(raw[index])
+        index += 1
+        ends.append(index)
+    return "".join(text), ends
+
+
+def _with_full_ids(raw: str, number: int, resolve: Resolve, outcomes: list[_Outcome]) -> str:
+    """The raw source cell of row ``number`` with each short id that names exactly one
+    session made full, and the outcome of each short citation added to ``outcomes``.
+
+    A citation is found in the unescaped text, as :attr:``DecisionRow.citations`` finds
+    it, so one that is written with an escape (``\\[claude:3f2a f1\\]``) is not missed.
+    The session id starts with the short id, so the change is an insert of the rest of
+    the id after its last character, and every escape in the cell stays.
 
     The full id, not a longer start of it: a start that names one session today can
     name two when the store grows, and the full id cannot."""
-
-    def swap(match: re.Match[str]) -> str:
-        if len(match["id"]) >= MIN_ID:
-            return match[0]
+    text, ends = _decoded_cell(raw)
+    inserts: list[tuple[int, str]] = []
+    for match in STORED.finditer(text):
+        short = match["id"]
+        if len(short) >= MIN_ID:
+            continue
         old, new, reason = match[0], None, ""
         try:
-            session = resolve(f"{match['source']}:{match['id']}")
+            session = resolve(f"{match['source']}:{short}")
         except ValueError as exc:  # no session, or more than one
             reason = str(exc)
         else:
-            start, end = (position - match.start() for position in match.span("id"))
-            new = old[:start] + session.session_id + old[end:]
-            if not is_input(new):  # a native id that the format cannot hold
+            rest = session.session_id[len(short) :]
+            end = match.end("id") - match.start()
+            new = old[:end] + rest + old[end:]
+            if session.session_id.startswith(short) and is_input(new):
+                inserts.append((ends[match.end("id") - 1], rest))
+            else:  # a native id that is too short, or that the format cannot hold
                 new, reason = None, f"the id of {session.reference} cannot be cited"
         outcomes.append((number, old, new, reason))
-        return new or old
-
-    return swap
+    for position, rest in reversed(inserts):
+        raw = raw[:position] + rest + raw[position:]
+    return raw
 
 
 def plan_citation_upgrade(
@@ -1242,7 +1266,7 @@ def plan_citation_upgrade(
         if spans is None or len(spans) != 7:  # parse_row took this line, so it is a row
             raise DecisionError(f"row #{row.number} does not hold seven cells")
         start, end = (indent + position for position in spans[6])
-        cell = STORED.sub(_full_id_swap(row.number, resolve, outcomes), line[start:end])
+        cell = _with_full_ids(line[start:end], row.number, resolve, outcomes)
         lines[row.line - 1] = line[:start] + cell + line[end:]
     if problems or not any(new for _number, _old, new, _reason in outcomes):
         return text, outcomes, problems
