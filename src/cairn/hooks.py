@@ -34,7 +34,6 @@ from .storage import atomic_write, lock_path, locked
 RETENTION_SECONDS = 7 * 24 * 3600
 RECENT_COMPLETED = 10  # completed requests shown by `hook status` without --all
 MAX_ATTEMPTS = 3
-# Hosts whose lifecycle event cairn can receive: Claude and Codex SessionEnd, agy Stop.
 
 
 def job_dir(config: CairnConfig) -> Path:

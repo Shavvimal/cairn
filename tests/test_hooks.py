@@ -610,6 +610,27 @@ class TestLauncher(StoreFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn("bad payload", result.stderr)
 
+    def test_skips_a_python_that_imports_only_the_package_root(self):
+        """A Python that is too old for cairn still imports the package root, which
+        holds the version only. The launcher must not start the hook with it: it
+        checks that the hook handler imports, and goes on to the next candidate."""
+        marker = self.root / "old-python-ran-the-hook"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        old_python = bin_dir / "python3"
+        old_python.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-c" ]; then\n'
+            '  [ "$2" = "import cairn" ] && exit 0\n'
+            "  exit 1\n"
+            "fi\n"
+            f"touch {marker}\n"
+            "exit 1\n"
+        )
+        old_python.chmod(0o755)
+        self.run_launcher(str(bin_dir))
+        self.assertFalse(marker.exists(), "the launcher started the hook with the old Python")
+
     def test_reports_missing_engine(self):
         result = self.run_launcher(None)
         self.assertEqual(result.returncode, 1)

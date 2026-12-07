@@ -6,9 +6,11 @@
 #      (hook-launcher.env).
 #   2. `cairn` on the inherited PATH. An engine too old for `cairn hook` (2.3.x)
 #      is detected and the legacy `cairn sync --hook` runs detached instead.
-#   3. A python3 that can import cairn. /usr/bin/python3 is only tried when the
-#      Xcode Command Line Tools are installed: without them it is a stub that
-#      pops an install dialog.
+#   3. A python3 that can import the hook handler (cairn.hooks). The check is on
+#      the handler, not on the package: `import cairn` loads the version only, and
+#      that works under a Python that is too old to run cairn. /usr/bin/python3 is
+#      only tried when the Xcode Command Line Tools are installed: without them it
+#      is a stub that pops an install dialog.
 #   4. A one-line error. The host discards SessionEnd output, so this is for
 #      `claude --debug` / `cairn doctor`, not the user.
 #
@@ -55,7 +57,7 @@ for python in "$(command -v python3 2>/dev/null)" /opt/homebrew/bin/python3 /usr
     if [ "$python" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
         continue
     fi
-    if "$python" -c 'import cairn' >/dev/null 2>&1; then
+    if "$python" -c 'import cairn.hooks' >/dev/null 2>&1; then
         exec "$python" -m cairn hook handle "$@"
     fi
 done
