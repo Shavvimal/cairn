@@ -1292,20 +1292,28 @@ def _cited_session(store: SessionStore, sessions: list[SessionRecord]) -> Cited:
     session and that session holds the cited frame: a short id whose own session is
     gone can match one other session by chance, and the frame number tells them apart
     when that session is shorter."""
-    frame_counts: dict[Path, int] = {}
+    # Frame counts by the state of the file, not by its path alone: a document can
+    # change between the first read of the upgrade and the read under its lock.
+    frame_counts: dict[tuple[Path, int, int], int] = {}
 
     def cited(source: str, short: str, ordinal: str) -> SessionRecord:
         session = store.resolve(f"{source}:{short}", sessions)  # ValueError: none, several
-        if session.path not in frame_counts:
-            try:
+        try:
+            state = session.path.stat()
+            key = (session.path, state.st_mtime_ns, state.st_size)
+            if key not in frame_counts:
                 _anchor, found = frames.locate(frames.read_text(session.path))
-            except (OSError, UnicodeDecodeError) as exc:
-                raise ValueError(f"cannot read {session.reference}: {exc}") from exc
-            except ValueError as exc:  # a legacy or a corrupt export has no frames
-                raise ValueError(f"{session.reference} has no frames to cite: {exc}") from exc
-            frame_counts[session.path] = len(found)
-        if int(ordinal) >= frame_counts[session.path]:
-            raise ValueError(f"{session.reference} has no frame {ordinal}")
+                frame_counts[key] = len(found)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"cannot read {session.reference}: {exc}") from exc
+        except ValueError as exc:  # a legacy or a corrupt export has no frames
+            raise ValueError(f"{session.reference} has no frames to cite: {exc}") from exc
+        count = frame_counts[key]
+        # A frame number is text here. One with more digits than the count is past it,
+        # and int() refuses a number of several thousand digits.
+        if len(ordinal) > len(str(count)) or int(ordinal) >= count:
+            shown = ordinal if len(ordinal) <= 12 else f"{ordinal[:12]}..."
+            raise ValueError(f"{session.reference} has no frame {shown}")
         return session
 
     return cited
@@ -1354,7 +1362,9 @@ def upgrade_citations(
 
     ``write=False`` reads and reports only. Returns the outcome of each short citation
     of the documents that could be upgraded, and for each document that holds an
-    upgradable citation and could not be, the reason. It prints nothing.
+    upgradable citation and could not be, the reason. It prints nothing itself. The
+    store can warn about a document that it skips (one that is not UTF-8, for
+    example): such a document is no record, so it is in neither part of the result.
     """
     sessions = store.records(persist=write)
     cited = _cited_session(store, sessions)

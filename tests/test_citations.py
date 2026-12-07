@@ -15,7 +15,8 @@ from cairn import decisions
 from cairn.citations import JOURNAL, MIN_ID, STORED, is_input
 from cairn.decisions import plan_citation_upgrade
 from cairn.registry import SOURCES
-from tests.test_decisions import SID, doc, notes_with
+from tests.test_decisions import SID, doc, messages, notes_with
+from tests.test_recall_digest import document
 from tests.test_shared_store import table_rows
 from tests.test_withdrawals import WithdrawalFixture
 
@@ -335,41 +336,80 @@ class TestUpgrade(WithdrawalFixture):
 
     def test_a_frame_that_the_session_does_not_hold_keeps_the_short_id(self):
         """A short id whose own session is gone can match one other session by chance.
-        The document of SID holds three frames, so frame 50 is not a pointer into it."""
+        The document of SID holds frames 0, 1 and 2, so frame 3 is not a pointer into it."""
+        long = "7" * 5000
         rows = (
-            "| 1 | Cited | decision | high | 2026-10-28 |  | [claude:3f2a9 f50] [claude:3f2a9 f2] |"
+            "| 1 | Cited | decision | high | 2026-10-28 |  |"
+            f" [claude:3f2a9 f3] [claude:3f2a9 f2] [claude:3f2a9 f{long}] |"
         )
         self.path.write_bytes(doc(rows=rows).encode())
         code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(code, 0)
         self.assertEqual(
             text,
-            f"claude:3f2a9c1e#1  [claude:3f2a9 f50]  left: claude:{SID} has no frame 50\n"
+            f"claude:3f2a9c1e#1  [claude:3f2a9 f3]  left: claude:{SID} has no frame 3\n"
             f"claude:3f2a9c1e#1  [claude:3f2a9 f2] -> [claude:{SID} f2]\n"
-            "1 citations upgraded in 1 documents, 1 left as they are, 0 documents failed\n",
+            f"claude:3f2a9c1e#1  [claude:3f2a9 f{long}]  left: claude:{SID} has no frame"
+            " 777777777777...\n"
+            "1 citations upgraded in 1 documents, 2 left as they are, 0 documents failed\n",
         )
-        self.assertIn(f"[claude:3f2a9 f50] [claude:{SID} f2]".encode(), self.path.read_bytes())
+        self.assertIn(
+            f"[claude:3f2a9 f3] [claude:{SID} f2] [claude:3f2a9 f7".encode(), self.path.read_bytes()
+        )
 
-    def test_the_report_names_what_the_locked_read_found(self):
-        """Another writer removes the short ids between the first read and the lock.
-        Nothing is written, and the report does not claim an upgrade."""
-        stale = doc(rows=SHORT_ROWS)
-        current = doc(rows=SHORT_ROWS.replace("3f2a9 f", "3f2a9c1e f")).encode()
-        self.path.write_bytes(current)
-        real = decisions.read_prefix
-
-        def first_read(path: Path, heading: str | None) -> str:
-            return stale if path == self.path else real(path, heading)
-
-        with mock.patch.object(decisions, "read_prefix", first_read):
-            code, text, _ = self.recall("upgrade-citations")
+    def test_a_session_with_no_frames_is_not_cited(self):
+        empty = document(OTHER, [], notes=notes_with(None))
+        self.write_doc("b.md", empty)
+        self.path.write_bytes(doc(rows=OTHER_ROW.replace("f1", "f0")).encode())
+        code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(code, 0)
+        self.assertIn("[claude:3f2a0 f0]  left: ", text)
         self.assertTrue(
             text.endswith(
-                "0 citations upgraded in 0 documents, 2 left as they are, 0 documents failed\n"
+                "0 citations upgraded in 0 documents, 1 left as they are, 0 documents failed\n"
             )
         )
-        self.assertEqual(self.path.read_bytes(), current)
+
+    def test_a_conversation_that_loses_frames_before_the_lock_is_not_cited(self):
+        """The document cites its own frame 2. Between the first read and the lock,
+        another writer cuts its conversation to one frame. The count of frames comes
+        from the file as it is under the lock, so nothing is upgraded."""
+        rows = "| 1 | Cites itself | decision | high | 2026-10-28 |  | [claude:3f2a9 f2] |"
+        self.path.write_bytes(doc(rows=rows).encode())
+        shorter = document(SID, messages()[:1], notes=notes_with(rows)).encode()
+        real = decisions.read_prefix
+
+        def then_shorten(path: Path, heading: str | None) -> str:
+            text = real(path, heading)
+            if path == self.path:
+                self.path.write_bytes(shorter)  # after the first read, before the lock
+            return text
+
+        with mock.patch.object(decisions, "read_prefix", then_shorten):
+            code, text, _ = self.recall("upgrade-citations")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            text,
+            f"claude:3f2a9c1e#1  [claude:3f2a9 f2]  left: claude:{SID} has no frame 2\n"
+            "0 citations upgraded in 0 documents, 1 left as they are, 0 documents failed\n",
+        )
+        self.assertEqual(self.path.read_bytes(), shorter)
+
+    def test_a_document_that_cannot_be_read_whole_fails_the_same_in_a_dry_run(self):
+        """The table is readable and the bytes far into the conversation are not UTF-8.
+        The store takes the document, the first read stops before the conversation,
+        and the whole read fails: in a dry run too, because it reads the whole file."""
+        content = doc(rows=OTHER_ROW).encode() + b"x" * 2_000_000 + b"\xff\n"
+        self.path.write_bytes(content)
+        for argv in (("upgrade-citations", "--dry-run", "--json"), ("upgrade-citations", "--json")):
+            with self.subTest(argv=argv):
+                code, data, err = self.recall(*argv)
+                self.assertEqual((code, data["upgraded"], data["left"]), (1, [], []))
+                [failure] = data["failed"]
+                self.assertEqual(failure["path"], str(self.path))
+                self.assertIn("codec can't decode byte 0xff", failure["reason"])
+                self.assertIn(f"Error: {self.path}: ", err)
+                self.assertEqual(self.path.read_bytes(), content)
 
 
 if __name__ == "__main__":
