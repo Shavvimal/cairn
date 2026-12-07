@@ -377,15 +377,14 @@ class TestUpgrade(WithdrawalFixture):
         rows = "| 1 | Cites itself | decision | high | 2026-10-28 |  | [claude:3f2a9 f2] |"
         self.path.write_bytes(doc(rows=rows).encode())
         shorter = document(SID, messages()[:1], notes=notes_with(rows)).encode()
-        real = decisions.read_prefix
+        real = decisions.document_lock
 
-        def then_shorten(path: Path, heading: str | None) -> str:
-            text = real(path, heading)
-            if path == self.path:
-                self.path.write_bytes(shorter)  # after the first read, before the lock
-            return text
+        def shorten_then_lock(path: Path) -> Path:
+            if path == self.path:  # after the first read and its frame count, before the lock
+                self.path.write_bytes(shorter)
+            return real(path)
 
-        with mock.patch.object(decisions, "read_prefix", then_shorten):
+        with mock.patch.object(decisions, "document_lock", shorten_then_lock):
             code, text, _ = self.recall("upgrade-citations")
         self.assertEqual(code, 0)
         self.assertEqual(
