@@ -40,12 +40,6 @@ from .family import depth, parent_revision, plan_targets, subagent_index, subage
 from .guards import DRIFT_KINDS, ERROR, INFO, Finding
 from .spec_targets import SPEC_TARGETS
 
-COLLECTION = "codex-sessions"
-_config = get_config()
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-SESSIONS_DIR = _config.collection(COLLECTION).require_store()
-
-
 # =============================================================================
 # Rollout parsing
 # =============================================================================
@@ -460,11 +454,11 @@ def record_kind(record: dict) -> str | None:
     return f"{kind}/{payload.get('role')}" if payload.get("type") == "message" else kind
 
 
-def _get_all_rollout_files() -> list[Path]:
-    """All non-empty rollout JSONL files under ~/.codex/sessions/."""
-    if not SESSIONS_DIR.is_dir():
+def _rollout_files(sessions_dir: Path) -> list[Path]:
+    """All non-empty rollout JSONL files under the Codex sessions directory."""
+    if not sessions_dir.is_dir():
         return []
-    return [f for f in SESSIONS_DIR.rglob("rollout-*.jsonl") if f.stat().st_size > 0]
+    return [f for f in sessions_dir.rglob("rollout-*.jsonl") if f.stat().st_size > 0]
 
 
 # Head keys from session_meta / turn_context, then the lineage keys of a child.
@@ -511,7 +505,6 @@ class CodexSource(ConversationSource):
     name = "codex-sessions"
     version = "2.0.0"
     spec_target = SPEC_TARGETS["codex"]
-    output_dir = OUTPUT_DIR
     session_type = "codex-session"
     subagent_type = "codex-subagent"
     collection = "codex-sessions"
@@ -672,7 +665,7 @@ class CodexSource(ConversationSource):
         parsed: list[tuple[Path, dict]] | None = None,
     ) -> int:
         if parsed is None:
-            parsed, _failed = self._parse_rollouts(_get_all_rollout_files())
+            parsed, _failed = self._parse_rollouts(_rollout_files(self.store))
         best = self._best_fragments(parsed)
         children: dict[str, list[str]] = {}
         for sid, (_mtime, data) in best.items():
@@ -725,7 +718,7 @@ class CodexSource(ConversationSource):
 
     def export_target(self, session_id: str, transcript_path: str | None) -> Path:
         path = Path(transcript_path) if transcript_path else None
-        candidates = [p for p in SESSIONS_DIR.rglob("*.jsonl") if session_id in p.name]
+        candidates = [p for p in self.store.rglob("*.jsonl") if session_id in p.name]
         if path:
             if not path.is_file():
                 raise ValueError(f"Codex transcript unavailable: {path}")
@@ -736,7 +729,7 @@ class CodexSource(ConversationSource):
         # Every document this call rewrites renders an index, so load the whole family:
         # the root above the target (each ancestor's index is refreshed) and every
         # transitive descendant of that root (no index renders from a partial set).
-        lineage = rollout_lineage(SESSIONS_DIR)
+        lineage = rollout_lineage(self.store)
         for thread_id in _family(lineage, session_id):
             candidates += [p for p in lineage.paths_of(thread_id) if p not in candidates]
         # One parse per candidate; the event's own transcript must carry the event's id.
@@ -767,8 +760,8 @@ class CodexSource(ConversationSource):
         add_source_parser(subparsers, common, "codex")
 
     def run_export(self, args: argparse.Namespace) -> int:
-        if not SESSIONS_DIR.is_dir():
-            print(f"Error: Sessions dir not found: {SESSIONS_DIR}", file=sys.stderr)
+        if not self.store.is_dir():
+            print(f"Error: Sessions dir not found: {self.store}", file=sys.stderr)
             return 1
 
         date_filter = None if args.all else args.since
@@ -778,9 +771,9 @@ class CodexSource(ConversationSource):
             else "Exporting sessions in the selected window..."
         )
 
-        parsed, failed = self._parse_rollouts(_get_all_rollout_files(), date_filter)
+        parsed, failed = self._parse_rollouts(_rollout_files(self.store), date_filter)
         exported = self.export_rollouts(date_filter, quiet=args.quiet, parsed=parsed)
-        print(f"\nExported {exported} sessions to {OUTPUT_DIR}")
+        print(f"\nExported {exported} sessions to {self.output_dir}")
         if failed:
             print(f"Error: {len(failed)} rollout(s) failed to parse", file=sys.stderr)
             return 1
@@ -789,7 +782,7 @@ class CodexSource(ConversationSource):
 
 def main() -> None:
     """Console entry point - drive the Codex source through the shared CLI."""
-    cli.run(CodexSource())
+    cli.run(CodexSource(get_config()))
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ from pathlib import Path
 from unittest import mock
 
 from cairn import __main__ as dispatch
-from cairn import cli, registry
+from cairn import cli, config, registry
 from cairn.sources.loader import load_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -507,7 +507,7 @@ def _build(command: str) -> argparse.ArgumentParser:
     """The parser ``cairn <command>`` runs: the shared source parser for a session
     source, else the one the module's builder gives."""
     if _is_session_source(command):
-        return cli.build_parser(load_source(command), prog=f"cairn {command}")
+        return cli.build_parser(load_source(command, config.get_config()), prog=f"cairn {command}")
     module, function = builder_spec(_commands()[command]).split(":", 1)
     parser = getattr(importlib.import_module(module), function)()
     assert isinstance(parser, argparse.ArgumentParser)
@@ -938,7 +938,8 @@ class TestRouting(unittest.TestCase):
 
     def test_builders_do_no_io(self) -> None:
         for spec in _commands().values():
-            importlib.import_module(spec.split(":", 1)[0])  # sources read config at import
+            importlib.import_module(spec.split(":", 1)[0])
+        config.get_config()  # reading the config file is not the builders' I/O
 
         def refuse(*_args, **_kwargs):
             raise AssertionError("a parser builder did I/O")

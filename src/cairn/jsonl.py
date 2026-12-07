@@ -1,10 +1,8 @@
 """Low-level helpers for reading Claude Code's native JSONL session store.
 
 These primitives are config-free on purpose: they take the projects base directory
-(or a file path) as an argument rather than reading :func:`cairn.config.get_config`
-at import time. That lets both the export adapter (:mod:`cairn.sources.claude`, which
-binds them to its configured store) and :mod:`cairn.recall` reuse one implementation
-without either inheriting the other's import-time configuration load.
+(or a file path) as an argument. Both the export adapter (:mod:`cairn.sources.claude`,
+which passes its configured store) and :mod:`cairn.recall` use the one implementation.
 
 Claude Code writes one ``<session-id>.jsonl`` transcript per session under
 ``<projects_base>/<encoded-project-dir>/``. Subagent transcripts live beside it in

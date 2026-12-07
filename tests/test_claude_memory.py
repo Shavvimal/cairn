@@ -84,8 +84,8 @@ class MemoryFixture(DecisionsFixture):
 
     def run_import(self, *argv: str, memory_dir: bool = True) -> tuple[int, str, str]:
         extra = ["--memory-dir", str(self.memory)] if memory_dir else []
-        module = importlib.reload(importlib.import_module("cairn.sources.claude"))
-        source = module.ClaudeSource()
+        module = importlib.import_module("cairn.sources.claude")
+        source = module.ClaudeSource(config.get_config())
         args = cli.build_parser(source).parse_args(["memory", "import", *extra, *argv])
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

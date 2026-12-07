@@ -42,22 +42,14 @@ from ..timeutil import today_str
 from .base import ConversationSource
 from .spec_targets import SPEC_TARGETS
 
-COLLECTION = "cursor-sessions"
-_config = get_config()
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-_CURSOR_USER = _config.collection(COLLECTION).require_store()  # ~/.../Cursor/User
-GLOBAL_DB = _CURSOR_USER / "globalStorage/state.vscdb"
-WORKSPACE_STORAGE = _CURSOR_USER / "workspaceStorage"
-
-
 # =============================================================================
 # Database access
 # =============================================================================
 
 
-def open_global_db() -> sqlite3.Connection:
+def open_global_db(global_db: Path) -> sqlite3.Connection:
     """Open global state.vscdb read-only for safe concurrent reads."""
-    return sqlite3.connect(f"file:{GLOBAL_DB}?mode=ro", uri=True)
+    return sqlite3.connect(f"file:{global_db}?mode=ro", uri=True)
 
 
 def open_workspace_db(workspace_dir: Path) -> sqlite3.Connection | None:
@@ -68,13 +60,13 @@ def open_workspace_db(workspace_dir: Path) -> sqlite3.Connection | None:
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 
 
-def build_workspace_map() -> dict[str, str]:
+def build_workspace_map(workspace_storage: Path) -> dict[str, str]:
     """Map composerId → folder path by scanning all workspace dirs."""
     workspace_map: dict[str, str] = {}
-    if not WORKSPACE_STORAGE.is_dir():
+    if not workspace_storage.is_dir():
         return workspace_map
 
-    for ws_dir in WORKSPACE_STORAGE.iterdir():
+    for ws_dir in workspace_storage.iterdir():
         if not ws_dir.is_dir():
             continue
         ws_json = ws_dir / "workspace.json"
@@ -375,12 +367,20 @@ class CursorSource(ConversationSource):
     name = "cursor-sessions"
     version = "2.0.0"
     spec_target = SPEC_TARGETS["cursor"]
-    output_dir = OUTPUT_DIR
     session_type = "cursor-session"
     collection = "cursor-sessions"
     list_default = "not-done"
     id_field = "composer_id"
     preserved_note = "exports"
+
+    # The store is Cursor's ``User`` directory.
+    @property
+    def global_db(self) -> Path:
+        return self.store / "globalStorage/state.vscdb"
+
+    @property
+    def workspace_storage(self) -> Path:
+        return self.store / "workspaceStorage"
 
     def list_mid_col(self, fm: dict) -> str:
         mode = fm.get("mode", "")
@@ -459,7 +459,7 @@ class CursorSource(ConversationSource):
 
         if not quiet:
             print(f"  {len(to_export)} sessions need exporting, building workspace map...")
-        workspace_map = build_workspace_map()
+        workspace_map = build_workspace_map(self.workspace_storage)
         if not quiet:
             print(f"  Mapped {len(workspace_map)} composers to workspaces")
 
@@ -478,7 +478,7 @@ class CursorSource(ConversationSource):
             # top_level=False: many composers carry no user text by design (agent
             # runs, image-only prompts), so no-user-turns would only be noise.
             stats = composer_stats(composer_json, data)
-            if not self.guard_parse(composer_id, GLOBAL_DB, stats, data, top_level=False):
+            if not self.guard_parse(composer_id, self.global_db, stats, data, top_level=False):
                 continue  # a composer with headers but no readable bubble: drift
 
             output_file = self.export_one(composer_id, cast(SessionData, data), existing_file)
@@ -492,11 +492,11 @@ class CursorSource(ConversationSource):
         return exported
 
     def run_export(self, args: argparse.Namespace) -> int:
-        if not GLOBAL_DB.exists():
-            print(f"Error: Global DB not found: {GLOBAL_DB}", file=sys.stderr)
+        if not self.global_db.exists():
+            print(f"Error: Global DB not found: {self.global_db}", file=sys.stderr)
             return 1
 
-        conn = open_global_db()
+        conn = open_global_db(self.global_db)
         try:
             cutoff = None if args.all else args.since
             date_filter_ms = int(cutoff * 1000) if cutoff is not None else None
@@ -507,7 +507,7 @@ class CursorSource(ConversationSource):
             )
 
             exported = self.export_composers(conn, date_filter_ms, quiet=args.quiet)
-            print(f"\nExported {exported} sessions to {OUTPUT_DIR}")
+            print(f"\nExported {exported} sessions to {self.output_dir}")
         finally:
             conn.close()
         return 0
@@ -515,7 +515,7 @@ class CursorSource(ConversationSource):
 
 def main() -> None:
     """Console entry point - drive the Cursor source through the shared CLI."""
-    cli.run(CursorSource())
+    cli.run(CursorSource(get_config()))
 
 
 if __name__ == "__main__":

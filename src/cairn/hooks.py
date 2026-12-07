@@ -566,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
             from .sources.guards import ParserDrift
             from .sources.loader import load_source
 
-            source = load_source(args.source)
+            source = load_source(args.source, get_config())
             with locked(lock_path(source.output_dir, "operation")):
                 try:
                     print(source.export_target(args.session_id, args.transcript))

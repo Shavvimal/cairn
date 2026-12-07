@@ -61,8 +61,8 @@ def _stats(**types: int) -> JsonlStats:
 class GuardFixture(StoreFixture):
     def source(self, name: str = "codex"):
         """An in-process source bound to this fixture's config (module reload)."""
-        module = importlib.reload(importlib.import_module(f"cairn.sources.{name}"))
-        return getattr(module, f"{name.title()}Source")()
+        module = importlib.import_module(f"cairn.sources.{name}")
+        return getattr(module, f"{name.title()}Source")(config.get_config())
 
     def output_dir(self, collection: str = "codex-sessions") -> Path:
         return config.get_config().output_dir(collection)

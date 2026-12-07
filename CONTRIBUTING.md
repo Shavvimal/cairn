@@ -124,7 +124,7 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 
 ## Architecture rules
 
-`tests/test_architecture.py` parses `src/cairn` and holds five rules:
+`tests/test_architecture.py` parses `src/cairn` and holds seven rules:
 
 - No import cycle between modules. An import inside a function counts. An import under
   `if TYPE_CHECKING:` does not.
@@ -136,9 +136,12 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
   form in its owner, or add a method that does the job.
 - No name imported from a module that only imported it. Import each name from the
   module that defines it. A package `__init__` is the one place that hands names on.
+- No list of harness names outside `src/cairn/registry.py`. Derive it from `HARNESSES`.
+- No read of the config at import, and no `get_config()` in a source adapter outside
+  its `main()`. An adapter gets the config through its constructor.
 
-Each rule has a short allowlist with one reason per entry. The lists only shrink: the
-test also fails when an entry no longer applies. Fix the code before you add an entry.
+The allowlists are empty. An entry needs a reason, and the test fails when an entry
+no longer applies. Fix the code before you add an entry.
 Rerun the check alone with `uv run python -m unittest tests.test_architecture`.
 
 ## Public-repo hygiene
@@ -154,10 +157,25 @@ one per line). See `CLAUDE.md` for the full rule.
 
 Each source is a thin adapter over the shared renderer. Adding one is typically:
 
-1. A new adapter module under `src/cairn/`.
-2. One `@register(...)` line to wire it into the dispatcher.
-3. A config block in `cairn.config.example.json` and a reference doc under `skills/cairn/reference/`.
-4. Tests under `tests/`.
+1. An adapter module `src/cairn/sources/<name>.py` with a class `<Name>Source` that
+   subclasses `ConversationSource`. Its constructor takes the config: `self.store` and
+   `self.output_dir` come from it. Only `main()` calls `get_config()`.
+2. One `Source(...)` row in `src/cairn/registry.py`. The dispatcher, `load_source` and
+   the lists of source names derive from the rows.
+3. A config block in `cairn.config.example.json` (and its packaged copy) and a reference
+   doc under `skills/cairn/reference/`.
+4. Tests under `tests/`, with invented fixtures.
+
+## Adding a harness
+
+A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
+
+1. One `HarnessSpec(...)` row in `src/cairn/registry.py`: its label, its adapter class and
+   what it can do (host, profiles, routines, budget, billing). Every list of harness
+   names derives from the rows.
+2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
+   `harnesses/base.py`.
+3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
 
 ## Changing a skill description
 

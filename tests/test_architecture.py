@@ -737,5 +737,69 @@ class TestHarnessNamesComeFromTheRegistry(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# The config comes through the constructor
+# ---------------------------------------------------------------------------
+
+
+def _is_get_config(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    function = node.func
+    name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", "")
+    return name == "get_config"
+
+
+def _runs_at_import(tree: ast.AST) -> Iterator[ast.AST]:
+    """Every node that runs when the module is imported: all but function bodies."""
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            continue
+        yield node
+        yield from _runs_at_import(node)
+
+
+def _config_reads_at_import() -> set[str]:
+    """Modules that call ``get_config()`` while they are imported. Such a module cannot be
+    imported without a valid config, and it keeps the config of its first import."""
+    return {
+        f"{module}:{node.lineno}"
+        for module, tree in _modules().items()
+        for node in _runs_at_import(tree)
+        if isinstance(node, ast.Call) and _is_get_config(node)
+    }
+
+
+def _config_reads_in_adapters() -> set[str]:
+    """Functions of a source adapter, other than its ``main``, that call ``get_config()``.
+    An adapter gets the config through its constructor."""
+    found = set()
+    for module, tree in _modules().items():
+        if not module.startswith("cairn.sources."):
+            continue
+        for name, function in _functions(tree):
+            if name != "main" and any(_is_get_config(node) for node in ast.walk(function)):
+                found.add(f"{module}:{name}")
+    return found
+
+
+class TestConfigComesThroughTheConstructor(unittest.TestCase):
+    def test_no_module_reads_the_config_at_import(self):
+        reads = _config_reads_at_import()
+        self.assertFalse(
+            reads,
+            "get_config() runs at import here; read the config in an entry point and "
+            "pass it in:\n" + "\n".join(f"  {use}" for use in sorted(reads)),
+        )
+
+    def test_a_source_adapter_reads_the_config_only_in_main(self):
+        reads = _config_reads_in_adapters()
+        self.assertFalse(
+            reads,
+            "a source adapter gets the config through its constructor (self.config); "
+            "only main() calls get_config():\n" + "\n".join(f"  {use}" for use in sorted(reads)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

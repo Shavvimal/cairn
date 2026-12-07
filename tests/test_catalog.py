@@ -22,8 +22,8 @@ from tests.test_shared_store import StoreFixture
 class CatalogFixture(StoreFixture):
     def source(self, name="codex"):
         """An in-process source bound to this fixture's config (module reload)."""
-        module = importlib.reload(importlib.import_module(f"cairn.sources.{name}"))
-        return getattr(module, f"{name.title()}Source")()
+        module = importlib.import_module(f"cairn.sources.{name}")
+        return getattr(module, f"{name.title()}Source")(config.get_config())
 
     def output_dir(self, collection="codex-sessions") -> Path:
         return config.get_config().output_dir(collection)

@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from cairn import cli, decisions, recall
+from cairn import cli, config, decisions, recall
 from cairn.decisions import (
     HEADER,
     SEPARATOR,
@@ -362,8 +362,8 @@ class DecisionsFixture(StoreFixture):
 
     def run_verb(self, *argv: str, today: date = date(2026, 10, 30)) -> tuple[int, str, str]:
         """Run ``cairn claude <argv>`` in process, with ``since`` pinned to ``today``."""
-        module = importlib.reload(importlib.import_module("cairn.sources.claude"))
-        source = module.ClaudeSource()
+        module = importlib.import_module("cairn.sources.claude")
+        source = module.ClaudeSource(config.get_config())
         args = cli.build_parser(source).parse_args(list(argv))
         out, err = io.StringIO(), io.StringIO()
         with (

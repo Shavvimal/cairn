@@ -50,20 +50,15 @@ from ..store import needs_upgrade
 from ..timeutil import parse_iso, today_str
 from .base import ConversationSource
 
-COLLECTION = "granola-sessions"
-_config = get_config()
-_collection_config = _config.collection(COLLECTION)
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-GRANOLA_DIR = _collection_config.require_store()
 # Newer Granola encrypts its data. The current WorkOS token lives in these
-# Electron-safeStorage + AES-GCM encrypted files; the legacy plaintext
-# supabase.json is kept as a fallback. Documents now come from the API (the
+# Electron-safeStorage + AES-GCM encrypted files of its store directory; the legacy
+# plaintext supabase.json is kept as a fallback. Documents now come from the API (the
 # local cache only holds UI state).
-ENC_ACCOUNTS_PATH = GRANOLA_DIR / "stored-accounts.json.enc"
-ENC_SUPABASE_PATH = GRANOLA_DIR / "supabase.json.enc"
-DEK_PATH = GRANOLA_DIR / "storage.dek"
-SUPABASE_PATH = GRANOLA_DIR / "supabase.json"  # legacy plaintext fallback
-API_BASE = _collection_config.extra.get("api_base", "https://api.granola.ai")
+ENC_ACCOUNTS_NAME = "stored-accounts.json.enc"
+ENC_SUPABASE_NAME = "supabase.json.enc"
+DEK_NAME = "storage.dek"
+SUPABASE_NAME = "supabase.json"  # legacy plaintext fallback
+DEFAULT_API_BASE = "https://api.granola.ai"
 
 
 # =============================================================================
@@ -110,7 +105,7 @@ def _cryptography_available() -> bool:
         return False
 
 
-def _granola_dek() -> bytes | None:
+def _granola_dek(store: Path) -> bytes | None:
     """Unwrap Granola's 32-byte data-encryption key (DEK).
 
     storage.dek is an Electron safeStorage blob: the AES key is derived from the
@@ -118,7 +113,8 @@ def _granola_dek() -> bytes | None:
     used to AES-128-CBC decrypt it; the result is base64 of the real DEK.
     Returns None if the Keychain is locked/denied or crypto is unavailable.
     """
-    if not DEK_PATH.exists():
+    dek_path = store / DEK_NAME
+    if not dek_path.exists():
         return None
     # Surface a missing 'cryptography' loudly: without it we silently fall back to the
     # legacy plaintext token, which is usually stale and yields a confusing 401 rather
@@ -149,7 +145,7 @@ def _granola_dek() -> bytes | None:
         return None
     try:
         aes_key = hashlib.pbkdf2_hmac("sha1", kc.stdout.strip().encode(), b"saltysalt", 1003, 16)
-        blob = DEK_PATH.read_bytes()
+        blob = dek_path.read_bytes()
         if blob[:3] not in (b"v10", b"v11"):
             return None
         dec = Cipher(algorithms.AES(aes_key), modes.CBC(b"\x20" * 16)).decryptor()
@@ -172,16 +168,16 @@ def _decrypt_enc(path: Path, dek: bytes) -> dict | None:
         return None
 
 
-def get_auth_token() -> str | None:
+def get_auth_token(store: Path) -> str | None:
     """Return the current Granola WorkOS access token, or None.
 
     Tries the encrypted store first (decrypted via the macOS Keychain), then the
     legacy plaintext supabase.json. The token may be expired - the API call is
     what ultimately validates it; we degrade gracefully on 401.
     """
-    dek = _granola_dek()
+    dek = _granola_dek(store)
     if dek:
-        for path in (ENC_ACCOUNTS_PATH, ENC_SUPABASE_PATH):
+        for path in (store / ENC_ACCOUNTS_NAME, store / ENC_SUPABASE_NAME):
             if path.exists():
                 data = _decrypt_enc(path, dek)
                 if data:
@@ -189,15 +185,16 @@ def get_auth_token() -> str | None:
                     if tok:
                         return tok
     # Legacy plaintext fallback.
-    if SUPABASE_PATH.exists():
+    supabase = store / SUPABASE_NAME
+    if supabase.exists():
         try:
-            return _find_access_token(json.loads(SUPABASE_PATH.read_text(encoding="utf-8")))
+            return _find_access_token(json.loads(supabase.read_text(encoding="utf-8")))
         except (json.JSONDecodeError, ValueError, OSError):
             return None
     return None
 
 
-def token_unavailable_reason() -> str:
+def token_unavailable_reason(store: Path) -> str:
     """Why :func:`get_auth_token` found nothing, as one actionable sentence.
 
     Granola 7.726 moved the data-encryption key out of ``storage.dek`` into a
@@ -206,9 +203,10 @@ def token_unavailable_reason() -> str:
     missing key file, not the installed version, so the reason names the migration as
     the likely cause and leaves the older-build case open.
     """
-    if not DEK_PATH.exists() and (ENC_ACCOUNTS_PATH.exists() or ENC_SUPABASE_PATH.exists()):
+    sealed = (store / ENC_ACCOUNTS_NAME).exists() or (store / ENC_SUPABASE_NAME).exists()
+    if not (store / DEK_NAME).exists() and sealed:
         return (
-            f"an encrypted token store exists but {DEK_PATH.name} does not, so cairn "
+            f"an encrypted token store exists but {DEK_NAME} does not, so cairn "
             "cannot decrypt it. Granola 7.726 and later keep that key in an app-only "
             "Keychain item (com.granola.app.dek) that no other process can read; if the "
             "installed Granola is that new, disable the source with "
@@ -231,14 +229,14 @@ class GranolaAuthError(RuntimeError):
     """
 
 
-def api_post(endpoint: str, body: dict, token: str) -> dict | list | None:
+def api_post(endpoint: str, body: dict, token: str, api_base: str) -> dict | list | None:
     """Make a POST request to the Granola API.
 
     Returns the parsed JSON, or ``None`` on a transient network error. A 401/403
     raises :class:`GranolaAuthError` - an expired token is a real, actionable failure,
     not an empty result, so it must not be silently swallowed into "0 documents".
     """
-    url = f"{API_BASE}{endpoint}"
+    url = f"{api_base}{endpoint}"
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
@@ -266,7 +264,7 @@ def api_post(endpoint: str, body: dict, token: str) -> dict | list | None:
         return None
 
 
-def fetch_all_documents(token: str) -> list[dict]:
+def fetch_all_documents(token: str, api_base: str) -> list[dict]:
     """Fetch all documents from the API with AI summary panels."""
     all_docs = []
     offset = 0
@@ -281,6 +279,7 @@ def fetch_all_documents(token: str) -> list[dict]:
                 "include_last_viewed_panel": True,
             },
             token,
+            api_base,
         )
         if not isinstance(result, dict) or "docs" not in result:
             break
@@ -295,7 +294,7 @@ def fetch_all_documents(token: str) -> list[dict]:
     return all_docs
 
 
-def fetch_transcript(token: str, doc_id: str) -> list[dict]:
+def fetch_transcript(token: str, doc_id: str, api_base: str) -> list[dict]:
     """Fetch transcript segments for a document (best-effort enrichment).
 
     A transcript is an optional add-on to a meeting's notes/summary, so an auth
@@ -305,7 +304,7 @@ def fetch_transcript(token: str, doc_id: str) -> list[dict]:
     safe because the core meeting still exports; degraded = no transcript section.
     """
     try:
-        result = _fetch_transcript_segments(token, doc_id)
+        result = _fetch_transcript_segments(token, doc_id, api_base)
     except GranolaAuthError:
         return []
     if isinstance(result, list):
@@ -313,8 +312,8 @@ def fetch_transcript(token: str, doc_id: str) -> list[dict]:
     return []
 
 
-def _fetch_transcript_segments(token: str, doc_id: str) -> dict | list | None:
-    return api_post("/v1/get-document-transcript", {"document_id": doc_id}, token)
+def _fetch_transcript_segments(token: str, doc_id: str, api_base: str) -> dict | list | None:
+    return api_post("/v1/get-document-transcript", {"document_id": doc_id}, token, api_base)
 
 
 # =============================================================================
@@ -455,10 +454,10 @@ def format_transcript(segments: list[dict]) -> str:
 # =============================================================================
 
 
-def find_cache_path() -> Path | None:
+def find_cache_path(store: Path) -> Path | None:
     """Return the newest cache-v<N>.json, or None. (.enc variants are ignored.)"""
     candidates = []
-    for p in GRANOLA_DIR.glob("cache-v*.json"):
+    for p in store.glob("cache-v*.json"):
         m = re.match(r"cache-v(\d+)\.json$", p.name)
         if m:
             candidates.append((int(m.group(1)), p))
@@ -467,13 +466,13 @@ def find_cache_path() -> Path | None:
     return max(candidates, key=lambda c: c[0])[1]
 
 
-def load_cache() -> dict:
+def load_cache(store: Path) -> dict:
     """Load the Granola cache state dict. Returns {} if absent/unreadable.
 
     Newer Granola keeps documents server-side (the local cache is UI state only),
     so this is metadata-only and may legitimately contain no ``documents``.
     """
-    path = find_cache_path()
+    path = find_cache_path(store)
     if not path:
         return {}
     try:
@@ -645,7 +644,6 @@ def format_attendee(att: dict) -> str:
 class GranolaSource(ConversationSource):
     name = "granola-sessions"
     version = "2.0.0"
-    output_dir = OUTPUT_DIR
     session_type = "granola-meeting"
     collection = "granola-sessions"
     list_default = "not-done"
@@ -653,6 +651,12 @@ class GranolaSource(ConversationSource):
     default_status = "raw"
     preserved_note = "exports"
     conversation_heading = None
+
+    @property
+    def api_base(self) -> str:
+        """The Granola API, or the ``api_base`` that the collection's config names."""
+        base: str = self.config.collection(self.collection).extra.get("api_base", DEFAULT_API_BASE)
+        return base
 
     # ---- rendering ----
     def render_document(
@@ -724,7 +728,7 @@ class GranolaSource(ConversationSource):
         if token:
             if not quiet:
                 print("  Fetching documents from API...")
-            api_docs = fetch_all_documents(token)
+            api_docs = fetch_all_documents(token, self.api_base)
             api_docs_by_id = {d["id"]: d for d in api_docs if d.get("id")}
             docs.update(api_docs_by_id)
             if not quiet:
@@ -782,7 +786,7 @@ class GranolaSource(ConversationSource):
 
             # Fetch transcript from API
             if token:
-                segments = fetch_transcript(token, doc_id)
+                segments = fetch_transcript(token, doc_id, self.api_base)
                 if segments:
                     transcript_md = format_transcript(segments)
                     if transcript_md:
@@ -811,7 +815,7 @@ class GranolaSource(ConversationSource):
         # in an encrypted store that needs the optional 'cryptography' extra. Without
         # it we'd silently fall back to the (usually stale) legacy plaintext token and
         # 401 later - so bail up front with an actionable message instead.
-        if ENC_ACCOUNTS_PATH.exists() and not _cryptography_available():
+        if (self.store / ENC_ACCOUNTS_NAME).exists() and not _cryptography_available():
             print(
                 "Granola export requires the 'cryptography' package to decrypt the token "
                 "store. Install the extra: 'uv sync --extra granola' (or "
@@ -822,10 +826,10 @@ class GranolaSource(ConversationSource):
 
         # Auth token for API access (decrypted from Granola's encrypted store, or
         # legacy plaintext). Documents come from the API.
-        token = get_auth_token()
+        token = get_auth_token(self.store)
 
         # Cache is optional now (UI-state only on newer Granola).
-        state = load_cache()
+        state = load_cache(self.store)
         cache_docs = state.get("documents", {})
         if cache_docs:
             print(f"Loaded {len(cache_docs)} documents from local cache")
@@ -834,7 +838,7 @@ class GranolaSource(ConversationSource):
         # cannot do its job. A non-zero exit lets `cairn sync` log this source as
         # FAILED (per-source, without blocking the others) instead of a false success.
         if not token and not cache_docs:
-            print(f"Granola export failed: {token_unavailable_reason()}", file=sys.stderr)
+            print(f"Granola export failed: {token_unavailable_reason(self.store)}", file=sys.stderr)
             return 1
 
         # export_meetings filters on a YYYY-MM-DD string; derive it from the shared
@@ -851,7 +855,7 @@ class GranolaSource(ConversationSource):
         except GranolaAuthError as e:
             print(f"Granola export failed: {e}", file=sys.stderr)
             return 1
-        print(f"\nExported {exported} meetings to {OUTPUT_DIR}")
+        print(f"\nExported {exported} meetings to {self.output_dir}")
         return 0
 
     # ---- granola-specific list (meeting format, sorted by date, "Meetings" titles) ----
@@ -884,18 +888,18 @@ class GranolaSource(ConversationSource):
     # ---- granola-specific qmd context (single collection, custom description) ----
     def cmd_context(self, args: argparse.Namespace) -> int:
         # Description is config-overridable (extra.description), else a sensible default.
-        description = _collection_config.extra.get(
+        description = self.config.collection(self.collection).extra.get(
             "description",
             "Granola meeting transcripts, AI summaries, and notes from recorded meetings",
         )
         return qmd.register_descriptions(
-            {f"qmd://{self.collection}": description}, _config.qmd_binary
+            {f"qmd://{self.collection}": description}, self.config.qmd_binary
         )
 
 
 def main() -> None:
     """Console entry point - drive the Granola source through the shared CLI."""
-    cli.run(GranolaSource())
+    cli.run(GranolaSource(get_config()))
 
 
 if __name__ == "__main__":

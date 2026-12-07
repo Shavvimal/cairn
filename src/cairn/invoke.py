@@ -545,15 +545,15 @@ def _step_exported(config: CairnConfig, state: ThreadState, round_: dict) -> Non
     state.peer_session_doc = str(document)
     round_["peer_session_doc"] = str(document)
     if state.owner:
-        _set_owner(state)
+        _set_owner(config, state)
 
 
-def _set_owner(state: ThreadState) -> None:
+def _set_owner(config: CairnConfig, state: ThreadState) -> None:
     """Write the thread's owner label into the peer session document's preserved tail."""
     from .mutations import set_owner
 
     assert state.thread_id is not None and state.owner is not None
-    source = load_source(state.peer)
+    source = load_source(state.peer, config)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             written = set_owner(source.find_file, state.thread_id, state.owner)
@@ -580,8 +580,8 @@ def _step_linked(config: CairnConfig, state: ThreadState, round_: dict) -> None:
         raise RuntimeError("no thread id was captured; nothing to link")
     caller = round_["caller_session"]
     source, native = _split_ref(caller)
-    peer_source = load_source(state.peer)
-    caller_source = peer_source if source == state.peer else load_source(source)
+    peer_source = load_source(state.peer, config)
+    caller_source = peer_source if source == state.peer else load_source(source, config)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             up = add_link(peer_source.find_file, state.thread_id, "parent", caller)
@@ -1819,7 +1819,7 @@ class Runner:
         source, native = _split_ref(caller)
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                document = load_source(source).find_file(native)
+                document = load_source(source, self.config).find_file(native)
         except Exception:  # a lookup is an optimisation, never a failure
             return
         if document is not None and state.caller_session == caller:

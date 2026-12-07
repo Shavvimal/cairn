@@ -59,13 +59,6 @@ from .family import depth, parent_revision, plan_targets, subagent_index, subage
 from .guards import DRIFT_KINDS, ERROR
 from .spec_targets import SPEC_TARGETS
 
-COLLECTION = "antigravity-sessions"
-_config = get_config()
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-STORE = _config.collection(COLLECTION).require_store()
-BRAIN_DIR = STORE / "brain"
-SUMMARIES_DB = STORE / "conversation_summaries.db"
-
 RUN_STATUS_PREFIX = "CASCADE_RUN_STATUS_"
 TITLE_CHARS = 80
 
@@ -137,7 +130,7 @@ def _run_status(value: object) -> str | None:
     return text[len(RUN_STATUS_PREFIX) :] if text.startswith(RUN_STATUS_PREFIX) else text
 
 
-def read_summaries(path: Path = SUMMARIES_DB) -> dict[str, Summary]:
+def read_summaries(path: Path) -> dict[str, Summary]:
     """Every conversation agy indexes, by id. A missing or unreadable index is a
     warning, not a failure: the transcripts alone still export."""
     if not path.is_file():
@@ -417,7 +410,7 @@ def _revision(transcript: Path, summary: Summary | None) -> str:
 # =============================================================================
 
 
-def artifact_lines(conversation_id: str, brain_dir: Path = BRAIN_DIR) -> list[str]:
+def artifact_lines(conversation_id: str, brain_dir: Path) -> list[str]:
     """``## Artifacts``: the user-facing documents agy wrote for this conversation
     (``brain/<id>/*.md`` with their ``.metadata.json`` summary)."""
     folder = brain_dir / conversation_id
@@ -448,10 +441,9 @@ class AntigravitySource(ConversationSource):
     name = "antigravity-sessions"
     version = "2.0.0"
     spec_target = SPEC_TARGETS["antigravity"]
-    output_dir = OUTPUT_DIR
     session_type = "antigravity-session"
     subagent_type = "antigravity-subagent"
-    collection = COLLECTION
+    collection = "antigravity-sessions"
     list_default = "not-done"
     id_field = "session_id"
     preserved_note = "exports"
@@ -500,23 +492,31 @@ class AntigravitySource(ConversationSource):
         head.extend(head_close(data.get("last_timestamp"), data["message_count"]))
 
         body_extra = subagent_index(data.get("subagents") or [])
-        body_extra += artifact_lines(data["session_id"])
+        body_extra += artifact_lines(data["session_id"], self.brain_dir)
         default_status = "done" if child and data.get("finished") else None
         return self.assemble(
             head, body_extra, title, existing_fm, my_notes, data["messages"], default_status
         )
 
     # ---- discovery ----
-    @staticmethod
-    def conversations() -> dict[str, Path]:
+    @property
+    def brain_dir(self) -> Path:
+        """Where agy keeps one folder per conversation."""
+        return self.store / "brain"
+
+    @property
+    def summaries_db(self) -> Path:
+        return self.store / "conversation_summaries.db"
+
+    def conversations(self) -> dict[str, Path]:
         """``conversation_id -> transcript`` for every brain dir that has one."""
-        if not BRAIN_DIR.is_dir():
+        if not self.brain_dir.is_dir():
             return {}
         found = {}
-        for folder in sorted(BRAIN_DIR.iterdir()):
+        for folder in sorted(self.brain_dir.iterdir()):
             if folder.is_symlink() or not folder.is_dir():
                 continue
-            transcript = conversation_transcript(STORE, folder.name)
+            transcript = conversation_transcript(self.store, folder.name)
             if transcript is not None:
                 found[folder.name] = transcript
         return found
@@ -570,7 +570,7 @@ class AntigravitySource(ConversationSource):
         parsed: dict[str, dict] | None = None,
     ) -> int:
         if parsed is None:
-            parsed, _failed = self._parse(self.conversations(), read_summaries())
+            parsed, _failed = self._parse(self.conversations(), read_summaries(self.summaries_db))
         children: dict[str, list[str]] = {}
         for sid, data in parsed.items():
             parent = data.get("parent_session_id")
@@ -635,7 +635,7 @@ class AntigravitySource(ConversationSource):
         return family
 
     def export_target(self, session_id: str, transcript_path: str | None) -> Path:
-        transcript = conversation_transcript(STORE, session_id)
+        transcript = conversation_transcript(self.store, session_id)
         given = Path(transcript_path) if transcript_path else None
         if given is not None:
             if transcript_conversation_id(given) != session_id:
@@ -649,7 +649,7 @@ class AntigravitySource(ConversationSource):
                 transcript = given
         if transcript is None:
             raise ValueError(f"Antigravity transcript unavailable for {session_id}")
-        summaries = read_summaries()
+        summaries = read_summaries(self.summaries_db)
         transcripts = {
             sid: path
             for sid, path in self.conversations().items()
@@ -682,12 +682,12 @@ class AntigravitySource(ConversationSource):
         add_source_parser(subparsers, common, "antigravity")
 
     def run_export(self, args: argparse.Namespace) -> int:
-        if not STORE.is_dir():
-            print(f"Error: Antigravity app-data dir not found: {STORE}", file=sys.stderr)
+        if not self.store.is_dir():
+            print(f"Error: Antigravity app-data dir not found: {self.store}", file=sys.stderr)
             return 1
-        if not BRAIN_DIR.is_dir():
+        if not self.brain_dir.is_dir():
             # agy creates brain/ with the first conversation; until then there is nothing.
-            print(f"No conversations yet ({BRAIN_DIR} does not exist)")
+            print(f"No conversations yet ({self.brain_dir} does not exist)")
             return 0
         date_filter = None if args.all else args.since
         print(
@@ -695,9 +695,10 @@ class AntigravitySource(ConversationSource):
             if args.all
             else "Exporting conversations in the selected window..."
         )
-        parsed, failed = self._parse(self.conversations(), read_summaries(), date_filter)
+        summaries = read_summaries(self.summaries_db)
+        parsed, failed = self._parse(self.conversations(), summaries, date_filter)
         exported = self.export_conversations(date_filter, quiet=args.quiet, parsed=parsed)
-        print(f"\nExported {exported} conversations to {OUTPUT_DIR}")
+        print(f"\nExported {exported} conversations to {self.output_dir}")
         if failed:
             print(f"Error: {len(failed)} transcript(s) failed to parse", file=sys.stderr)
             return 1
@@ -706,7 +707,7 @@ class AntigravitySource(ConversationSource):
 
 def main() -> None:
     """Console entry point - drive the Antigravity source through the shared CLI."""
-    cli.run(AntigravitySource())
+    cli.run(AntigravitySource(get_config()))
 
 
 if __name__ == "__main__":

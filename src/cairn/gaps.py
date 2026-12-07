@@ -31,6 +31,7 @@ from .config import CairnConfig
 from .harnesses.antigravity import conversation_transcript
 from .jsonl import iter_session_files, iter_subagent_files
 from .registry import BY_NAME
+from .sources.antigravity import read_summaries
 from .sources.codex_lineage import rollout_id
 from .sources.guards import REF_CHARS, FindingsStore
 from .store import native_id_of
@@ -114,8 +115,6 @@ def antigravity_sessions(store: Path, start: float, end: float) -> dict[str, Pat
 
 def _agy_activity(store: Path) -> dict[str, float]:
     """``last_modified`` per conversation from agy's index (empty when absent)."""
-    from .sources.antigravity import read_summaries
-
     summaries = read_summaries(store / "conversation_summaries.db")
     return {sid: s.last_modified for sid, s in summaries.items() if s.last_modified}
 

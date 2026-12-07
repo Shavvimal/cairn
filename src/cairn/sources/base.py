@@ -24,6 +24,7 @@ import os
 import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import frontmatter as fm_mod
 from .. import listing, mutations, provenance, qmd
@@ -38,12 +39,14 @@ from ..store import SessionRecord, metadata_lines, native_id_of, record_from_fro
 from . import guards
 from .spec_targets import SpecTarget
 
+if TYPE_CHECKING:
+    from ..config import CairnConfig
+
 
 class ConversationSource(ABC):
     # --- subclasses MUST override these class attributes ---
     name: str = "sessions"  # CLI prog name
     version: str = "2.0.0"
-    output_dir: Path = Path(".")  # collection output directory
     session_type: str = "session"  # frontmatter `type` value
     subagent_type: str = ""  # frontmatter `type` of child (subagent) documents, if any
     collection: str = "sessions"  # QMD collection name
@@ -62,6 +65,14 @@ class ConversationSource(ABC):
     conversation_heading: str | None = "## Conversation"
     # The dated host version the parser's record shapes were checked against.
     spec_target: SpecTarget | None = None
+
+    def __init__(self, config: CairnConfig) -> None:
+        """Bind the adapter to ``config``. The output directory and the native store
+        come from the collection of this source; nothing in an adapter reads the
+        config from a global."""
+        self.config = config
+        self.output_dir: Path = config.output_dir(self.collection)
+        self.store: Path = config.collection(self.collection).require_store()
 
     # ====================================================================
     # Overridable per source
@@ -165,9 +176,7 @@ class ConversationSource(ABC):
     def findings(self) -> guards.FindingsStore:
         """The parser-drift findings under the configured ``data_root``."""
         if self._findings is None:
-            from ..config import get_config
-
-            self._findings = guards.FindingsStore(get_config().data_root)
+            self._findings = guards.FindingsStore(self.config.data_root)
         return self._findings
 
     def _raise_finding(self, finding: guards.Finding) -> None:

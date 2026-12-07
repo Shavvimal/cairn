@@ -12,7 +12,7 @@ import sys
 import unittest
 from unittest import mock
 
-from cairn import cli
+from cairn import cli, config
 from cairn.sources.base import ConversationSource
 
 CONVERSATION_SOURCES = {
@@ -36,7 +36,10 @@ CANONICAL_VERBS = {
 
 
 def _source(mod: str, cls: str) -> ConversationSource:
-    return getattr(importlib.import_module(f"cairn.sources.{mod}"), cls)()
+    adapter: ConversationSource = getattr(importlib.import_module(f"cairn.sources.{mod}"), cls)(
+        config.get_config()
+    )
+    return adapter
 
 
 class TestSourceModules(unittest.TestCase):
@@ -52,7 +55,7 @@ class TestSourceModules(unittest.TestCase):
 
         for mod, cls in CONVERSATION_SOURCES.items():
             module = importlib.import_module(f"cairn.sources.{mod}")
-            source = getattr(module, cls)()
+            source = getattr(module, cls)(config.get_config())
             entry = BY_NAME[source.source_name]
             self.assertEqual(source.session_type, entry.session_type)
             self.assertEqual(source.subagent_type, entry.subagent_type)

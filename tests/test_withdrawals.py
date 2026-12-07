@@ -102,8 +102,8 @@ class WithdrawalFixture(StoreFixture):
 
     def run_verb(self, *argv: str, source: str = "claude") -> tuple[int, str, str]:
         """Run ``cairn <source> <argv>`` in process, ``since`` pinned to 2026-10-30."""
-        module = importlib.reload(importlib.import_module(f"cairn.sources.{source}"))
-        instance = getattr(module, SOURCES[source][1])()
+        module = importlib.import_module(f"cairn.sources.{source}")
+        instance = getattr(module, SOURCES[source][1])(config.get_config())
         gc.collect()  # a finaliser warning from an earlier test must not land in ``err``
         out, err = io.StringIO(), io.StringIO()
         with (

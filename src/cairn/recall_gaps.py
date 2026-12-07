@@ -8,8 +8,8 @@ No model writes any of it, so every line can be tested.
 :func:`gather` collects the facts (stat and catalog reads; the only write is the
 catalog cache save ``cairn recall list`` already does). :func:`classify` turns them
 into gaps and is pure: the same facts and ``now`` give the same gaps. Native
-stores are walked by ``os.scandir``/``stat`` only and no source module is imported,
-because those read the config and raise at import time.
+stores are walked by ``os.scandir``/``stat`` only: the scan collects its own read
+errors, so it does not go through the source adapters.
 
 The report never repairs anything: a gap with a ``fix`` names the command that fixes it.
 """

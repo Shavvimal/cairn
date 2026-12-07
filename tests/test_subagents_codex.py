@@ -17,6 +17,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from cairn import config
 from cairn.sources import codex_lineage
 from cairn.sources.codex_replay import ReplayCut, uuid7_key
 from tests.test_sources_export import _AdapterFixture
@@ -223,7 +224,7 @@ class CodexSubagentFixture(_AdapterFixture):
         return path
 
     def source(self):
-        return self.mod.CodexSource()
+        return self.mod.CodexSource(config.get_config())
 
     def doc(self, thread_id: str) -> Path:
         found = self.source().find_file(thread_id)
@@ -508,7 +509,7 @@ class TestFamilyRegressions(CodexSubagentFixture):
         self.assertEqual(self.doc(GRANDCHILD).parent, sibling_doc.with_suffix(""))
         for target in (CHILD, PARENT, SIBLING, GRANDCHILD):
             with self.subTest(target=target):
-                self.mod.CodexSource().export_target(target, None)
+                self.mod.CodexSource(config.get_config()).export_target(target, None)
                 self.assertIn(f"`{GRANDCHILD}`", sibling_doc.read_text(encoding="utf-8"))
                 parent = self.doc(PARENT).read_text(encoding="utf-8")
                 self.assertIn(f"`{CHILD}`", parent)
@@ -519,7 +520,7 @@ class TestFamilyRegressions(CodexSubagentFixture):
         self.write(SIBLING, _plain_child(SIBLING, PARENT, 1, "Noether", CHILD_TURN_2))
         self.source().export_rollouts(quiet=True)
         self.write(GRANDCHILD, _plain_child(GRANDCHILD, SIBLING, 2, "Curie", GRANDCHILD_TURN))
-        self.mod.CodexSource().export_target(GRANDCHILD, None)
+        self.mod.CodexSource(config.get_config()).export_target(GRANDCHILD, None)
         self.assertIn(f"`{GRANDCHILD}`", self.doc(SIBLING).read_text(encoding="utf-8"))
         self.assertEqual(self.doc(GRANDCHILD).parent, self.doc(SIBLING).with_suffix(""))
 
@@ -547,7 +548,7 @@ class TestFamilyRegressions(CodexSubagentFixture):
             self.assertEqual(target, self.doc(child_id).resolve())
             self.assertIn(f"session_id: {child_id}\n", target.read_text(encoding="utf-8"))
         stamps = {p: p.stat().st_mtime_ns for p in (parent_doc, *paths)}
-        self.assertEqual(self.mod.CodexSource().export_rollouts(quiet=True), 0)
+        self.assertEqual(self.mod.CodexSource(config.get_config()).export_rollouts(quiet=True), 0)
         self.assertEqual({p: p.stat().st_mtime_ns for p in stamps}, stamps)
 
     def test_targeted_export_fails_loud_on_an_unreadable_family_member(self):
@@ -607,7 +608,7 @@ class TestExportFamily(CodexSubagentFixture):
         self.assertNotIn(child_doc, [p for p, _ in self.source().all_sessions()])
 
         stamps = {p: p.stat().st_mtime_ns for p in (parent_doc, child_doc)}
-        self.assertEqual(self.mod.CodexSource().export_rollouts(quiet=True), 0)
+        self.assertEqual(self.mod.CodexSource(config.get_config()).export_rollouts(quiet=True), 0)
         self.assertEqual({p: p.stat().st_mtime_ns for p in stamps}, stamps)
 
     def test_new_child_under_unchanged_parent_rerenders_the_parent(self):
@@ -624,7 +625,7 @@ class TestExportFamily(CodexSubagentFixture):
             _assistant("still working", "2026-10-04T14:10:05Z"),
         ]
         self.write(SIBLING, sibling)
-        self.assertEqual(self.mod.CodexSource().export_rollouts(quiet=True), 2)
+        self.assertEqual(self.mod.CodexSource(config.get_config()).export_rollouts(quiet=True), 2)
         parent = self.doc(PARENT).read_text(encoding="utf-8")
         self.assertIn(f"`{SIBLING}`, worker, running", parent)
         self.assertIn(f"`{CHILD}`, worker, finished", parent)
@@ -634,7 +635,7 @@ class TestExportFamily(CodexSubagentFixture):
         self.write(CHILD, _child_rollout())
         self.source().export_rollouts(quiet=True)
         self.write(CHILD, _child_rollout("Meitner"), mtime=OLD + 60)
-        self.assertEqual(self.mod.CodexSource().export_rollouts(quiet=True), 2)
+        self.assertEqual(self.mod.CodexSource(config.get_config()).export_rollouts(quiet=True), 2)
         self.assertIn("[worker Meitner: /root/w]", self.doc(PARENT).read_text(encoding="utf-8"))
 
     def test_window_selects_an_old_parent_through_a_new_child(self):
@@ -657,7 +658,7 @@ class TestExportFamily(CodexSubagentFixture):
         self.source().export_rollouts(quiet=True)
         self.assertNotIn("## Subagents", self.doc(PARENT).read_text(encoding="utf-8"))
         child_path = self.write(CHILD, _child_rollout())
-        result = self.mod.CodexSource().export_target(CHILD, str(child_path))
+        result = self.mod.CodexSource(config.get_config()).export_target(CHILD, str(child_path))
         self.assertEqual(result, self.doc(CHILD))
         self.assertEqual(result.parent, self.doc(PARENT).with_suffix(""))
         self.assertIn(f"`{CHILD}`", self.doc(PARENT).read_text(encoding="utf-8"))

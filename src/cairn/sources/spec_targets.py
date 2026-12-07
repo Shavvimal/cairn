@@ -8,7 +8,7 @@ purpose. The parser-drift guard (:mod:`cairn.sources.guards`) reads both sets, t
 fixture tests compare the date, and ``cairn doctor`` prints the line.
 
 Constants only. This module never reads the config, so ``cairn doctor`` and the gap
-check import it without the store lookup the source modules do at import time.
+check can import it on a machine whose config names no store.
 Update an entry only after checking the shapes on a real store that day.
 """
 

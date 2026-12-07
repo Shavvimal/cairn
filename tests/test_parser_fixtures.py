@@ -38,7 +38,7 @@ class FixtureParse(StoreFixture):
 
     def adapter(self, name: str):
         """The source module bound to this fixture's temp config."""
-        return importlib.reload(importlib.import_module(f"cairn.sources.{name}"))
+        return importlib.import_module(f"cairn.sources.{name}")
 
     def parse(self, source: str, path: Path) -> tuple[dict | None, JsonlStats, str]:
         """``(data, stats, native_id)`` from the source's own parse functions."""
