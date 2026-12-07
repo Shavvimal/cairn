@@ -424,6 +424,35 @@ class TestUpgrade(WithdrawalFixture):
         self.assertIn(f"[claude:3f2a9 f2]  left: claude:{SID} has no frame 2\n", text)
         self.assertEqual(self.path.read_bytes(), shorter)
 
+    def test_a_cited_session_that_grows_between_two_documents_is_counted_again(self):
+        """Document a.md cites frame 0 of the other session while it holds one frame.
+        The session then grows to three frames, and c.md cites its frame 2. The count
+        from a.md must not refuse the citation of c.md."""
+        third = "9c000000-cccc-4ddd-8eee-000000000003"
+        row = (
+            "| 1 | Cites the other session | decision | high | 2026-10-28 |  | [claude:3f2a0 f{}] |"
+        )
+        self.path.write_bytes(doc(rows=row.format(0)).encode())
+        other = self.write_doc("b.md", document(OTHER, messages()[:1], notes=notes_with(None)))
+        last = self.write_doc("c.md", doc(third, rows=row.format(2)))
+        real = decisions.read_prefix
+
+        def grow_before_the_last(path: Path, heading: str | None) -> str:
+            if path == last:
+                other.write_bytes(doc(OTHER, rows=None).encode())  # three frames now
+            return real(path, heading)
+
+        with mock.patch.object(decisions, "read_prefix", grow_before_the_last):
+            code, text, _ = self.recall("upgrade-citations")
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            text.endswith(
+                "2 citations upgraded in 2 documents, 0 left as they are, 0 documents failed\n"
+            )
+        )
+        self.assertIn(f"[claude:{OTHER} f0]".encode(), self.path.read_bytes())
+        self.assertIn(f"[claude:{OTHER} f2]".encode(), last.read_bytes())
+
     def test_a_document_that_cannot_be_read_whole_fails_the_same_in_a_dry_run(self):
         """The table is readable and the bytes far into the conversation are not UTF-8.
         The store takes the document, the first read stops before the conversation,

@@ -1293,9 +1293,10 @@ class _CitedSessions:
     gone can match one other session by chance, and the frame number tells them apart
     when that session is shorter.
 
-    The frame count of a session is kept until :meth:``forget``. A writer calls it when
-    it holds the lock of a document, so no count that was read before the lock decides
-    a write."""
+    The frame count of a session is kept until :meth:``forget``, so one pass over one
+    document reads each cited session once. The upgrade calls it before each pass: a
+    count from an earlier document must not refuse a citation, and a count from before
+    the lock must not decide a write."""
 
     def __init__(self, store: SessionStore, sessions: list[SessionRecord]) -> None:
         self._store = store
@@ -1341,6 +1342,7 @@ def _upgrade_document(
     """
     heading = _HEADINGS.get(record.source, _CONVERSATION)
     path = record.path
+    cited.forget()  # a count from an earlier document can be old: the session can grow
     _text, outcomes, _problems = plan_citation_upgrade(read_prefix(path, heading), heading, cited)
     if all(outcome.new is None for outcome in outcomes):
         return outcomes
