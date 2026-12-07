@@ -181,11 +181,7 @@ class TestOneBodyOneFunction(unittest.TestCase):
 # the reader, and the two modules still cannot be understood or changed apart. An
 # import under ``if TYPE_CHECKING:`` does not count, because it never runs.
 # Each entry is one group of modules that import each other, and why it stays.
-_CYCLES_ALLOWED: dict[frozenset[str], str] = {
-    frozenset(
-        {"cairn", "cairn.cli", "cairn.export_receipt"}
-    ): "the package root re-exports cli, and export_receipt reads __version__ from the root",
-}
+_CYCLES_ALLOWED: dict[frozenset[str], str] = {}
 
 
 def _is_type_checking(node: ast.AST) -> bool:
@@ -267,11 +263,11 @@ def _dynamic_targets(module: str, tree: ast.AST) -> Iterator[str]:
 
 def _loaded_with(importer: str, target: str) -> Iterator[str]:
     """``target`` and the packages that load before it when ``importer`` imports it. A
-    package that also holds the importer is loaded already. The root package is left
-    out: it is the parent of every module, and its own imports are on the allowlist."""
+    package that also holds the importer is loaded already (the root package always
+    is)."""
     yield target
     parts = target.split(".")
-    for end in range(2, len(parts)):
+    for end in range(1, len(parts)):
         parent = ".".join(parts[:end])
         if not (importer + ".").startswith(parent + "."):
             yield parent
