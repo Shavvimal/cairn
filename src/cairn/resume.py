@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         config = get_config()
-    except ConfigError as exc:
+    except (ValueError, ConfigError, OSError) as exc:  # the errors run() reports too
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return run(args, config)

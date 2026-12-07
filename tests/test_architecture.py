@@ -847,7 +847,6 @@ def _config_reads_at_import() -> set[str]:
     return {
         f"{module}:{node.lineno}"
         for module, tree in _modules().items()
-        if module != "cairn.config"
         for node in _runs_at_import(tree)
         if isinstance(node, ast.expr) and _reads_config(node, _config_names(tree))
     }
@@ -863,8 +862,8 @@ _CONFIG_ROOTS: dict[str, str] = {
     "cairn.admin:_config_add_service_doc": "a cairn config verb: it reads the file it has just written",
     "cairn.hooks:_handle_antigravity": "the Antigravity hook entry: it prints {} and exits 0 "
     "when the config does not load",
-    "cairn.sync:log": "the log line of the sync script: 50 calls, 17 of them in six step "
-    "runners that take no config; a log passed to the runners is its own change",
+    "cairn.sync:log": "the log line of the sync script: 50 calls, 17 of them in five "
+    "helpers that take no config; a log passed to the helpers is its own change",
 }
 
 
@@ -888,28 +887,38 @@ def _entry_points() -> set[str]:
 
 def _config_readers(tree: ast.AST) -> set[str]:
     """The innermost function around each reference to ``get_config``, as a qualified
-    name. A function nested in an entry point is its own function. ``<lambda>`` is a
-    lambda outside every function. Code that runs at import has its own test."""
+    name. A function or a lambda nested in an entry point is its own function
+    (``main.<lambda>``), because it can run later. A default argument and a decorator
+    belong to the function that defines, so they run in the scope around it. Code that
+    runs at import has its own test."""
     names = _config_names(tree)
     found = set()
 
-    def visit(node: ast.AST, scope: tuple[str, ...], in_function: bool, in_lambda: bool) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                visit(child, (*scope, child.name), True, in_lambda)
-            elif isinstance(child, ast.ClassDef):
-                visit(child, (*scope, child.name), in_function, in_lambda)
-            elif isinstance(child, ast.Lambda):
-                visit(child, scope, in_function, True)
+    def walk(node: ast.AST, scope: tuple[str, ...], in_function: bool) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            at_definition: list[ast.AST] = [
+                *node.args.defaults,
+                *(default for default in node.args.kw_defaults if default is not None),
+            ]
+            body: list[ast.AST]
+            if isinstance(node, ast.Lambda):
+                name, body = "<lambda>", [node.body]
             else:
-                if _reads_config(child, names):
-                    if in_function:
-                        found.add(".".join(scope))
-                    elif in_lambda:
-                        found.add("<lambda>")
-                visit(child, scope, in_function, in_lambda)
+                name, body = node.name, list(node.body)
+                at_definition += node.decorator_list
+            for expression in at_definition:
+                walk(expression, scope, in_function)
+            for statement in body:
+                walk(statement, (*scope, name), True)
+            return
+        if isinstance(node, ast.ClassDef):
+            scope = (*scope, node.name)
+        elif in_function and _reads_config(node, names):
+            found.add(".".join(scope))
+        for child in ast.iter_child_nodes(node):
+            walk(child, scope, in_function)
 
-    visit(tree, (), False, False)
+    walk(tree, (), False)
     return found
 
 
@@ -917,10 +926,7 @@ def _config_reads_outside_entry_points() -> set[str]:
     """Functions other than a command entry point that read the global config. Such a
     function cannot run with another config, and its signature hides the dependency."""
     return {
-        f"{module}:{name}"
-        for module, tree in _modules().items()
-        if module != "cairn.config"
-        for name in _config_readers(tree)
+        f"{module}:{name}" for module, tree in _modules().items() for name in _config_readers(tree)
     } - _entry_points()
 
 

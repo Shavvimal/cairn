@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import importlib
+import io
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -105,6 +107,24 @@ class TestResumeUsesTheConfigOfItsSource(unittest.TestCase):
                 module = importlib.import_module(f"cairn.sources.{name}")
                 args = cli.build_parser(getattr(module, cls)(other)).parse_args(["resume", "abc"])
                 self.assertIs(args.func.keywords["config"], other)
+
+
+class TestResumeReportsAConfigThatDoesNotLoad(unittest.TestCase):
+    def test_main_prints_one_error_line_and_exits_1(self):
+        """A config can fail to load with more than ``ConfigError``: a wrong value type
+        raises ``ValueError``, an unreadable file ``OSError``. None is a traceback."""
+        from cairn import resume
+
+        for error in (config.ConfigError("no config"), ValueError("bad value"), OSError("locked")):
+            with self.subTest(error=type(error).__name__):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(resume, "get_config", side_effect=error),
+                    redirect_stderr(err),
+                ):
+                    code = resume.main(["codex:abc"])
+                self.assertEqual(code, 1)
+                self.assertEqual(err.getvalue(), f"Error: {error}\n")
 
 
 class TestDispatcher(unittest.TestCase):
