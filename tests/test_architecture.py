@@ -889,8 +889,8 @@ def _config_readers(tree: ast.AST) -> set[str]:
     """The innermost function around each reference to ``get_config``, as a qualified
     name. A function or a lambda nested in an entry point is its own function
     (``main.<lambda>``), because it can run later. A default argument and a decorator
-    belong to the function that defines, so they run in the scope around it. Code that
-    runs at import has its own test."""
+    run in the scope around the function. An annotation counts as a read of the
+    function. Code that runs at import has its own test."""
     names = _config_names(tree)
     found = set()
 
@@ -906,6 +906,13 @@ def _config_readers(tree: ast.AST) -> set[str]:
             else:
                 name, body = node.name, list(node.body)
                 at_definition += node.decorator_list
+                # An annotation runs at the definition or when a caller asks for it. It
+                # is counted as a read of the function itself: the strict reading.
+                arguments = node.args
+                parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+                parameters += [p for p in (arguments.vararg, arguments.kwarg) if p is not None]
+                body += [p.annotation for p in parameters if p.annotation is not None]
+                body += [node.returns] if node.returns is not None else []
             for expression in at_definition:
                 walk(expression, scope, in_function)
             for statement in body:
@@ -935,9 +942,11 @@ _HOLDS_A_CONFIG = re.compile(r"\b(?:CairnConfig|ConversationSource)\b")
 
 def _config_reads_beside_a_given_config() -> set[str]:
     """Functions that receive a config, or a source adapter (which holds one), and still
-    call ``get_config()``. Two configs can then disagree inside one operation."""
+    read ``get_config``, in their own code or in a function or lambda nested in them.
+    Two configs can then disagree inside one operation."""
     found = set()
     for module, tree in _modules().items():
+        readers = _config_readers(tree)
         for name, function in _functions(tree):
             arguments = function.args
             given = any(
@@ -945,8 +954,7 @@ def _config_reads_beside_a_given_config() -> set[str]:
                 and _HOLDS_A_CONFIG.search(ast.unparse(parameter.annotation))
                 for parameter in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)
             )
-            names = _config_names(tree)
-            if given and any(_reads_config(node, names) for node in ast.walk(function)):
+            if given and any(r == name or r.startswith(f"{name}.") for r in readers):
                 found.add(f"{module}:{name}")
     return found
 
