@@ -27,6 +27,7 @@ from ..storage import atomic_write, lock_path, locked
 from ..timeutil import now_iso
 from . import codex_trust as trust
 from .codex import Codex
+from .codex_models import codex_home
 
 RECEIPT_NAME = "cairn-hook-receipt.json"
 RECEIPT_VERSION = 2
@@ -37,7 +38,9 @@ EVENT = "SessionEnd"
 
 
 def _home() -> Path:
-    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    """The Codex home with symlinks resolved: the ownership checks compare this path
+    with the one a registration recorded."""
+    return codex_home().resolve()
 
 
 def _paths() -> tuple[Path, Path]:

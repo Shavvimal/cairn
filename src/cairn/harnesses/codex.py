@@ -8,7 +8,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .base import Event, InvokeRequest, SessionEvent, clip, decode_event
-from .codex_models import check_codex_invocation, load_codex_model_catalog, models_cache_path
+from .codex_models import (
+    check_codex_invocation,
+    codex_home,
+    load_codex_model_catalog,
+    models_cache_path,
+)
 
 # Shared profile -> Codex sandbox mode. Every run also gets approval_policy="never",
 # so no approval prompt can stall a headless run.
@@ -325,7 +330,7 @@ class Codex:
 
     def plugin_enabled(self, cwd: str) -> bool:
         """Conservative guard for our user-level fallback after disable/removal."""
-        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        home = codex_home()
         enabled = False
         layers = [
             home / "config.toml",

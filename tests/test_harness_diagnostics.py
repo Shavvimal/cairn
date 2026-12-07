@@ -67,6 +67,26 @@ class TestHarnessDiagnostics(unittest.TestCase):
             self.assertIn("no single host session detected", warnings[0])
 
 
+class TestCodexHome(unittest.TestCase):
+    def test_every_reader_expands_a_tilde(self):
+        from cairn.harnesses import codex_registration
+        from cairn.harnesses.codex import Codex
+        from cairn.harnesses.codex_models import codex_home, models_cache_path
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            profile = home / "profile"
+            plugin = profile / "plugins/cache/cairn/cairn/1.0.0/.codex-plugin"
+            plugin.mkdir(parents=True)
+            (plugin / "plugin.json").write_text("{}")
+            (profile / "config.toml").write_text('[plugins."cairn@cairn"]\nenabled = true\n')
+            with patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": "~/profile"}):
+                self.assertEqual(codex_home(), profile)
+                self.assertEqual(models_cache_path(), profile / "models_cache.json")
+                self.assertEqual(codex_registration._home(), profile)
+                self.assertTrue(Codex().plugin_enabled(str(home)))
+
+
 class TestCodexTrustDoctor(unittest.TestCase):
     def test_doctor_reports_trust_states(self):
         from cairn.harnesses import codex_registration as registration

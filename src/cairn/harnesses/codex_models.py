@@ -26,7 +26,12 @@ class CodexModelInfo(NamedTuple):
 
 
 def codex_home() -> Path:
-    """``$CODEX_HOME`` if set, else ``~/.codex``."""
+    """``$CODEX_HOME`` if set, else ``~/.codex``: the one reader of that variable.
+
+    A leading ``~`` is expanded, because launchd and cron pass the value as written.
+    Symlinks are kept: the instruction ledger and the messages show the path that the
+    user chose. A caller that compares paths resolves the result itself.
+    """
     home = os.environ.get("CODEX_HOME")
     return Path(home).expanduser() if home else Path.home() / ".codex"
 
