@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cairn import admin
 from cairn.harnesses import detect_harness, get_harness
@@ -72,6 +72,7 @@ class TestCodexHome(unittest.TestCase):
         from cairn.harnesses import codex_registration
         from cairn.harnesses.codex import Codex
         from cairn.harnesses.codex_models import codex_home, models_cache_path
+        from cairn.runtime import background_environment
 
         with TemporaryDirectory() as directory:
             home = Path(directory).resolve()
@@ -84,6 +85,8 @@ class TestCodexHome(unittest.TestCase):
                 self.assertEqual(codex_home(), profile)
                 self.assertEqual(models_cache_path(), profile / "models_cache.json")
                 self.assertEqual(codex_registration._home(), profile)
+                pinned = background_environment(Mock(config_path=home / "config.json"))
+                self.assertEqual(pinned["CODEX_HOME"], str(profile))
                 self.assertTrue(Codex().plugin_enabled(str(home)))
 
 

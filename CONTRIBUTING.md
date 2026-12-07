@@ -124,7 +124,7 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 
 ## Architecture rules
 
-`tests/test_architecture.py` parses `src/cairn` and holds seven rules:
+`tests/test_architecture.py` parses `src/cairn` and holds eight rules:
 
 - No import cycle between modules. An import inside a function counts. An import under
   `if TYPE_CHECKING:` does not.
@@ -139,6 +139,7 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 - No list of harness names outside `src/cairn/registry.py`. Derive it from `HARNESSES`.
 - No read of the config at import, and no `get_config()` in a source adapter outside
   its `main()`. An adapter gets the config through its constructor.
+- No import in `src/cairn/__init__.py`. The package root holds `__version__` only.
 
 The allowlists are empty. An entry needs a reason, and the test fails when an entry
 no longer applies. Fix the code before you add an entry.

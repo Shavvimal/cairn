@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 from .config import CairnConfig
+from .harnesses.claude import claude_home
+from .harnesses.codex_models import codex_home
 
 
 def _qmd_locations() -> tuple[Path, Path]:
@@ -57,17 +59,17 @@ def background_environment(config: CairnConfig, *, pin_agent_homes: bool = False
     ``Not logged in``. So no caller pins them by default.
     """
     config_dir, database = _qmd_locations()
-    paths: dict[str, Path | None] = {
-        "XDG_CONFIG_HOME": Path.home() / ".config",
-        "XDG_CACHE_HOME": Path.home() / ".cache",
-        "CODEX_HOME": Path.home() / ".codex" if pin_agent_homes else None,
-        "CLAUDE_CONFIG_DIR": Path.home() / ".claude" if pin_agent_homes else None,
+    # Each agent home comes from its one reader (which expands a leading tilde), so the
+    # pinned value names the directory that the adapters use.
+    homes: dict[str, Path | None] = {
+        "XDG_CONFIG_HOME": Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"),
+        "XDG_CACHE_HOME": Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"),
+        "CODEX_HOME": codex_home() if pin_agent_homes or os.environ.get("CODEX_HOME") else None,
+        "CLAUDE_CONFIG_DIR": (
+            claude_home() if pin_agent_homes or os.environ.get("CLAUDE_CONFIG_DIR") else None
+        ),
     }
-    resolved: dict[str, str] = {}
-    for key, default in paths.items():
-        chosen = os.environ.get(key) or default
-        if chosen:
-            resolved[key] = str(Path(chosen).resolve())
+    resolved = {key: str(path.resolve()) for key, path in homes.items() if path is not None}
     return {
         "CAIRN_CONFIG": str(config.config_path.resolve()),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),

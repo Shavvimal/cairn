@@ -273,12 +273,48 @@ def _loaded_with(importer: str, target: str) -> Iterator[str]:
             yield parent
 
 
+# "cairn.harnesses.claude:Claude": a module and a name in it, loaded by string.
+_DISPATCH_TARGET = re.compile(r"^(cairn(?:\.\w+)*):[A-Za-z_]\w*$")
+
+
+def _dispatch_modules(tree: ast.AST) -> set[str]:
+    """The package modules that the "module:name" strings of a module name."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            match = _DISPATCH_TARGET.match(node.value)
+            if match and match[1] in _modules():
+                found.add(match[1])
+    return found
+
+
+def _loads_by_name(tree: ast.AST) -> bool:
+    """True when the module calls ``import_module`` on a value that is not a literal: it
+    loads the modules that a dispatch table names."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and node.args):
+            continue
+        function = node.func
+        called = (
+            function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", "")
+        )
+        if called in ("import_module", "__import__") and not isinstance(
+            node.args[0], ast.Constant | ast.JoinedStr
+        ):
+            return True
+    return False
+
+
 @cache
 def _import_graph() -> dict[str, frozenset[str]]:
     graph = {}
     for module, tree in _modules().items():
         direct = {target for node in _runtime_imports(tree) for target, _ in _targets(module, node)}
         direct.update(_dynamic_targets(module, tree))
+        if _loads_by_name(tree):
+            # The table is in the module itself or in a module it imports (the registry).
+            for holder in (module, *sorted(direct)):
+                direct.update(_dispatch_modules(_modules()[holder]))
         targets = {loaded for target in direct for loaded in _loaded_with(module, target)}
         graph[module] = frozenset(targets - {module})
     return graph
@@ -693,19 +729,45 @@ def _harness_names() -> tuple[str, ...]:
 
 def _own_harness_lists() -> set[str]:
     """Where a module other than the registry writes its own list of harness names: a
-    tuple, list or set of two or more of them and nothing else, or a ``re.compile``
-    pattern that joins two of them with ``|``. Such a list goes stale when a harness
-    is added; derive it from ``HARNESSES``."""
+    tuple, list or set of them and nothing else (two or more anywhere, one or more as a
+    module constant), a dict of plain data keyed by two or more of them, or a
+    ``re.compile`` pattern that joins two of them with ``|``. Such a list goes stale
+    when a harness is added; derive it from ``HARNESSES``."""
     names = _harness_names()
     joined = re.compile(rf"\b(?:{'|'.join(names)})\|(?:{'|'.join(names)})\b") if names else None
+
+    def only_names(node: ast.AST | None, at_least: int) -> bool:
+        return (
+            isinstance(node, ast.Tuple | ast.List | ast.Set)
+            and len(node.elts) >= at_least
+            and all(isinstance(e, ast.Constant) and e.value in names for e in node.elts)
+        )
+
+    def is_data(node: ast.AST | None) -> bool:
+        if isinstance(node, ast.Tuple | ast.List):
+            return all(is_data(element) for element in node.elts)
+        return isinstance(node, ast.Constant)
+
     found = set()
     for module, tree in _modules().items():
         if module == "cairn.registry":
             continue
+        for statement in _statements(tree.body):  # a module constant of one name counts too
+            value = statement.value if isinstance(statement, ast.Assign | ast.AnnAssign) else None
+            if value is not None and only_names(value, 1):
+                found.add(f"{module}:{statement.lineno} {ast.unparse(value)}")
         for node in ast.walk(tree):
-            if isinstance(node, ast.Tuple | ast.List | ast.Set) and len(node.elts) >= 2:
-                if all(isinstance(e, ast.Constant) and e.value in names for e in node.elts):
-                    found.add(f"{module}:{node.lineno} {ast.unparse(node)}")
+            if isinstance(node, ast.Tuple | ast.List | ast.Set) and only_names(node, 2):
+                found.add(f"{module}:{node.lineno} {ast.unparse(node)}")
+            elif (
+                isinstance(node, ast.Dict)
+                and len(node.keys) >= 2
+                and all(isinstance(k, ast.Constant) and k.value in names for k in node.keys)
+                and all(is_data(v) for v in node.values)
+            ):
+                # Data per harness (a label, a skill name). A table of functions per
+                # harness is behaviour and stays where it is.
+                found.add(f"{module}:{node.lineno} a dict of data per harness")
             elif (
                 joined is not None
                 and isinstance(node, ast.Call)
@@ -798,6 +860,40 @@ class TestConfigComesThroughTheConstructor(unittest.TestCase):
             reads,
             "a source adapter gets the config through its constructor (self.config); "
             "only main() calls get_config():\n" + "\n".join(f"  {use}" for use in sorted(reads)),
+        )
+
+
+# ---------------------------------------------------------------------------
+# The package root holds the version only
+# ---------------------------------------------------------------------------
+
+
+def _root_extras() -> list[str]:
+    """Statements of ``cairn/__init__.py`` other than the docstring, the ``__future__``
+    import and the assignments of ``__version__`` and ``__all__``. An import here loads
+    for every command and makes the root a second way to reach a module."""
+    extras = []
+    for node in _modules()["cairn"].body:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            continue
+        if isinstance(node, ast.Assign) and all(
+            isinstance(target, ast.Name) and target.id in ("__version__", "__all__")
+            for target in node.targets
+        ):
+            continue
+        extras.append(f"cairn:{node.lineno} {ast.unparse(node).splitlines()[0]}")
+    return extras
+
+
+class TestPackageRoot(unittest.TestCase):
+    def test_the_root_holds_the_version_only(self):
+        extras = _root_extras()
+        self.assertFalse(
+            extras,
+            "cairn/__init__.py holds __version__ and nothing else; import a module by "
+            "its own name:\n" + "\n".join(f"  {extra}" for extra in extras),
         )
 
 

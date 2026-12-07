@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.23.1]
 
+### Fixed
+- A `CODEX_HOME` or `CLAUDE_CONFIG_DIR` value that starts with `~` names the same
+  directory in every reader. `codex_home()` is now the one reader of `CODEX_HOME`. The
+  Codex adapter read the raw value, and the hook registration and the pinned
+  background environment resolved it without expanding the tilde, so a value from a
+  launchd plist or a crontab line gave a path under the working directory.
+
 ### Removed
 - The repo-local `skill-review` skill (`.agents/skills/skill-review` and its
   `.claude/skills` link), with its rubric, references and `measure.py`. The review
@@ -20,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `schedule.remove_agents`, `sources.spec_targets.spec_target_of`, the unused state
   lists in `health` and `recall_search`, and four flag checks in `cairn invoke` that
   argparse made unreachable.
+- Names that only tests used: the per-source `build_parser` functions,
+  `decisions.parse`, `decisions.CANONICAL_ROW_RE`, `errors.exit_for`,
+  `errors.PLACEHOLDERS`, `jsonl.parse_jsonl`, `verify.REASONS`,
+  `frontmatter.extract_my_notes_section` and `store.read_record`. Also unused:
+  `frontmatter.PRESERVED_FIELDS`, `paths.session_dir` and
+  `timeutil.recent_cutoff_timestamp`.
+- The re-exports of the package root. `import cairn` gives `__version__` only: import a
+  module by its own name (`from cairn import config`).
 
 ### Changed
 - An internal refactor with no change to behaviour, to the CLI or to a stored format.
@@ -31,10 +46,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   definition each. A name that modules shared with a leading underscore has a public
   name in its owner (`frontmatter.escape_scalar`, `frontmatter.read_prefix`,
   `mutations.bare_link`, `qmd.has_markdown` and six more).
-- `tests/test_architecture.py` (new) holds five rules on the parsed source: no import
+- `src/cairn/registry.py` holds one `HarnessSpec` row per agent CLI (label, adapter
+  class, host or peer, profiles, routines, budget, billing). The peer lists of the
+  config, the `--harness` choices, the caller and session patterns and `get_harness`
+  derive from the rows. The members, their order and every message are unchanged.
+- A source adapter takes the config through its constructor (`CodexSource(config)`,
+  `load_source(name, config)`). No adapter module reads the config when it is imported,
+  so a module imports without a valid config and tests need no module reload.
+- `tests/test_architecture.py` (new) holds eight rules on the parsed source: no import
   cycle, no function body written twice, no name that the package never uses, no
   private name used outside its owner, no name imported from a module that only
-  imported it. See CONTRIBUTING.md, "Architecture rules".
+  imported it, no list of harness names outside the registry, no config read at
+  import, and a package root that holds the version only. See CONTRIBUTING.md,
+  "Architecture rules".
 - `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
   two checks on shipped skills (description length, and frontmatter inside the YAML
   subset that Codex and Antigravity parse) with the subset check moved in from
