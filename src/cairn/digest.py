@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import decisions, errors, withdrawals
 from . import provenance as provenance_mod
-from .config import get_config
+from .config import CairnConfig
 from .digest_condense import (
     Condenser,
     parse_parts,
@@ -434,6 +434,7 @@ def _session_owner(record: SessionRecord) -> str | None:
 
 
 def run_digest(
+    config: CairnConfig,
     args: argparse.Namespace,
     records: list[SessionRecord],
     window: tuple[datetime, datetime],
@@ -535,7 +536,7 @@ def run_digest(
         digests = [d for d in digests if d.row["provenance"] in args.provenance]
     # A withdrawn claim is never listed: the rows depend on the documents and the
     # withdrawal ledger only, so the output stays deterministic.
-    ledger = withdrawals.ledger_path(get_config())
+    ledger = withdrawals.ledger_path(config)
     overdue = decisions.overdue_rows(scanned, end.date(), withdrawals.load(ledger))
     digests.sort(key=lambda d: (d.first_ts, d.record.reference))
     _stems(digests)

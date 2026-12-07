@@ -631,7 +631,7 @@ class ConversationSource(ABC):
         return 0
 
     def cmd_context(self, args: argparse.Namespace) -> int:
-        return qmd.register_context(self.collection)
+        return qmd.register_context(self.config, self.collection)
 
     def cmd_note(self, args: argparse.Namespace) -> int:
         session_id = self._require_session_id(getattr(args, "session_id", None))

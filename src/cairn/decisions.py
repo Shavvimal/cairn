@@ -1066,18 +1066,18 @@ def add_recall_parser(sub: argparse._SubParsersAction, session_sources: list[str
     cmd.add_argument("--json", action="store_true")
 
 
-def memory_label(encoded: str) -> str | None:
+def memory_label(config: CairnConfig, encoded: str) -> str | None:
     """The label of the project decisions document for a Claude project directory
     name, or ``None`` when the name gives no valid label."""
-    label = repo_name_from_dir(encoded).lstrip("-")
+    label = repo_name_from_dir(config, encoded).lstrip("-")
     return label if MEMORY_LABEL_RE.fullmatch(label) else None
 
 
-def _memory_here(cwd: str) -> tuple[Path, str | None]:
+def _memory_here(config: CairnConfig, cwd: str) -> tuple[Path, str | None]:
     """The git main checkout of ``cwd`` and the memory label `memory import` derives
     for it (``None`` when no label can be derived)."""
     root = project_root(Path(cwd)).resolve()
-    return root, memory_label(claude_project_dir_name(root))
+    return root, memory_label(config, claude_project_dir_name(root))
 
 
 def _memory_match(
@@ -1108,7 +1108,7 @@ def run_recall(args: argparse.Namespace, store: SessionStore) -> int:
     project = args.project or (None if args.all_projects else os.getcwd())
     if project:
         memory = any(r.source == MEMORY_SOURCE for r in records)
-        here = _memory_here(project) if memory and not args.project else None
+        here = _memory_here(store.config, project) if memory and not args.project else None
         records = [
             r
             for r in records

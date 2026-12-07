@@ -40,7 +40,7 @@ from typing import Any, cast
 from urllib.parse import unquote
 
 from .. import cli
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..frontmatter import (
     head_close,
     head_open,
@@ -360,7 +360,7 @@ def _workspace_path(uris: tuple[str, ...]) -> str | None:
     return None
 
 
-def finish(data: dict, summary: Summary | None) -> dict:
+def finish(config: CairnConfig, data: dict, summary: Summary | None) -> dict:
     """Derived fields: date, cwd/project/repo, title, status and lineage."""
     if not data["date"]:
         if data["first_timestamp"]:
@@ -374,7 +374,7 @@ def finish(data: dict, summary: Summary | None) -> dict:
     data["cwd"] = _workspace_path(summary.workspace_uris) if summary else None
     project, repo_subdir = (None, None)
     if data["cwd"]:
-        project, repo_subdir = project_from_folder_path(data["cwd"])
+        project, repo_subdir = project_from_folder_path(config, data["cwd"])
     data["project"] = project
     data["repo_subdir"] = repo_subdir
     data["repo"] = repo_label(project, repo_subdir)
@@ -539,7 +539,9 @@ class AntigravitySource(ConversationSource):
             stats = JsonlStats()
             try:
                 revision = _revision(transcript, summary)
-                data = finish(parse_transcript(transcript, conversation_id, stats), summary)
+                data = finish(
+                    self.config, parse_transcript(transcript, conversation_id, stats), summary
+                )
             except (OSError, ValueError, UnicodeDecodeError) as exc:
                 print(f"Error parsing {transcript}: {exc}", file=sys.stderr)
                 failed.append(conversation_id)

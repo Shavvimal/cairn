@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from .. import cli
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..frontmatter import (
     FrontmatterParseError,
     escape_scalar,
@@ -82,10 +82,10 @@ def _in_subagent_layout(jsonl_path: Path) -> bool:
     return True
 
 
-def _project_for_jsonl(jsonl_path: Path) -> tuple[str, str]:
+def _project_for_jsonl(config: CairnConfig, jsonl_path: Path) -> tuple[str, str]:
     """(project_group, repo_name) for a JSONL file based on its parent dir."""
     encoded = jsonl_path.parent.name
-    return project_name_from_dir(encoded), repo_name_from_dir(encoded)
+    return project_name_from_dir(config, encoded), repo_name_from_dir(config, encoded)
 
 
 # =============================================================================
@@ -767,11 +767,13 @@ class ClaudeSource(ConversationSource):
 
         repo = None
         if not project:
-            project, repo = _project_for_jsonl(jsonl_path)
+            project, repo = _project_for_jsonl(self.config, jsonl_path)
         else:
-            repo = repo_name_from_dir(jsonl_path.parent.name)
+            repo = repo_name_from_dir(self.config, jsonl_path.parent.name)
 
-        repo_subdir = repo_subdir_from_name(project, repo) if project and repo else None
+        repo_subdir = (
+            repo_subdir_from_name(self.config, project, repo) if project and repo else None
+        )
 
         stats = JsonlStats()
         images = _new_image_set(self.image_mode)
@@ -922,8 +924,10 @@ class ClaudeSource(ConversationSource):
         )
         if jsonl_path is None:
             return parent_doc, 0, []
-        project, repo = _project_for_jsonl(jsonl_path)
-        repo_subdir = repo_subdir_from_name(project, repo) if project and repo else None
+        project, repo = _project_for_jsonl(self.config, jsonl_path)
+        repo_subdir = (
+            repo_subdir_from_name(self.config, project, repo) if project and repo else None
+        )
         exported, errors = self.sync_children(
             jsonl_path, session_id, parent_doc, project, repo, repo_subdir, quiet
         )
@@ -951,8 +955,10 @@ class ClaudeSource(ConversationSource):
         parent_doc = self.sync_session(parent_id, str(parent_jsonl), quiet=True)
         if parent_doc is None:
             raise ValueError(f"parent session {parent_id} could not be exported")
-        project, repo = _project_for_jsonl(parent_jsonl)
-        repo_subdir = repo_subdir_from_name(project, repo) if project and repo else None
+        project, repo = _project_for_jsonl(self.config, parent_jsonl)
+        repo_subdir = (
+            repo_subdir_from_name(self.config, project, repo) if project and repo else None
+        )
         path, _written = self._sync_child(
             child, parent_id, parent_doc, project, repo, repo_subdir, quiet
         )

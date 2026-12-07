@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import IndexPolicy, get_config, state_home
+from .config import CairnConfig, IndexPolicy, state_home
 from .procs import run_capped
 from .runtime import qmd_resources
 from .storage import atomic_write, lock_path, locked
@@ -52,13 +52,12 @@ def locked_index(*, blocking: bool = True) -> Iterator[None]:
         yield
 
 
-def add_context(path: str, description: str, qmd_binary: str | None = None) -> bool:
+def add_context(path: str, description: str, qmd_binary: str) -> bool:
     """Run ``qmd context add`` for one ``qmd://`` path; report status; return success.
 
     On failure we surface stderr rather than swallowing it: a registration that
     silently failed would leave QMD search results without their context.
     """
-    qmd_binary = qmd_binary or get_config().qmd_binary
     result = subprocess.run(
         [qmd_binary, "context", "add", path, description],
         capture_output=True,
@@ -71,7 +70,7 @@ def add_context(path: str, description: str, qmd_binary: str | None = None) -> b
     return ok
 
 
-def register_descriptions(descriptions: dict[str, str], qmd_binary: str | None = None) -> int:
+def register_descriptions(descriptions: dict[str, str], qmd_binary: str) -> int:
     """Register a map of ``qmd://`` path → description; return 0 iff all succeeded.
 
     The shared body of every source's ``context`` command: register each entry,
@@ -80,7 +79,6 @@ def register_descriptions(descriptions: dict[str, str], qmd_binary: str | None =
     policy (project/repo catalog, a single collection, or per-service docs); this
     only owns the registration loop and reporting.
     """
-    qmd_binary = qmd_binary or get_config().qmd_binary
     failures = sum(
         0 if add_context(path, description, qmd_binary) else 1
         for path, description in descriptions.items()
@@ -95,21 +93,20 @@ def register_descriptions(descriptions: dict[str, str], qmd_binary: str | None =
     return 0
 
 
-def register_context(collection: str) -> int:
+def register_context(config: CairnConfig, collection: str) -> int:
     """Register project- and repo-level QMD context descriptions for a collection.
 
     Convenience wrapper over :func:`register_descriptions` building the path map from
-    the shared project/repo catalog in :mod:`cairn.config`.
+    the project/repo catalog of ``config``.
     """
-    cfg = get_config()
     descriptions = {
         f"qmd://{collection}/{project}": description
-        for project, description in cfg.project_descriptions.items()
+        for project, description in config.project_descriptions.items()
     }
-    for project, repos in cfg.repo_catalog.items():
+    for project, repos in config.repo_catalog.items():
         for repo, description in repos.items():
             descriptions[f"qmd://{collection}/{project}/{repo}"] = description
-    return register_descriptions(descriptions, cfg.qmd_binary)
+    return register_descriptions(descriptions, config.qmd_binary)
 
 
 # ---------------------------------------------------------------------------
@@ -204,14 +201,13 @@ def collection_details(
     return details
 
 
-def list_collections(qmd_binary: str | None = None) -> set[str]:
+def list_collections(qmd_binary: str) -> set[str]:
     """Return the set of collection names qmd currently has registered.
 
     Raises on a *real* ``qmd`` failure (non-zero exit) rather than returning an
     empty set: mistaking "qmd is broken" for "nothing registered" would make the
     caller re-add collections forever.
     """
-    qmd_binary = qmd_binary or get_config().qmd_binary
     return set(collection_details(qmd_binary, COLLECTION_TIMEOUT))
 
 
@@ -448,7 +444,7 @@ def has_markdown(path: Path) -> bool:
 def ensure_collection(
     name: str,
     path: Path,
-    qmd_binary: str | None = None,
+    qmd_binary: str,
     known: set[str] | None = None,
     *,
     timeout: int | None = None,
@@ -473,7 +469,6 @@ def ensure_collection(
     """
     if timeout is None:
         timeout = IndexPolicy().collection_timeout_s
-    qmd_binary = qmd_binary or get_config().qmd_binary
     path = Path(path)
     if not has_markdown(path):
         return "skipped"

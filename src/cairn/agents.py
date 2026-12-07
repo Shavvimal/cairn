@@ -369,7 +369,7 @@ def codex_rows(config: CairnConfig, thread_id: str) -> list[Row]:
         fragments: list[tuple[str, dict | None]] = []
         for path in paths:
             with contextlib.redirect_stdout(sys.stderr):
-                data = parse_rollout(path)
+                data = parse_rollout(config, path)
             fragments.append((codex_turn_state(path), data))
         newest = paths[-1]
         age = max(0.0, now - newest.stat().st_mtime)

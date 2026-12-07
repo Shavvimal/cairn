@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from . import decisions, digest, errors, provenance, recall_search, verify
 from . import recall_gaps as gaps
-from .config import ConfigError, get_config
+from .config import CairnConfig, ConfigError, get_config
 from .registry import SOURCES
 from .store import SessionStore, bounded_content
 from .timeutil import parse_date_range
@@ -20,13 +20,12 @@ DEFAULT_MIN_MSGS = 3
 DEFAULT_MAX_MSGS = 50
 
 
-def refresh(sources: list[str] | None = None) -> bool:
+def refresh(config: CairnConfig, sources: list[str] | None = None) -> bool:
     """Export only, without QMD. All history allows old resumed sessions/schema upgrades.
 
     Sources retain their incremental mtime/schema checks. Failures are surfaced;
     callers must not mistake the retained, potentially stale store for fresh data.
     """
-    config = get_config()
     success = True
     for source in SOURCES:
         coll = config.collections.get(source.collection)
@@ -219,9 +218,9 @@ def main(argv: list[str] | None = None) -> int:
     session_sources = [s.source for s in SOURCES if s.session_type]
     try:
         if args.command == "gaps":
-            return _gaps(args)
+            return _gaps(get_config(), args)
         if args.command == "search":
-            return recall_search.run(args)
+            return recall_search.run(args, get_config())
         store = SessionStore(get_config())
         if args.command == "verify":
             return verify.run_verify(args, store)
@@ -238,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                 start, end = parse_date_range(" ".join(args.date_expr))
             if args.min_msgs < 0:
                 raise ValueError("--min-msgs must be nonnegative")
-            if args.refresh and not refresh(sources):
+            if args.refresh and not refresh(store.config, sources):
                 # refresh() printed which source failed; name the code after it.
                 errors.emit("RECALL_FAILED")
                 if getattr(args, "json", False):
@@ -256,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "digest":
             requested = list(sources or digest.DIGEST_SOURCES)
             return digest.run_digest(
+                store.config,
                 args,
                 records,
                 (start, end),
@@ -358,9 +358,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
 
-def _gaps(args: argparse.Namespace) -> int:
+def _gaps(config: CairnConfig, args: argparse.Namespace) -> int:
     now = datetime.now(UTC)
-    facts = gaps.gather(get_config(), args.source, now=now)
+    facts = gaps.gather(config, args.source, now=now)
     found = gaps.classify(facts, now, requested=args.source)
     if args.json:
         print(json.dumps(gaps.to_json(facts, found, now), indent=2))

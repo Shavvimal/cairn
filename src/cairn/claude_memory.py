@@ -234,8 +234,8 @@ class MemoryDir:
     cwd: str | None
 
 
-def _label(encoded: str) -> str:
-    label = decisions.memory_label(encoded)
+def _label(config: CairnConfig, encoded: str) -> str:
+    label = decisions.memory_label(config, encoded)
     if label is None:
         raise MemoryImportError(
             f"cannot derive a project label from the directory name {encoded!r}"
@@ -243,11 +243,13 @@ def _label(encoded: str) -> str:
     return label
 
 
-def memory_dir_of(encoded: str, path: Path, cwd: str | None = None) -> MemoryDir:
-    return MemoryDir(path, _label(encoded), project_name_from_dir(encoded), cwd)
+def memory_dir_of(
+    config: CairnConfig, encoded: str, path: Path, cwd: str | None = None
+) -> MemoryDir:
+    return MemoryDir(path, _label(config, encoded), project_name_from_dir(config, encoded), cwd)
 
 
-def current_directory(projects: Path, cwd: Path) -> MemoryDir:
+def current_directory(config: CairnConfig, projects: Path, cwd: Path) -> MemoryDir:
     root = project_root(cwd)
     name = claude_project_dir_name(root)
     if len(name) > PROJECT_DIR_NAME_LIMIT:
@@ -267,7 +269,7 @@ def current_directory(projects: Path, cwd: Path) -> MemoryDir:
             f"no Claude memory directory at {path} for {root}; pass --memory-dir DIR",
             "MEMORY_DIR_MISSING",
         )
-    return memory_dir_of(name, path, str(root))
+    return memory_dir_of(config, name, path, str(root))
 
 
 def _is_dir(path: Path) -> bool:
@@ -292,7 +294,7 @@ def directories(args: argparse.Namespace, config: CairnConfig) -> list[MemoryDir
             raise MemoryImportError(f"no Claude memory directory at {path}", "MEMORY_DIR_MISSING")
         resolved = path.resolve()  # `.` and `../memory` name the directory too
         encoded = resolved.parent.name if resolved.name == "memory" else resolved.name
-        return [memory_dir_of(encoded, path)]
+        return [memory_dir_of(config, encoded, path)]
     if args.all_projects:
         if not projects.is_dir():
             raise MemoryImportError(
@@ -300,9 +302,11 @@ def directories(args: argparse.Namespace, config: CairnConfig) -> list[MemoryDir
                 "MEMORY_DIR_MISSING",
             )
         return [
-            memory_dir_of(p.parent.name, p) for p in sorted(projects.glob("*/memory")) if p.is_dir()
+            memory_dir_of(config, p.parent.name, p)
+            for p in sorted(projects.glob("*/memory"))
+            if p.is_dir()
         ]
-    return [current_directory(projects, Path.cwd())]
+    return [current_directory(config, projects, Path.cwd())]
 
 
 # --------------------------------------------------------------------------

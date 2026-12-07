@@ -842,17 +842,34 @@ def _config_reads_at_import() -> set[str]:
     }
 
 
-def _config_reads_in_adapters() -> set[str]:
-    """Functions of a source adapter, other than its ``main``, that call ``get_config()``.
-    An adapter gets the config through its constructor."""
-    found = set()
-    for module, tree in _modules().items():
-        if not module.startswith("cairn.sources."):
-            continue
-        for name, function in _functions(tree):
-            if name != "main" and any(_is_get_config(node) for node in ast.walk(function)):
-                found.add(f"{module}:{name}")
-    return found
+# The functions other than ``main`` and ``*_main`` that read the config, each with its
+# reason. The list only shrinks: pass the config in before you add an entry.
+_CONFIG_ROOTS: dict[str, str] = {
+    "cairn.admin:_config_show_path": "a cairn config verb: it reports on a config that may not load",
+    "cairn.admin:_config_show": "a cairn config verb: it reports on a config that may not load",
+    "cairn.admin:_edit_config": "a cairn config verb: it finds the file to edit, also when it does not load",
+    "cairn.admin:_config_add_service_doc": "a cairn config verb: it reads the file it has just written",
+    "cairn.hooks:_handle_antigravity": "the Antigravity hook entry: it prints {} and exits 0 when the config does not load",
+    "cairn.resume:run": "argparse calls it with the arguments only, from cairn resume and from each source",
+    "cairn.sync:log": "the log line of the sync script: 51 call sites, most with no config in scope",
+}
+
+
+def _is_entry_point(name: str) -> bool:
+    """``main``, ``cron_main`` and the functions nested in them."""
+    top = name.split(".", 1)[0]
+    return top == "main" or top.endswith("_main")
+
+
+def _config_reads_outside_entry_points() -> set[str]:
+    """Functions other than an entry point that call ``get_config()``. Such a function
+    cannot run with another config, and its dependency does not show in its signature."""
+    return {
+        f"{module}:{name}"
+        for module, tree in _modules().items()
+        for name, function in _functions(tree)
+        if not _is_entry_point(name) and any(_is_get_config(node) for node in ast.walk(function))
+    }
 
 
 _HOLDS_A_CONFIG = re.compile(r"\b(?:CairnConfig|ConversationSource)\b")
@@ -893,12 +910,21 @@ class TestConfigComesThroughTheConstructor(unittest.TestCase):
             "pass it in:\n" + "\n".join(f"  {use}" for use in sorted(reads)),
         )
 
-    def test_a_source_adapter_reads_the_config_only_in_main(self):
-        reads = _config_reads_in_adapters()
+    def test_only_an_entry_point_reads_the_config(self):
+        unexpected = _config_reads_outside_entry_points() - set(_CONFIG_ROOTS)
         self.assertFalse(
-            reads,
-            "a source adapter gets the config through its constructor (self.config); "
-            "only main() calls get_config():\n" + "\n".join(f"  {use}" for use in sorted(reads)),
+            unexpected,
+            "these functions call get_config(); take the config as a parameter (an "
+            "adapter has self.config) and let main() read it:\n"
+            + "\n".join(f"  {use}" for use in sorted(unexpected)),
+        )
+
+    def test_config_root_allowlist_has_no_stale_entry(self):
+        stale = set(_CONFIG_ROOTS) - _config_reads_outside_entry_points()
+        self.assertFalse(
+            stale,
+            "remove these entries from _CONFIG_ROOTS, they no longer read the config:\n"
+            + "\n".join(f"  {name}" for name in sorted(stale)),
         )
 
 

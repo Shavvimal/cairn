@@ -273,7 +273,9 @@ class TestAdapterGuards(GuardFixture):
         )
         self.source("codex")  # rebinds the module to this fixture's store
         mod = importlib.import_module("cairn.sources.codex")
-        self.assertIsNone(mod.parse_rollout(path))  # still replaying, written just now
+        self.assertIsNone(
+            mod.parse_rollout(config.get_config(), path)
+        )  # still replaying, written just now
         result = self.run_cli("codex", "export", "--all", check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("parser drift", result.stderr)

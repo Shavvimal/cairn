@@ -55,11 +55,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a module imports without a valid config and tests need no module reload. The
   `decide`, `supersede`, `forget` and `memory import` verbs use the config of the
   adapter they receive.
+- Only an entry point reads the config. The project and repo functions of
+  `projects.py`, the parse functions of the Codex, Antigravity and Cursor adapters,
+  `qmd.register_context`, `digest.run_digest`, `recall.refresh` and the recall search
+  take the config as a parameter. The `qmd` functions take the binary path as a
+  required argument: the fallback to the global config had no caller.
 - `tests/test_architecture.py` (new) holds eight rules on the parsed source: no import
   cycle, no function body written twice, no name that the package never uses, no
   private name used outside its owner, no name imported from a module that only
   imported it, no list of harness names outside the registry, no config read at
-  import, and a package root that holds the version only. See CONTRIBUTING.md,
+  import or outside an entry point, and a package root that holds the version only. See CONTRIBUTING.md,
   "Architecture rules".
 - `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
   two checks on shipped skills (description length, and frontmatter inside the YAML

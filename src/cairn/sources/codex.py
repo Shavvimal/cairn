@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from .. import cli
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..frontmatter import (
     head_close,
     head_open,
@@ -388,7 +388,7 @@ def _scan_rollout(
     return data, cut is not None and not cut.ended
 
 
-def _finish_rollout(data: dict) -> dict:
+def _finish_rollout(config: CairnConfig, data: dict) -> dict:
     """Derived fields shared by every parse outcome: date, project, counts, title."""
     if not data["date"]:
         if data["first_timestamp"]:
@@ -398,7 +398,7 @@ def _finish_rollout(data: dict) -> dict:
 
     project, repo_subdir = (None, None)
     if data["cwd"]:
-        project, repo_subdir = project_from_folder_path(data["cwd"])
+        project, repo_subdir = project_from_folder_path(config, data["cwd"])
 
     data["project"] = project
     data["repo_subdir"] = repo_subdir
@@ -414,7 +414,9 @@ def _finish_rollout(data: dict) -> dict:
     return data
 
 
-def parse_rollout(file_path: Path, stats: JsonlStats | None = None) -> dict | None:
+def parse_rollout(
+    config: CairnConfig, file_path: Path, stats: JsonlStats | None = None
+) -> dict | None:
     """Parse a Codex rollout JSONL into structured session data (None if unusable).
 
     A forked child whose replayed parent history has no recognisable end is a live
@@ -442,7 +444,7 @@ def parse_rollout(file_path: Path, stats: JsonlStats | None = None) -> dict | No
         if data is None:
             return None
         data["replay_unresolved"] = True
-    return _finish_rollout(data)
+    return _finish_rollout(config, data)
 
 
 def record_kind(record: dict) -> str | None:
@@ -593,7 +595,7 @@ class CodexSource(ConversationSource):
             stats = JsonlStats(kind_of=record_kind)
             try:
                 revision = file_revision(rollout)
-                data = parse_rollout(rollout, stats)
+                data = parse_rollout(self.config, rollout, stats)
                 mtime = rollout.stat().st_mtime
             except (OSError, ValueError) as exc:
                 print(f"Error parsing {rollout}: {exc}", file=sys.stderr)

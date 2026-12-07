@@ -119,7 +119,7 @@ class TestCodexExport(_AdapterFixture):
                 )
         path = store / "rollout-current.jsonl"
         path.write_text("\n".join(map(json.dumps, records)))
-        data = mod.parse_rollout(path)
+        data = mod.parse_rollout(config.get_config(), path)
         self.assertEqual(data["user_messages"], ["Investigate the widget bug"] * 2)
         self.assertEqual(data["message_count"], 2)
         self.assertEqual(len(data["messages"]), 2)

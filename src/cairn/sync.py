@@ -96,9 +96,9 @@ def _plan(config: CairnConfig, mode: str) -> list[tuple[str, list[str]]]:
 MAX_LOG_BYTES = 5 * 1024 * 1024  # rotate once the log passes ~5 MB
 
 
-def rotate_log():
+def rotate_log(config: CairnConfig) -> None:
     """Keep the log bounded: move the current file aside once it gets large."""
-    log_file = runtime.sync_log(get_config())
+    log_file = runtime.sync_log(config)
     try:
         if log_file.exists() and log_file.stat().st_size > MAX_LOG_BYTES:
             log_file.replace(log_file.with_suffix(".log.1"))
@@ -702,7 +702,7 @@ def _follow_up(config: CairnConfig, mode: str, record, state: RunState) -> None:
 
 def _run(config: CairnConfig, mode: str) -> int:
     """One sync run under the sync lock; returns the exit code."""
-    rotate_log()
+    rotate_log(config)
     log(f"\n=== context-sync ({mode}) {datetime.now().isoformat()} ===")
 
     failed: list[str] = []
@@ -789,7 +789,7 @@ def embed_main(argv: list[str] | None = None) -> int:
 
 
 def _run_embed_command(config: CairnConfig, sessions: int, respect_power: bool) -> int:
-    rotate_log()
+    rotate_log(config)
     log(f"\n=== context-sync (embed) {datetime.now().isoformat()} ===")
     failed: list[str] = []
 

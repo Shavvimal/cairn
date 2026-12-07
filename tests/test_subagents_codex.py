@@ -279,7 +279,7 @@ class TestReplayCut(unittest.TestCase):
 
 class TestParseChild(CodexSubagentFixture):
     def test_forked_child_parses_as_itself_after_the_replay(self):
-        data = self.mod.parse_rollout(self.write(CHILD, _child_rollout()))
+        data = self.mod.parse_rollout(config.get_config(), self.write(CHILD, _child_rollout()))
         self.assertEqual(data["session_id"], CHILD)
         self.assertEqual(data["parent_session_id"], PARENT)
         self.assertEqual(data["spawn_depth"], 1)
@@ -302,7 +302,7 @@ class TestParseChild(CodexSubagentFixture):
         self.assertNotIn("replay_unresolved", data)
 
     def test_custom_tool_call_and_agent_message(self):
-        data = self.mod.parse_rollout(self.write(CHILD, _child_rollout()))
+        data = self.mod.parse_rollout(config.get_config(), self.write(CHILD, _child_rollout()))
         agent = [m for m in data["messages"] if m["role"] == "agent"]
         self.assertEqual(len(agent), 1)
         self.assertEqual(
@@ -330,7 +330,7 @@ class TestParseChild(CodexSubagentFixture):
                 {"type": "custom_tool_call_output", "call_id": "orphan", "output": "late"},
             ),
         ]
-        data = self.mod.parse_rollout(self.write(PARENT, records))
+        data = self.mod.parse_rollout(config.get_config(), self.write(PARENT, records))
         self.assertEqual(data["messages"][-1]["role"], "tool")
         self.assertEqual(data["messages"][-1]["tool_calls"][0]["result"], "late")
 
@@ -347,7 +347,7 @@ class TestParseChild(CodexSubagentFixture):
             _task(GRANDCHILD_TURN, "2026-10-04T14:30:00Z"),
             _assistant("Curie checked the dates", "2026-10-04T14:30:05Z", "final_answer"),
         ]
-        data = self.mod.parse_rollout(self.write(GRANDCHILD, records))
+        data = self.mod.parse_rollout(config.get_config(), self.write(GRANDCHILD, records))
         self.assertEqual(data["session_id"], GRANDCHILD)
         self.assertEqual((data["parent_session_id"], data["spawn_depth"]), (CHILD, 2))
         texts = json.dumps(data["messages"])
@@ -366,7 +366,7 @@ class TestParseChild(CodexSubagentFixture):
             _task("turn-b", "2026-10-04T14:06:00Z"),
             _assistant("legacy child answer", "2026-10-04T14:06:01Z", "final_answer"),
         ]
-        data = self.mod.parse_rollout(self.write("legacy-child", records))
+        data = self.mod.parse_rollout(config.get_config(), self.write("legacy-child", records))
         self.assertEqual(data["session_id"], "legacy-child")
         texts = json.dumps(data["messages"])
         self.assertNotIn(PARENT_PROMPT, texts)
@@ -385,7 +385,7 @@ class TestParseChild(CodexSubagentFixture):
         path = self.write(CHILD, self._unresolved_records(), mtime=OLD)
         err = io.StringIO()
         with redirect_stderr(err):
-            data = self.mod.parse_rollout(path)
+            data = self.mod.parse_rollout(config.get_config(), path)
             self.source().export_rollouts(quiet=True)
         self.assertIn("replayed parent history has no recognisable end", err.getvalue())
         self.assertIn("codex-cli 0.160", err.getvalue())
@@ -401,7 +401,7 @@ class TestParseChild(CodexSubagentFixture):
         path = self.write(CHILD, self._unresolved_records(), mtime=None)
         err = io.StringIO()
         with redirect_stderr(err):
-            self.assertIsNone(self.mod.parse_rollout(path))
+            self.assertIsNone(self.mod.parse_rollout(config.get_config(), path))
             exported = self.source().export_rollouts(quiet=True)
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(exported, 1)
@@ -411,7 +411,7 @@ class TestParseChild(CodexSubagentFixture):
         path = self.write(CHILD, _child_rollout())
         with open(path, "a", encoding="utf-8") as handle:
             handle.write('{"type": "response_item", "payload": {"type": "mess')
-        data = self.mod.parse_rollout(path)
+        data = self.mod.parse_rollout(config.get_config(), path)
         self.assertEqual(data["session_id"], CHILD)
         self.assertTrue(data["finished"])
 
@@ -476,7 +476,7 @@ class TestReplayRegressions(CodexSubagentFixture):
         ]
         err = io.StringIO()
         with redirect_stderr(err):
-            data = self.mod.parse_rollout(self.write(CHILD, records))
+            data = self.mod.parse_rollout(config.get_config(), self.write(CHILD, records))
         self.assertEqual(err.getvalue(), "")
         self.assertNotIn("replay_unresolved", data)
         texts = json.dumps(data["messages"])

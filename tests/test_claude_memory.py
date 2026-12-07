@@ -691,7 +691,7 @@ class TestSecondReview(MemoryFixture):
             code = recall.main(["decisions", "--source", "memory", "--json"])
         self.assertEqual(code, 0, err.getvalue())
         refs = {r["ref"].split("#")[0] for r in json.loads(out.getvalue())["decisions"]}
-        label = claude_memory._label(encoded)
+        label = claude_memory._label(config.get_config(), encoded)
         self.assertEqual(refs, {f"memory:{label}"})
 
     def test_origin_that_is_not_a_full_session_id_goes_to_the_project_doc(self):

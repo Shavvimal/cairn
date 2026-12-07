@@ -138,13 +138,15 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
   module that defines it. A package `__init__` is the one place that hands names on.
 - No list of harness names outside `src/cairn/registry.py`. Derive it from `HARNESSES`.
 - No read of the config at import (a default argument and a decorator count), and no
-  `get_config()` in a source adapter outside its `main()`. An adapter gets the config
-  through its constructor. A function that receives a config, or an adapter, uses that
-  one and does not call `get_config()` too.
+  `get_config()` outside an entry point (`main`, `*_main`). Every other function takes
+  the config, or the value it needs from it, as a parameter. An adapter gets the config
+  through its constructor. The few verb handlers that must read it themselves are in
+  `_CONFIG_ROOTS`, each with its reason.
 - No import in `src/cairn/__init__.py`. The package root holds `__version__` only.
 
-The allowlists are empty. An entry needs a reason, and the test fails when an entry
-no longer applies. Fix the code before you add an entry.
+An allowlist entry needs a reason, and the test fails when an entry no longer applies.
+The lists for import cycles and unused names are empty. Fix the code before you add an
+entry.
 Rerun the check alone with `uv run python -m unittest tests.test_architecture`.
 
 ## Public-repo hygiene

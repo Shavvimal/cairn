@@ -49,7 +49,7 @@ class FixtureParse(StoreFixture):
             return data, stats, str(data.get("session_id") or path.stem)
         if source == "codex":
             stats = JsonlStats(kind_of=mod.record_kind)
-            data = mod.parse_rollout(path, stats)
+            data = mod.parse_rollout(config.get_config(), path, stats)
             return data, stats, str(data["session_id"]) if data else path.stem
         if source == "antigravity":
             conversation = "a9000000-0000-4000-8000-000000000001"
@@ -58,7 +58,9 @@ class FixtureParse(StoreFixture):
             transcript = logs / "transcript_full.jsonl"
             shutil.copyfile(path, transcript)
             stats = JsonlStats()
-            data = mod.finish(mod.parse_transcript(transcript, conversation, stats), None)
+            data = mod.finish(
+                config.get_config(), mod.parse_transcript(transcript, conversation, stats), None
+            )
             return data, stats, conversation
         rows = json.loads(path.read_text(encoding="utf-8"))
         conn = sqlite3.connect(":memory:")
@@ -68,7 +70,7 @@ class FixtureParse(StoreFixture):
             "INSERT INTO cursorDiskKV VALUES (?, ?)", [(k, json.dumps(v)) for k, v in rows.items()]
         )
         [composer] = [v for k, v in rows.items() if k.startswith("composerData:")]
-        data = mod.extract_composer_data(composer, {})
+        data = mod.extract_composer_data(config.get_config(), composer, {})
         data["messages_ordered"] = mod.fetch_bubbles(
             conn, composer["composerId"], data["bubble_order"], data.get("legacy_turns")
         )

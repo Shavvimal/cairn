@@ -22,7 +22,7 @@ from typing import Any, cast
 from urllib.parse import unquote
 
 from .. import cli
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..frontmatter import (
     head_close,
     head_open,
@@ -108,7 +108,9 @@ def build_workspace_map(workspace_storage: Path) -> dict[str, str]:
 # =============================================================================
 
 
-def extract_composer_data(composer_json: dict, workspace_map: dict) -> dict | None:
+def extract_composer_data(
+    config: CairnConfig, composer_json: dict, workspace_map: dict
+) -> dict | None:
     """Extract structured data from a composerData JSON entry (None to skip)."""
     composer_id = composer_json.get("composerId", "")
     if not composer_id:
@@ -193,13 +195,13 @@ def extract_composer_data(composer_json: dict, workspace_map: dict) -> dict | No
     if not folder_path:
         folder_path = workspace_map.get(composer_id)
     if folder_path:
-        project, repo_subdir = project_from_folder_path(folder_path)
+        project, repo_subdir = project_from_folder_path(config, folder_path)
 
     # Priority 3: file URI fallback
     if not project and files_modified:
-        project, repo_subdir = project_from_file_uris(files_modified)
+        project, repo_subdir = project_from_file_uris(config, files_modified)
     if not project and files_created:
-        project, repo_subdir = project_from_file_uris(files_created)
+        project, repo_subdir = project_from_file_uris(config, files_created)
 
     return {
         "composer_id": composer_id,
@@ -465,7 +467,7 @@ class CursorSource(ConversationSource):
 
         exported = 0
         for composer_id, composer_json, existing_file in to_export:
-            data = extract_composer_data(composer_json, workspace_map)
+            data = extract_composer_data(self.config, composer_json, workspace_map)
             if not data:
                 skipped += 1
                 continue
