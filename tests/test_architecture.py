@@ -131,6 +131,11 @@ class _LocalNames(ast.NodeTransformer):
         self.generic_visit(node)
         return node
 
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
+        node.name = self.names.get(node.name, node.name)
+        self.generic_visit(node)
+        return node
+
 
 def _same_body_groups() -> set[frozenset[str]]:
     by_body: dict[str, set[str]] = defaultdict(set)
@@ -259,7 +264,10 @@ def _dynamic_targets(module: str, tree: ast.AST) -> Iterator[str]:
             continue
         prefix = argument.value
         if prefix.startswith("."):
-            prefix = package + prefix
+            name = prefix.lstrip(".")
+            anchor = package.split(".")
+            anchor = anchor[: len(anchor) - (len(prefix) - len(name) - 1)]
+            prefix = ".".join([*anchor, name] if name else anchor)
         for candidate in _modules():
             if candidate == prefix or (not exact and candidate.startswith(prefix)):
                 yield candidate
@@ -400,29 +408,82 @@ def _named_in_strings(tree: ast.AST) -> Iterator[str]:
             yield node.args[1].value
 
 
+def _statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Module-level statements, with the blocks of ``if``, ``try`` and ``with`` opened."""
+    for node in body:
+        if isinstance(node, ast.If):
+            yield from _statements(node.body)
+            yield from _statements(node.orelse)
+        elif isinstance(node, ast.Try | ast.TryStar):
+            yield from _statements(node.body)
+            for handler in node.handlers:
+                yield from _statements(handler.body)
+            yield from _statements(node.orelse)
+            yield from _statements(node.finalbody)
+        elif isinstance(node, ast.With):
+            yield from _statements(node.body)
+        else:
+            yield node
+
+
 def _definitions(tree: ast.Module) -> Iterator[tuple[str, ast.AST]]:
     """``(name, defining node)`` of each module-level function, class and assignment."""
-    for node in tree.body:
+    for node in _statements(tree.body):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             yield node.name, node
         elif isinstance(node, ast.Assign):
             for target in node.targets:
-                for name in ast.walk(target):  # a = 1, and a, b = 1, 2
-                    if isinstance(name, ast.Name):
+                for name in ast.walk(target):  # a = 1, and a, b = 1, 2; not a[k] = 1
+                    if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
                         yield name.id, node
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             yield node.target.id, node
 
 
-def _reads(tree: ast.AST) -> Counter[str]:
-    """How often each name is read, as a bare name or as an attribute."""
-    counts: Counter[str] = Counter()
+def _name_reads(tree: ast.AST) -> Counter[str]:
+    """How often each bare name is read."""
+    return Counter(
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    )
+
+
+def _attribute_reads(tree: ast.AST) -> Counter[str]:
+    """How often each attribute name is read (``x.name``, not ``x.name = ...``)."""
+    return Counter(
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+    )
+
+
+def _aliases(module: str, tree: ast.AST) -> dict[str, str]:
+    """The names under which ``module`` holds other modules of the package:
+    ``from . import x`` gives ``x``, ``import cairn.x`` gives ``cairn.x``."""
+    alias: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            counts[node.id] += 1
-        elif isinstance(node, ast.Attribute):
-            counts[node.attr] += 1
-    return counts
+        if not isinstance(node, ast.Import | ast.ImportFrom):
+            continue
+        for target, name in _targets(module, node):
+            if name is not None:
+                continue
+            for imported_name in node.names:
+                if isinstance(node, ast.Import) and imported_name.name == target:
+                    alias[imported_name.asname or target] = target
+                elif target.rsplit(".", 1)[-1] == imported_name.name:
+                    alias[imported_name.asname or imported_name.name] = target
+    return alias
+
+
+def _read_through_alias(module: str, tree: ast.AST) -> Iterator[tuple[str, str, str]]:
+    """``(owner as written, module it stands for, attribute)`` of each ``alias.name`` read."""
+    alias = _aliases(module, tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            owner = ast.unparse(node.value)
+            if owner in alias:
+                yield owner, alias[owner], node.attr
 
 
 def _unreferenced() -> set[str]:
@@ -432,51 +493,46 @@ def _unreferenced() -> set[str]:
     definition, when another module imports it or reads it through the module
     (``module.name``), or when code reaches it by string (the dispatch tables and the
     ``getattr`` calls). A method is used when a module reads an attribute of that name
-    outside the method itself. A listing in ``__all__`` is not a use, and neither is a
-    test: code that only its own test reaches is dead. Class fields are not checked.
+    outside the method itself, or when its class reads the bare name. A listing in
+    ``__all__`` is not a use, and neither is a test: code that only its own test reaches
+    is dead. Class fields are not checked.
     """
     modules = _modules()
     imported: dict[str, set[str]] = defaultdict(set)  # module -> names others take from it
-    reads = {module: _reads(tree) for module, tree in modules.items()}
-    all_reads: Counter[str] = Counter()
+    attribute_reads: Counter[str] = Counter()
     by_string: set[str] = set()
     for module, tree in modules.items():
-        all_reads.update(reads[module])
+        attribute_reads.update(_attribute_reads(tree))
         by_string.update(_named_in_strings(tree))
-        alias: dict[str, str] = {}
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Import | ast.ImportFrom):
-                continue  # an import under TYPE_CHECKING is a use as well
-            for target, name in _targets(module, node):
-                if name is not None:
-                    imported[target].add(name)
-                elif isinstance(node, ast.Import):
-                    alias[target] = target  # import cairn.x, read as cairn.x.name
-                else:
-                    for imported_name in node.names:
-                        if target.rsplit(".", 1)[-1] == imported_name.name:
-                            alias[imported_name.asname or imported_name.name] = target
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and ast.unparse(node.value) in alias:
-                imported[alias[ast.unparse(node.value)]].add(node.attr)
+            if isinstance(node, ast.Import | ast.ImportFrom):  # TYPE_CHECKING ones too
+                for target, name in _targets(module, node):
+                    if name is not None:
+                        imported[target].add(name)
+        for _owner, target, attribute in _read_through_alias(module, tree):
+            imported[target].add(attribute)
     dead = set()
     for module, tree in modules.items():
+        name_reads = _name_reads(tree)
         for name, definition in _definitions(tree):
             if _is_dunder(name) or name in imported[module] or name in by_string:
                 continue
-            if reads[module][name] - _reads(definition)[name] > 0:
+            if name_reads[name] - _name_reads(definition)[name] > 0:
                 continue
             dead.add(f"{module}:{name}")
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
+            class_reads = _name_reads(node)
             for method in node.body:
                 if not isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef):
                     continue
                 name = method.name
                 if _is_dunder(name) or name in by_string:
                     continue
-                if all_reads[name] - _reads(method)[name] > 0:
+                if attribute_reads[name] - _attribute_reads(method)[name] > 0:
+                    continue
+                if class_reads[name] - _name_reads(method)[name] > 0:
                     continue
                 dead.add(f"{module}:{node.name}.{name}")
     return dead
@@ -520,14 +576,20 @@ def _is_private(name: str) -> bool:
 
 
 def _own_private_names(tree: ast.AST) -> set[str]:
-    """The private names a module defines: its functions, classes, variables and the
-    attributes it sets on ``self`` or ``cls``."""
+    """The private names that the classes of a module define: in a class body, or as
+    an attribute set on ``self`` or ``cls``."""
     names = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            names.add(node.name)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            names.add(node.id)
+        if isinstance(node, ast.ClassDef):
+            for statement in node.body:
+                if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    names.add(statement.name)
+                elif isinstance(statement, ast.Assign):
+                    names.update(t.id for t in statement.targets if isinstance(t, ast.Name))
+                elif isinstance(statement, ast.AnnAssign) and isinstance(
+                    statement.target, ast.Name
+                ):
+                    names.add(statement.target.id)
         elif (
             isinstance(node, ast.Attribute)
             and isinstance(node.ctx, ast.Store)
@@ -539,14 +601,15 @@ def _own_private_names(tree: ast.AST) -> set[str]:
 
 
 def _private_uses() -> set[str]:
-    """Where a module takes a ``_name`` from another module, or reads or sets a
-    ``_name`` that it does not define itself (as ``x._name``, or by string through
-    ``getattr``, ``hasattr`` or ``setattr``). ``self``, ``cls`` and ``super()`` are the
-    owner. A name that two modules need is part of its owner's interface: the owner
-    gives it a public name."""
+    """Where a module takes a ``_name`` from another module (by import, or as
+    ``module._name``), or reads or sets a ``_name`` that none of its own classes
+    defines (as ``x._name``, or by string through ``getattr``, ``hasattr`` or
+    ``setattr``). ``self``, ``cls`` and ``super()`` are the owner. A name that two modules
+    need is part of its owner's interface: the owner gives it a public name."""
     found = set()
     for module, tree in _modules().items():
         own = _own_private_names(tree)
+        alias = _aliases(module, tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import | ast.ImportFrom):
                 for target, name in _targets(module, node):
@@ -554,7 +617,9 @@ def _private_uses() -> set[str]:
                         found.add(f"{module}: from {target} import {name}")
             elif isinstance(node, ast.Attribute) and _is_private(node.attr):
                 owner = ast.unparse(node.value)
-                if owner not in ("self", "cls", "super()") and node.attr not in own:
+                if owner in alias or (
+                    owner not in ("self", "cls", "super()") and node.attr not in own
+                ):
                     found.add(f"{module}: {owner}.{node.attr}")
             elif (
                 isinstance(node, ast.Call)
@@ -586,11 +651,23 @@ class TestNoPrivateNameAcrossModules(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+def _bound_by_import(tree: ast.Module) -> set[str]:
+    """The names that the module-level imports of a module bind."""
+    names: set[str] = set()
+    for node in _statements(tree.body):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+    return names
+
+
 def _passed_through() -> set[str]:
-    """Where a module takes a name from a module that only imported it. A package's
-    ``__init__`` is the one place that hands names on: it is the package's interface."""
+    """Where a module takes a name from a module that only imported it (by
+    ``from module import name`` or as ``module.name``), and where a module re-exports a
+    name with ``import name as name``. A package's ``__init__`` is the one place that
+    hands names on: it is the package's interface."""
     modules = _modules()
     defined = {module: {name for name, _ in _definitions(tree)} for module, tree in modules.items()}
+    bound = {module: _bound_by_import(tree) for module, tree in modules.items()}
     found = set()
     for module, tree in modules.items():
         for node in ast.walk(tree):
@@ -601,6 +678,18 @@ def _passed_through() -> set[str]:
                     continue
                 if name not in defined[target]:
                     found.add(f"{module}: from {target} import {name}")
+        for owner, target, attribute in _read_through_alias(module, tree):
+            if _is_package(target) or attribute in defined[target]:
+                continue
+            if attribute in bound[target]:
+                found.add(f"{module}: {owner}.{attribute}")
+        if _is_package(module):
+            continue
+        for node in _statements(tree.body):
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                for alias in node.names:
+                    if alias.asname is not None and alias.asname == alias.name:
+                        found.add(f"{module}: import {alias.name} as {alias.name}")
     return found
 
 
@@ -609,8 +698,9 @@ class TestImportFromTheOwner(unittest.TestCase):
         passed = _passed_through()
         self.assertFalse(
             passed,
-            "these names are imported from a module that does not define them; import "
-            "each from its owner:\n" + "\n".join(f"  {use}" for use in sorted(passed)),
+            "these names are taken from a module that does not define them, or are "
+            "re-exported; import each from its owner:\n"
+            + "\n".join(f"  {use}" for use in sorted(passed)),
         )
 
 
