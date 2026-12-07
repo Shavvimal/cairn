@@ -59,7 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `projects.py`, the parse functions of the Codex, Antigravity and Cursor adapters,
   `qmd.register_context`, `digest.run_digest`, `recall.refresh` and the recall search
   take the config as a parameter. The `qmd` functions take the binary path as a
-  required argument: the fallback to the global config had no caller.
+  required argument: the fallback to the global config had no caller. The `resume`
+  verb of a source uses the config of its adapter.
 - `tests/test_architecture.py` (new) holds eight rules on the parsed source: no import
   cycle, no function body written twice, no name that the package never uses, no
   private name used outside its owner, no name imported from a module that only

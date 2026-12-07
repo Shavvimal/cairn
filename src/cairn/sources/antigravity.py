@@ -681,7 +681,7 @@ class AntigravitySource(ConversationSource):
     ) -> None:
         from ..resume import add_source_parser
 
-        add_source_parser(subparsers, common, "antigravity")
+        add_source_parser(subparsers, common, "antigravity", self.config)
 
     def run_export(self, args: argparse.Namespace) -> int:
         if not self.store.is_dir():

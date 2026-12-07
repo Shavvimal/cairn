@@ -804,12 +804,22 @@ class TestHarnessNamesComeFromTheRegistry(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-def _is_get_config(node: ast.AST) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    function = node.func
-    name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", "")
-    return name == "get_config"
+def _config_names(tree: ast.AST) -> set[str]:
+    """The names that a module binds to ``get_config``: the name itself and each
+    ``import ... as`` alias."""
+    names = {"get_config"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(a.asname for a in node.names if a.name == "get_config" and a.asname)
+    return names
+
+
+def _reads_config(node: ast.AST, names: set[str]) -> bool:
+    """True for a reference to ``get_config``: a call, and also the bare name, because
+    a name that is passed on or stored is a read that happens later."""
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return isinstance(node, ast.Attribute) and node.attr == "get_config"
 
 
 def _runs_at_import(tree: ast.AST) -> Iterator[ast.AST]:
@@ -837,39 +847,81 @@ def _config_reads_at_import() -> set[str]:
     return {
         f"{module}:{node.lineno}"
         for module, tree in _modules().items()
+        if module != "cairn.config"
         for node in _runs_at_import(tree)
-        if isinstance(node, ast.Call) and _is_get_config(node)
+        if isinstance(node, ast.expr) and _reads_config(node, _config_names(tree))
     }
 
 
-# The functions other than ``main`` and ``*_main`` that read the config, each with its
+# The functions other than a command entry point that read the config, each with its
 # reason. The list only shrinks: pass the config in before you add an entry.
 _CONFIG_ROOTS: dict[str, str] = {
     "cairn.admin:_config_show_path": "a cairn config verb: it reports on a config that may not load",
     "cairn.admin:_config_show": "a cairn config verb: it reports on a config that may not load",
-    "cairn.admin:_edit_config": "a cairn config verb: it finds the file to edit, also when it does not load",
+    "cairn.admin:_edit_config": "a cairn config verb: it finds the file to edit, also when it "
+    "does not load, and clears the cache after the write",
     "cairn.admin:_config_add_service_doc": "a cairn config verb: it reads the file it has just written",
-    "cairn.hooks:_handle_antigravity": "the Antigravity hook entry: it prints {} and exits 0 when the config does not load",
-    "cairn.resume:run": "argparse calls it with the arguments only, from cairn resume and from each source",
-    "cairn.sync:log": "the log line of the sync script: 51 call sites, most with no config in scope",
+    "cairn.hooks:_handle_antigravity": "the Antigravity hook entry: it prints {} and exits 0 "
+    "when the config does not load",
+    "cairn.sync:log": "the log line of the sync script: 50 calls, 17 of them in six step "
+    "runners that take no config; a log passed to the runners is its own change",
 }
 
 
-def _is_entry_point(name: str) -> bool:
-    """``main``, ``cron_main`` and the functions nested in them."""
-    top = name.split(".", 1)[0]
-    return top == "main" or top.endswith("_main")
+def _entry_points() -> set[str]:
+    """``module:function`` of each command: the dispatch strings of ``cairn/__main__.py``,
+    and ``main`` of the module of each ``Source`` row of the registry."""
+    commands = {
+        node.value
+        for node in ast.walk(_modules()["cairn.__main__"])
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and _DISPATCH_TARGET.match(node.value)
+    }
+    for node in ast.walk(_modules()["cairn.registry"]):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Source" and node.args:
+            source = node.args[0]
+            if isinstance(source, ast.Constant) and isinstance(source.value, str):
+                commands.add(f"cairn.sources.{source.value.replace('-', '_')}:main")
+    return commands
+
+
+def _config_readers(tree: ast.AST) -> set[str]:
+    """The innermost function around each reference to ``get_config``, as a qualified
+    name. A function nested in an entry point is its own function. ``<lambda>`` is a
+    lambda outside every function. Code that runs at import has its own test."""
+    names = _config_names(tree)
+    found = set()
+
+    def visit(node: ast.AST, scope: tuple[str, ...], in_function: bool, in_lambda: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                visit(child, (*scope, child.name), True, in_lambda)
+            elif isinstance(child, ast.ClassDef):
+                visit(child, (*scope, child.name), in_function, in_lambda)
+            elif isinstance(child, ast.Lambda):
+                visit(child, scope, in_function, True)
+            else:
+                if _reads_config(child, names):
+                    if in_function:
+                        found.add(".".join(scope))
+                    elif in_lambda:
+                        found.add("<lambda>")
+                visit(child, scope, in_function, in_lambda)
+
+    visit(tree, (), False, False)
+    return found
 
 
 def _config_reads_outside_entry_points() -> set[str]:
-    """Functions other than an entry point that call ``get_config()``. Such a function
-    cannot run with another config, and its dependency does not show in its signature."""
+    """Functions other than a command entry point that read the global config. Such a
+    function cannot run with another config, and its signature hides the dependency."""
     return {
         f"{module}:{name}"
         for module, tree in _modules().items()
-        for name, function in _functions(tree)
-        if not _is_entry_point(name) and any(_is_get_config(node) for node in ast.walk(function))
-    }
+        if module != "cairn.config"
+        for name in _config_readers(tree)
+    } - _entry_points()
 
 
 _HOLDS_A_CONFIG = re.compile(r"\b(?:CairnConfig|ConversationSource)\b")
@@ -887,7 +939,8 @@ def _config_reads_beside_a_given_config() -> set[str]:
                 and _HOLDS_A_CONFIG.search(ast.unparse(parameter.annotation))
                 for parameter in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)
             )
-            if given and any(_is_get_config(node) for node in ast.walk(function)):
+            names = _config_names(tree)
+            if given and any(_reads_config(node, names) for node in ast.walk(function)):
                 found.add(f"{module}:{name}")
     return found
 
@@ -914,8 +967,8 @@ class TestConfigComesThroughTheConstructor(unittest.TestCase):
         unexpected = _config_reads_outside_entry_points() - set(_CONFIG_ROOTS)
         self.assertFalse(
             unexpected,
-            "these functions call get_config(); take the config as a parameter (an "
-            "adapter has self.config) and let main() read it:\n"
+            "these functions read get_config and are not a command of cairn/__main__.py; "
+            "take the config as a parameter (an adapter has self.config):\n"
             + "\n".join(f"  {use}" for use in sorted(unexpected)),
         )
 

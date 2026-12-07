@@ -759,7 +759,7 @@ class CodexSource(ConversationSource):
     ) -> None:
         from ..resume import add_source_parser
 
-        add_source_parser(subparsers, common, "codex")
+        add_source_parser(subparsers, common, "codex", self.config)
 
     def run_export(self, args: argparse.Namespace) -> int:
         if not self.store.is_dir():

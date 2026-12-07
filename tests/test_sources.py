@@ -8,6 +8,7 @@ with the shared flags; and that the dispatcher routes/fails as designed.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib
 import sys
 import tempfile
@@ -92,6 +93,18 @@ class TestCliParity(unittest.TestCase):
         parser = cli.build_parser(_source("codex", "CodexSource"))
         with self.assertRaises(SystemExit):
             parser.parse_args(["export", "--since", "1d", "--all"])
+
+
+class TestResumeUsesTheConfigOfItsSource(unittest.TestCase):
+    def test_the_resume_verb_of_a_source_is_bound_to_the_adapter_config(self):
+        """``cairn codex resume`` resolves the session in the store of the adapter that
+        built the parser, not in the store of the global config."""
+        other = dataclasses.replace(config.get_config(), data_root=Path("/tmp/other-root"))
+        for name, cls in (("codex", "CodexSource"), ("antigravity", "AntigravitySource")):
+            with self.subTest(source=name):
+                module = importlib.import_module(f"cairn.sources.{name}")
+                args = cli.build_parser(getattr(module, cls)(other)).parse_args(["resume", "abc"])
+                self.assertIs(args.func.keywords["config"], other)
 
 
 class TestDispatcher(unittest.TestCase):
