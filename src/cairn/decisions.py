@@ -37,10 +37,12 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from . import errors, withdrawals
+from .citations import MIN_ID, STORED, Citation, is_input
 from .frontmatter import (
     DECISIONS_SECTION,
     LINE_BREAKS,
@@ -53,7 +55,6 @@ from .frontmatter import (
 from .harnesses.claude import claude_project_dir_name
 from .mutations import FindFile, locate
 from .projects import project_root, repo_name_from_dir
-from .registry import SOURCES
 from .storage import atomic_write, document_lock, locked
 
 if TYPE_CHECKING:
@@ -84,13 +85,9 @@ WITHDRAWN_RE: Final = re.compile(
 SOURCE_RE: Final = re.compile(
     r"^(?:supersedes #(?P<supersedes>[1-9][0-9]{0,8})(?![0-9]))?\s*(?P<rest>.*)$"
 )
-# A frame citation, ``[<source>:<shortid> f<N>]`` with N a 0-based frame ordinal. The
-# one definition of this grammar in the decisions code; every check below uses it.
-_CITED_SOURCES: Final = "|".join(s.source for s in SOURCES if s.session_type)
-CITATION_RE: Final = re.compile(
-    rf"\[(?:{_CITED_SOURCES}):[A-Za-z0-9][A-Za-z0-9._-]* f(?:0|[1-9][0-9]*)\]"
-)
-_CITATIONS_RE: Final = re.compile(rf"^{CITATION_RE.pattern}(?: {CITATION_RE.pattern})*$")
+# The source cell holds frame citations, ``[<source>:<id> f<N>]``. Their format is in
+# :mod:`cairn.citations`: ``decide --source`` checks its input with ``is_input``, and a
+# row on disk is read with ``STORED``.
 # The source cell of a row that ``cairn claude memory import`` wrote:
 # ``memory:<label>/<stem>``. Only the importer writes it; ``decide --source`` keeps its
 # frame-citation rule, so a typed marker is refused there. It is not a citation.
@@ -198,7 +195,7 @@ class DecisionRow:
 
     @property
     def citations(self) -> list[str]:
-        return CITATION_RE.findall(self.source)
+        return [match[0] for match in STORED.finditer(self.source)]
 
     @property
     def memory(self) -> str | None:
@@ -569,11 +566,11 @@ def revisit_error(value: str, since: date) -> str | None:
 
 
 def citations_error(value: str) -> str | None:
-    if not value or _CITATIONS_RE.match(value):
+    if not value or is_input(value):
         return None
     return (
-        "--source must be frame citations like [claude:3f2a9c1e f12], "
-        f"separated by spaces, got '{value}'"
+        "--source must be frame citations like [claude:3f2a9c1e f12], with an id of at "
+        f"least {MIN_ID} characters, separated by spaces, got '{value}'"
     )
 
 
@@ -1064,6 +1061,20 @@ def add_recall_parser(sub: argparse._SubParsersAction, session_sources: list[str
         help=f"only these sources; '{MEMORY_SOURCE}' is the project decisions documents",
     )
     cmd.add_argument("--json", action="store_true")
+    upgrade = sub.add_parser(
+        "upgrade-citations",
+        help=f"give stored citations with an id under {MIN_ID} characters the full session id",
+        description=(
+            f"A ## Decisions row written before decide --source required {MIN_ID} characters "
+            "can cite a session by a shorter id. This rewrites each such citation to the "
+            "full session id when it names exactly one session of the store. The frame "
+            "number and every other byte of the document stay. A citation that names no "
+            "session, or several, is listed and left as it is. Exit 0, or 1 when a "
+            "document could not be rewritten."
+        ),
+    )
+    upgrade.add_argument("--dry-run", action="store_true", help="list the changes; write nothing")
+    upgrade.add_argument("--json", action="store_true")
 
 
 def memory_label(config: CairnConfig, encoded: str) -> str | None:
@@ -1152,8 +1163,148 @@ def run_recall(args: argparse.Namespace, store: SessionStore) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------
+# Upgrade of stored citations
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CitationUpgrade:
+    """One stored citation whose id is under ``MIN_ID`` characters. ``new`` is the text
+    that replaces it, or ``None`` with the ``reason`` it stays as it is."""
+
+    record: SessionRecord
+    number: int
+    old: str
+    new: str | None
+    reason: str = ""
+
+
+def _full_ids(
+    source_cell: str, store: SessionStore, sessions: list[SessionRecord]
+) -> tuple[str, list[tuple[str, str | None, str]]]:
+    """``source_cell`` with each short citation that names exactly one session rewritten
+    to the full id of that session, and ``(old, new, reason)`` for each short citation.
+
+    The full id, not a longer prefix: a prefix that names one session today can name
+    two when the store grows, and the full id cannot."""
+    outcomes: list[tuple[str, str | None, str]] = []
+
+    def full(match: re.Match[str]) -> str:
+        cited = Citation.of(match)
+        if len(cited.id) >= MIN_ID:
+            return match[0]
+        new, reason = None, ""
+        try:
+            session = store.resolve(f"{cited.source}:{cited.id}", sessions)
+        except ValueError as exc:  # no session, or more than one
+            reason = str(exc)
+        else:
+            if len(session.session_id) >= MIN_ID:
+                new = str(cited._replace(id=session.session_id))
+            else:
+                reason = f"the id of {session.reference} has under {MIN_ID} characters"
+        outcomes.append((match[0], new, reason))
+        return new or match[0]
+
+    return STORED.sub(full, source_cell), outcomes
+
+
+def _with_full_ids(
+    rows: list[DecisionRow], *, store: SessionStore, sessions: list[SessionRecord]
+) -> list[DecisionRow]:
+    return [replace(row, source=_full_ids(row.source, store, sessions)[0]) for row in rows]
+
+
+def upgrade_citations(
+    store: SessionStore, *, write: bool
+) -> tuple[list[CitationUpgrade], list[Path]]:
+    """Give each stored citation with an id under ``MIN_ID`` characters the full session id.
+
+    A row written before ``decide --source`` required ``MIN_ID`` characters can hold a
+    shorter id, which ``cairn recall verify`` calls malformed. Such a citation changes
+    only when it names exactly one session of the store. The frame number and every
+    other byte of the document stay, and the write goes through :func:``apply``, under
+    the document lock, as every table write does. A citation that names no session, or
+    several, is reported and left: :data:``cairn.citations.STORED`` still reads it.
+
+    ``write=False`` reads and reports only. Returns the outcome of each short citation,
+    and the documents whose table could not be rewritten (the reason is on stderr).
+    """
+    sessions = store.records(persist=write)
+    found: list[CitationUpgrade] = []
+    failed: list[Path] = []
+    for record in [*sessions, *memory_records(store.config)]:
+        heading = _HEADINGS.get(record.source, _CONVERSATION)
+        try:
+            rows, _problems = read_table(record.path, heading)
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"Warning: {record.path}: {exc}", file=sys.stderr)
+            continue
+        outcomes = [
+            CitationUpgrade(record, row.number, old, new, reason)
+            for row in rows
+            for old, new, reason in _full_ids(row.source, store, sessions)[1]
+        ]
+        found.extend(outcomes)
+        if write and any(outcome.new for outcome in outcomes):
+            written = apply(
+                partial(_document, record.path),
+                record.session_id,
+                partial(_with_full_ids, store=store, sessions=sessions),
+                source=record.source,
+                conversation_heading=heading,
+            )
+            if written is None:
+                failed.append(record.path)
+    return found, failed
+
+
+def _document(path: Path, _session_id: str) -> Path:
+    """A ``find_file`` for a document whose path is known already."""
+    return path
+
+
+def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
+    """``cairn recall upgrade-citations``: list each short citation and its outcome."""
+    found, failed = upgrade_citations(store, write=not args.dry_run)
+    changed = [u for u in found if u.new is not None and u.record.path not in failed]
+    left = [u for u in found if u.new is None]
+
+    def entry(upgrade: CitationUpgrade) -> dict:
+        return {
+            "ref": f"{upgrade.record.reference}#{upgrade.number}",
+            "path": str(upgrade.record.path),
+            "old": upgrade.old,
+            "new": upgrade.new,
+            "reason": upgrade.reason or None,
+        }
+
+    if args.json:
+        data = {
+            "dry_run": bool(args.dry_run),
+            "min_id": MIN_ID,
+            "upgraded": [entry(u) for u in changed],
+            "left": [entry(u) for u in left],
+            "failed": [str(path) for path in failed],
+        }
+        print(json.dumps(data, indent=2))
+        return 1 if failed else 0
+    for upgrade in found:
+        ref = f"{shown_ref(upgrade.record.source, upgrade.record.session_id)}#{upgrade.number}"
+        if upgrade.new is None:
+            print(f"{ref}  {upgrade.old}  left: {upgrade.reason}")
+        elif upgrade.record.path in failed:
+            print(f"{ref}  {upgrade.old}  not written")
+        else:
+            print(f"{ref}  {upgrade.old} -> {upgrade.new}")
+    documents = len({u.record.path for u in changed})
+    verb = "to upgrade" if args.dry_run else "upgraded"
+    print(f"{len(changed)} citations {verb} in {documents} documents, {len(left)} left as they are")
+    return 1 if failed else 0
+
+
 __all__ = [
-    "CITATION_RE",
     "CONFIDENCES",
     "HEADER",
     "HEADING",

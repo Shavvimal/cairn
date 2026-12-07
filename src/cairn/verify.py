@@ -21,22 +21,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import digest, errors
+from .citations import ATTEMPT, JOURNAL, MIN_ID
 from .frames import Frame, locate, read_text
 from .frontmatter import FrontmatterParseError, parse_frontmatter
 from .storage import atomic_write, document_lock, locked
 from .store import SessionRecord, SessionStore, resolve
 
 SCHEMA_VERSION = 1
-# A citation names one frame of one session: ``[claude:3f2a9c1e f11]``. The id is a full
-# session id or a unique prefix of at least 8 characters; ``(?!\()`` keeps Markdown link
-# text out. Layer users import this constant rather than copying the pattern.
-CITATION_RE = re.compile(
-    r"\[(?P<source>[a-z][a-z0-9-]*):(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{7,})"
-    r" f(?P<ordinal>[0-9]+)\](?!\()"
-)
-# Anything shaped like an attempt at a citation; where CITATION_RE does not match at
-# the same position it is a ``malformed-citation``.
-NEAR_CITATION_RE = re.compile(r"\[(?:[a-z][a-z0-9-]*:[^\][\s]*[ \t]+)?f[0-9]+[^\][\r\n]*\](?!\()")
+# The citation format (``[claude:3f2a9c1e f11]``) is in :mod:`cairn.citations`: a journal
+# is read with ``JOURNAL``, and ``ATTEMPT`` finds what only looks like a citation.
 QUOTE_MIN_CHARS = 15
 UNVERIFIED_HEADING = "## Unverified"
 EXIT_FAILED = 4
@@ -508,7 +501,7 @@ def _check_quote(
     report: Report, block: Block, line: int, raw: str, cited: list[Resolved], attempts: int
 ) -> None:
     """Check one quote against the frames its citations resolved to (spec 4.4)."""
-    quote = normalise(CITATION_RE.sub("", raw))
+    quote = normalise(JOURNAL.sub("", raw))
     if not quote:
         return
     report.quotes["total"] += 1
@@ -549,8 +542,8 @@ def check_blocks(blocks: list[Block], verifier: Verifier) -> Report:
     for index, block in enumerate(blocks):
         resolved: list[Resolved] = []
         malformed = 0
-        for near in NEAR_CITATION_RE.finditer(block.masked):
-            if CITATION_RE.match(block.masked, near.start()) or block.masked.startswith(
+        for near in ATTEMPT.finditer(block.masked):
+            if JOURNAL.match(block.masked, near.start()) or block.masked.startswith(
                 "(", near.end()
             ):
                 continue
@@ -563,9 +556,10 @@ def check_blocks(blocks: list[Block], verifier: Verifier) -> Report:
                 "citation",
                 "malformed-citation",
                 near[0],
-                f"{near[0]} is not a citation; write [SOURCE:ID fN] with an id of at least 8 characters",
+                f"{near[0]} is not a citation; write [SOURCE:ID fN] with an id of at least "
+                f"{MIN_ID} characters",
             )
-        for match in CITATION_RE.finditer(block.masked):
+        for match in JOURNAL.finditer(block.masked):
             report.citations["total"] += 1
             result = verifier.check(match["source"], match["id"], int(match["ordinal"]))
             resolved.append(result)
@@ -601,7 +595,7 @@ def check_blocks(blocks: list[Block], verifier: Verifier) -> Report:
         for position, raw in inline_quotes(block):
             if any(first <= position < last for first, last, _, _ in nested):
                 continue  # inside a nested block quote, checked whole above
-            if len(normalise(CITATION_RE.sub("", raw))) < QUOTE_MIN_CHARS:
+            if len(normalise(JOURNAL.sub("", raw))) < QUOTE_MIN_CHARS:
                 report.quotes["skipped_short"] += 1
                 continue
             _check_quote(report, block, block.line_of(position), raw, resolved, attempts[index])
@@ -725,8 +719,6 @@ def run_verify(args: argparse.Namespace, store: SessionStore) -> int:
 
 
 __all__ = [
-    "CITATION_RE",
-    "NEAR_CITATION_RE",
     "QUOTE_MIN_CHARS",
     "SCHEMA_VERSION",
     "normalise",

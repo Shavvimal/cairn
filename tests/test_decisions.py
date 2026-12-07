@@ -475,13 +475,19 @@ class TestDecide(DecisionsFixture):
             ),
             (
                 ("supersede", "3", "x", "--source", "[claude:3f2a9c1e f12],[x]"),
-                "--source must be frame citations like [claude:3f2a9c1e f12], separated by "
-                "spaces, got '[claude:3f2a9c1e f12],[x]'",
+                "--source must be frame citations like [claude:3f2a9c1e f12], with an id of at "
+                "least 8 characters, separated by spaces, got '[claude:3f2a9c1e f12],[x]'",
             ),
             (
                 ("decide", "x", "--source", "[claude:3f2a9c1e  f12]"),
-                "--source must be frame citations like [claude:3f2a9c1e f12], separated by "
-                "spaces, got '[claude:3f2a9c1e  f12]'",
+                "--source must be frame citations like [claude:3f2a9c1e f12], with an id of at "
+                "least 8 characters, separated by spaces, got '[claude:3f2a9c1e  f12]'",
+            ),
+            (
+                # The verifier calls an id under 8 characters malformed, so no row stores one.
+                ("decide", "x", "--source", "[claude:3f2a9c1 f12]"),
+                "--source must be frame citations like [claude:3f2a9c1e f12], with an id of at "
+                "least 8 characters, separated by spaces, got '[claude:3f2a9c1 f12]'",
             ),
         ):
             with self.subTest(argv=argv):
@@ -501,8 +507,8 @@ class TestDecide(DecisionsFixture):
         self.assertEqual((code, out), (2, ""))
         self.assertEqual(
             err,
-            "Error: --source must be frame citations like [claude:3f2a9c1e f12], separated by "
-            f"spaces, got '{marker}'\n",
+            "Error: --source must be frame citations like [claude:3f2a9c1e f12], with an id of "
+            f"at least 8 characters, separated by spaces, got '{marker}'\n",
         )
         self.assertEqual(path.read_bytes(), before)
 

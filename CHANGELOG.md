@@ -5,7 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.23.1]
+## [2.24.0]
+
+### Added
+- `cairn recall upgrade-citations [--dry-run] [--json]` gives each stored citation with
+  an id under 8 characters the full session id, when it names exactly one session. The
+  frame number and every other byte of the document stay. A citation that names no
+  session, or several, is listed and left as it is.
+
+### Changed
+- `decide --source` and `supersede --source` take a session id of 8 characters or more,
+  as `cairn recall verify` does. Before, they stored `[claude:3f2a f1]`, which the
+  verifier then reported as `malformed-citation`. A row already on disk with a shorter
+  id still reads.
+- `src/cairn/citations.py` (new) is the one definition of the citation format.
+  `verify.py` and `decisions.py` each had their own pattern, and the two disagreed on
+  the id length.
 
 ### Fixed
 - A `CODEX_HOME` or `CLAUDE_CONFIG_DIR` value that starts with `~` names the same
@@ -61,11 +76,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take the config as a parameter. The `qmd` functions take the binary path as a
   required argument: the fallback to the global config had no caller. The `resume`
   verb of a source uses the config of its adapter.
-- `tests/test_architecture.py` (new) holds eight rules on the parsed source: no import
+- `tests/test_architecture.py` (new) holds nine rules on the parsed source: no import
   cycle, no function body written twice, no name that the package never uses, no
   private name used outside its owner, no name imported from a module that only
   imported it, no list of harness names outside the registry, no config read at
-  import or outside an entry point, and a package root that holds the version only. See CONTRIBUTING.md,
+  import or outside an entry point, a package root that holds the version only, and
+  no citation pattern outside `citations.py`. See CONTRIBUTING.md,
   "Architecture rules".
 - `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
   two checks on shipped skills (description length, and frontmatter inside the YAML

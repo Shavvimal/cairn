@@ -11,6 +11,6 @@ name (``from cairn import config``, ``from cairn.sources.base import Conversatio
 
 from __future__ import annotations
 
-__version__ = "2.23.1"
+__version__ = "2.24.0"
 
 __all__ = ["__version__"]

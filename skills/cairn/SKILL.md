@@ -132,6 +132,7 @@ cairn recall frame <ref> <n>           # open a cited frame
 cairn recall verify <journal> --digest <dir> [--fix]  # check a journal's citations and quotes; exit 4 on a failure
 cairn recall gaps [--json]             # what recall cannot see right now: export/index lag, disabled sources, rg
 cairn recall decisions [--overdue] [--json]  # active ## Decisions rows (drives "what did we decide")
+cairn recall upgrade-citations [--dry-run]   # give stored citations with a short id the full session id
 cairn recall search "QUERY" -q "VARIANT" --json   # BM25 per phrasing; one hybrid query on --deep or too few hits
 cairn errors CODE                      # meaning, next step and verify command for a failure code
 cairn hook status --harness claude     # last hook requests and their state (codex: also codex_trust)

@@ -1029,5 +1029,67 @@ class TestPackageRoot(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# One owner of the citation format
+# ---------------------------------------------------------------------------
+
+# The mark of a pattern for ``[source:id fN]``: "f" and a digit class, then an escaped
+# closing bracket. The frame marker of a digest (``<!-- f12 ... -->``) has no bracket.
+_FRAME_THEN_BRACKET = re.compile(r"f(?:\(\?|\[0-9\]|\\d).*\\\]", re.DOTALL)
+
+
+def _pattern_texts(tree: ast.AST) -> Iterator[tuple[int, str]]:
+    """``(line, text)`` of each string of a module. An f-string is one text, with ``{}``
+    where a value goes in, so a pattern that is built from parts is still one pattern."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            parts = (
+                part.value
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                else "{}"
+                for part in node.values
+            )
+            yield node.lineno, "".join(parts)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield node.lineno, node.value
+
+
+def _citation_patterns(module: str) -> set[str]:
+    return {
+        f"{module}:{line}"
+        for line, text in _pattern_texts(_modules()[module])
+        if _FRAME_THEN_BRACKET.search(text)
+    }
+
+
+def _own_citation_patterns() -> set[str]:
+    """Where a module other than ``cairn.citations`` writes a regular expression for a
+    frame citation. Two such patterns disagreed on the id length, so a command stored
+    a citation that the verifier refused."""
+    return {
+        use
+        for module in _modules()
+        if module != "cairn.citations"
+        for use in _citation_patterns(module)
+    }
+
+
+class TestCitationFormatHasOneOwner(unittest.TestCase):
+    def test_the_guard_reads_the_patterns_of_the_owner(self):
+        """The mark must match what it guards: the pattern that is built from parts and
+        the pattern in one string. With no match in the owner, the check below passes on
+        any code."""
+        self.assertGreaterEqual(len(_citation_patterns("cairn.citations")), 2)
+
+    def test_no_module_writes_its_own_citation_pattern(self):
+        patterns = _own_citation_patterns()
+        self.assertFalse(
+            patterns,
+            "a regular expression for a frame citation belongs in cairn/citations.py; "
+            "use JOURNAL, is_input or STORED from it:\n"
+            + "\n".join(f"  {use}" for use in sorted(patterns)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

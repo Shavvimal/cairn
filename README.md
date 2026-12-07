@@ -209,6 +209,8 @@ cairn codex decide "Use one PR per layer" --kind decision --revisit-by 2026-12-0
 cairn codex forget 3 --reason hallucination
                                  # withdraw row 3; a later decide of the claim exits 3
 cairn recall decisions --overdue # active decision rows due for review
+cairn recall upgrade-citations --dry-run
+                                 # stored citations with an id under 8 characters
 cairn claude memory import --dry-run
                                  # plan: Claude auto-memory notes as decision rows
 ```

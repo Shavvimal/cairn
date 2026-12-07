@@ -226,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
             return verify.run_verify(args, store)
         if args.command == "decisions":
             return decisions.run_recall(args, store)
+        if args.command == "upgrade-citations":
+            return decisions.run_upgrade(args, store)
         sources = args.source
         if args.command in ("list", "digest"):
             if args.command == "digest":

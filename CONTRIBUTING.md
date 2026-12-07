@@ -124,7 +124,7 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 
 ## Architecture rules
 
-`tests/test_architecture.py` parses `src/cairn` and holds eight rules:
+`tests/test_architecture.py` parses `src/cairn` and holds nine rules:
 
 - No import cycle between modules. An import inside a function counts. An import under
   `if TYPE_CHECKING:` does not.
@@ -143,6 +143,9 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
   it, as a parameter. An adapter gets the config through its constructor. The few
   functions that must read it themselves are in `_CONFIG_ROOTS`, each with its reason.
 - No import in `src/cairn/__init__.py`. The package root holds `__version__` only.
+- No regular expression for a frame citation (`[claude:3f2a9c1e f12]`) outside
+  `src/cairn/citations.py`. That module owns the format: use `JOURNAL` for prose,
+  `is_input` for what a command takes, `STORED` for a row on disk.
 
 An allowlist entry needs a reason, and the test fails when an entry no longer applies.
 The lists for import cycles and unused names are empty. Fix the code before you add an
