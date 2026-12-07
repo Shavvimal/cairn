@@ -396,8 +396,8 @@ class TestUpgrade(WithdrawalFixture):
         self.assertEqual(self.path.read_bytes(), shorter)
 
     def test_a_replacement_of_equal_size_and_time_is_counted_again(self):
-        """The same race, with a replacement that file metadata cannot tell apart: one
-        frame, the same number of bytes, the same modification time."""
+        """The same race, with a replacement of the same size and the same modification
+        time: a count kept by those two values would be reused."""
         rows = "| 1 | Cites itself | decision | high | 2026-10-28 |  | [claude:3f2a9 f2] |"
         original = doc(rows=rows).encode()
         self.path.write_bytes(original)
