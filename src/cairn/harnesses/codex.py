@@ -7,7 +7,7 @@ import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import Event, InvokeRequest, SessionEvent, clip, decode_event
+from .base import Event, InvokeRequest, SessionEvent, clip, decode_event
 from .codex_models import check_codex_invocation, load_codex_model_catalog, models_cache_path
 
 # Shared profile -> Codex sandbox mode. Every run also gets approval_policy="never",

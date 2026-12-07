@@ -185,14 +185,6 @@ _CYCLES_ALLOWED: dict[frozenset[str], str] = {
     frozenset(
         {"cairn", "cairn.cli", "cairn.export_receipt"}
     ): "the package root re-exports cli, and export_receipt reads __version__ from the root",
-    frozenset(
-        {
-            "cairn.harnesses",
-            "cairn.harnesses.antigravity",
-            "cairn.harnesses.claude",
-            "cairn.harnesses.codex",
-        }
-    ): "get_harness imports the adapters, and they import the package's event types",
 }
 
 
@@ -681,6 +673,71 @@ class TestImportFromTheOwner(unittest.TestCase):
             "these names are taken from a module that does not define them, or are "
             "re-exported; import each from its owner:\n"
             + "\n".join(f"  {use}" for use in sorted(passed)),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Harness names come from the registry
+# ---------------------------------------------------------------------------
+
+
+def _harness_names() -> tuple[str, ...]:
+    """The names of the ``HarnessSpec`` rows in ``cairn/registry.py``."""
+    return tuple(
+        node.args[0].value
+        for node in ast.walk(_modules()["cairn.registry"])
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "HarnessSpec"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    )
+
+
+def _own_harness_lists() -> set[str]:
+    """Where a module other than the registry writes its own list of harness names: a
+    tuple, list or set of two or more of them and nothing else, or a ``re.compile``
+    pattern that joins two of them with ``|``. Such a list goes stale when a harness
+    is added; derive it from ``HARNESSES``."""
+    names = _harness_names()
+    joined = re.compile(rf"\b(?:{'|'.join(names)})\|(?:{'|'.join(names)})\b") if names else None
+    found = set()
+    for module, tree in _modules().items():
+        if module == "cairn.registry":
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Tuple | ast.List | ast.Set) and len(node.elts) >= 2:
+                if all(isinstance(e, ast.Constant) and e.value in names for e in node.elts):
+                    found.add(f"{module}:{node.lineno} {ast.unparse(node)}")
+            elif (
+                joined is not None
+                and isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "compile"
+                and node.args
+            ):
+                text = "".join(
+                    part.value
+                    for part in ast.walk(node.args[0])
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                )
+                if joined.search(text):
+                    found.add(f"{module}:{node.lineno} re.compile with harness names")
+    return found
+
+
+class TestHarnessNamesComeFromTheRegistry(unittest.TestCase):
+    def test_the_registry_names_the_harnesses(self):
+        self.assertGreaterEqual(len(_harness_names()), 3)
+
+    def test_no_module_keeps_its_own_list_of_harness_names(self):
+        lists = _own_harness_lists()
+        self.assertFalse(
+            lists,
+            "a list of harness names outside cairn/registry.py goes stale when a harness "
+            "is added; derive it from HARNESSES (HARNESS_NAMES, HOST_NAMES, or a field "
+            "of the rows):\n" + "\n".join(f"  {use}" for use in sorted(lists)),
         )
 
 

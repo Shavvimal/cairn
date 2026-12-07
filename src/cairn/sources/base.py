@@ -30,7 +30,7 @@ from .. import listing, mutations, provenance, qmd
 from ..catalog import Catalog, load_catalog
 from ..jsonl import JsonlStats
 from ..paths import collision_path, get_output_path
-from ..registry import SOURCES
+from ..registry import HOST_NAMES, SOURCES
 from ..rendering import render_conversation, strip_lone_surrogates
 from ..schema import Message, SessionData
 from ..storage import atomic_write, document_lock, lock_path, locked
@@ -492,7 +492,7 @@ class ConversationSource(ABC):
 
         source = next((s.source for s in SOURCES if s.collection == self.collection), None)
         try:
-            if not explicit and source in ("claude", "codex"):
+            if not explicit and source in HOST_NAMES:
                 active_host = detect_harness()
                 hints = any(
                     os.environ.get(name)
@@ -509,7 +509,7 @@ class ConversationSource(ABC):
                     )
             sid = explicit or (
                 get_harness(source).current_id()
-                if source in ("claude", "codex")
+                if source in HOST_NAMES
                 else os.environ.get(self.session_env_var)
             )
         except ValueError as exc:

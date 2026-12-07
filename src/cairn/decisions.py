@@ -54,6 +54,7 @@ from .frontmatter import (
 from .harnesses.claude import claude_project_dir_name
 from .mutations import FindFile, locate
 from .projects import project_root, repo_name_from_dir
+from .registry import SOURCES
 from .storage import atomic_write, document_lock, locked
 
 if TYPE_CHECKING:
@@ -86,8 +87,9 @@ SOURCE_RE: Final = re.compile(
 )
 # A frame citation, ``[<source>:<shortid> f<N>]`` with N a 0-based frame ordinal. The
 # one definition of this grammar in the decisions code; every check below uses it.
+_CITED_SOURCES: Final = "|".join(s.source for s in SOURCES if s.session_type)
 CITATION_RE: Final = re.compile(
-    r"\[(?:claude|codex|antigravity|cursor|granola):[A-Za-z0-9][A-Za-z0-9._-]* f(?:0|[1-9][0-9]*)\]"
+    rf"\[(?:{_CITED_SOURCES}):[A-Za-z0-9][A-Za-z0-9._-]* f(?:0|[1-9][0-9]*)\]"
 )
 _CITATIONS_RE: Final = re.compile(rf"^{CITATION_RE.pattern}(?: {CITATION_RE.pattern})*$")
 # The source cell of a row that ``cairn claude memory import`` wrote:

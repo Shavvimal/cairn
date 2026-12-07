@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..jsonl import find_session_jsonl
-from . import Event, InvokeRequest, SessionEvent, clip, decode_event
+from .base import Event, InvokeRequest, SessionEvent, clip, decode_event
 
 # Shared profile -> Claude permission flags. These are tool-permission guarantees
 # only, not an OS sandbox: Claude's own sandbox settings govern process isolation.

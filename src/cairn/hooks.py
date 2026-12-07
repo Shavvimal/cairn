@@ -26,7 +26,7 @@ from .config import CairnConfig, ConfigError, get_config, user_config_path
 from .harnesses import SessionEvent, get_harness
 from .procs import run_capped
 from .qmd import ensure_collection, list_collections, locked_index, record_update
-from .registry import BY_NAME
+from .registry import BY_NAME, HARNESS_NAMES
 from .runtime import background_environment
 from .storage import atomic_write, lock_path, locked
 
@@ -35,7 +35,6 @@ RETENTION_SECONDS = 7 * 24 * 3600
 RECENT_COMPLETED = 10  # completed requests shown by `hook status` without --all
 MAX_ATTEMPTS = 3
 # Hosts whose lifecycle event cairn can receive: Claude and Codex SessionEnd, agy Stop.
-HOOK_HARNESSES = ("claude", "codex", "antigravity")
 
 
 def job_dir(config: CairnConfig) -> Path:
@@ -407,7 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cairn hook")
     sub = parser.add_subparsers(dest="command", required=True)
     callback = sub.add_parser("handle", help="queue a host session-end event from stdin")
-    callback.add_argument("--harness", required=True, choices=HOOK_HARNESSES)
+    callback.add_argument("--harness", required=True, choices=HARNESS_NAMES)
     callback.add_argument("--require-plugin", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("worker", help="drain/retry durable work, without embedding")
     retry_parser = sub.add_parser(
@@ -415,14 +414,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     retry_parser.add_argument("reference", metavar="SOURCE:FULL_SESSION_ID")
     inspect = sub.add_parser("status", help="show observed execution and queue state")
-    inspect.add_argument("--harness", choices=HOOK_HARNESSES)
+    inspect.add_argument("--harness", choices=HARNESS_NAMES)
     inspect.add_argument(
         "--all",
         action="store_true",
         help=f"list every completed request, not the last {RECENT_COMPLETED}",
     )
     install = sub.add_parser("install", help="record launcher; inspect/register a host hook")
-    install.add_argument("--harness", choices=HOOK_HARNESSES)
+    install.add_argument("--harness", choices=HARNESS_NAMES)
     install.add_argument(
         "--grant-commands",
         action="store_true",
@@ -443,7 +442,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="codex: register the hook but leave its trust to a manual review in /hooks",
     )
     uninstall = sub.add_parser("uninstall", help="remove owned registration; preserve shared data")
-    uninstall.add_argument("--harness", choices=HOOK_HARNESSES)
+    uninstall.add_argument("--harness", choices=HARNESS_NAMES)
     uninstall.add_argument(
         "--dry-run", action="store_true", help="codex: print the planned removals; write nothing"
     )

@@ -38,7 +38,6 @@ from .store import native_id_of
 GAP_WINDOW_DAYS = 30
 GAP_SETTLE_S = 600  # equal to codex_replay.LIVE_CHILD_WINDOW_S
 GAP_HEAL_TIMEOUT_S = 600
-GAP_SOURCES = ("claude", "codex", "antigravity")
 MAX_REFS = 5
 
 
@@ -126,6 +125,8 @@ ENUMERATORS = {
     "codex": codex_sessions,
     "antigravity": antigravity_sessions,
 }
+# The sources that the gap check covers: the ones with an enumerator.
+GAP_SOURCES = tuple(ENUMERATORS)
 
 
 @dataclass

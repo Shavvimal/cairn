@@ -58,7 +58,7 @@ from .qmd import (
     qmd_version,
     read_embed_stamp,
 )
-from .registry import SOURCE_COLLECTIONS
+from .registry import HARNESS_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -330,7 +330,8 @@ _ROUTINE_SET_FIELDS = (*_ROUTINE_SCALARS, "sources", *_ROUTINE_ARGV_FIELDS)
 _ROUTINE_KEY_HINT = (
     "routines.<name> '{...}', routines.<name>.<field>, routines.<name>.outputs.<key>"
 )
-_PROFILE_KEY_HINT = "invoke.<claude|codex>.profiles.<name> '{...}' or .base|extra_args"
+_PROFILE_KEY = f"invoke.<{'|'.join(PROFILE_PEERS)}>.profiles.<name>"
+_PROFILE_KEY_HINT = f"{_PROFILE_KEY} '{{...}}' or .base|extra_args"
 
 
 def _is_null(value: str) -> bool:
@@ -688,7 +689,7 @@ def _unset_dotted(data: dict, key: str) -> str:
         f"unsupported key {key!r} for unset. Use {_SCHEDULE_KEY_HINT}, {_DEEP_KEY_HINT}, "
         f"{_INDEX_KEY_HINT}, "
         "routines.<name>, routines.<name>.<optional field>, routines.<name>.outputs.<key> or "
-        "invoke.<claude|codex>.profiles.<name>"
+        f"{_PROFILE_KEY}"
     )
 
 
@@ -855,7 +856,7 @@ def build_config_parser() -> argparse.ArgumentParser:
         metavar="KEY",
         help=(
             "routines.<name> | routines.<name>.<optional field> | "
-            "routines.<name>.outputs.<key> | invoke.<claude|codex>.profiles.<name>"
+            f"routines.<name>.outputs.<key> | {_PROFILE_KEY}"
         ),
     )
     p_add = sub.add_parser(
@@ -1418,7 +1419,7 @@ def _check_recall_first(harness: str | None) -> None:
 
     if harness == "antigravity":
         return
-    for name in (harness,) if harness else ("claude", "codex"):
+    for name in (harness,) if harness else HOST_NAMES:
         label = f"recall-first [{name}]"
         home = harness_home(name)
         if not home.is_dir():
@@ -1469,7 +1470,7 @@ def build_doctor_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="path to the plugin's plugin.json (else $CLAUDE_PLUGIN_ROOT) for a drift check",
     )
-    parser.add_argument("--harness", choices=("claude", "codex", "antigravity"))
+    parser.add_argument("--harness", choices=HARNESS_NAMES)
     parser.add_argument(
         "--strict-index",
         action="store_true",

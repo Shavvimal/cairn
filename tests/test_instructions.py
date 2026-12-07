@@ -13,7 +13,11 @@ from unittest.mock import patch
 
 from cairn import instructions
 from cairn.instructions import BLOCK_VERSION, END_LINE, render
+from cairn.registry import HARNESSES
 from tests.test_shared_store import StoreFixture
+
+# (recall skill, search skill) per host, as the registry holds them.
+HOST_SKILLS = {spec.name: spec.skills for spec in HARNESSES if spec.skills is not None}
 
 # A change to the block text must bump BLOCK_VERSION and these pins together.
 PINNED = {
@@ -56,7 +60,7 @@ class InstructionsFixture(StoreFixture):
 
 class TestRender(InstructionsFixture):
     def test_render_is_byte_stable_and_at_most_twelve_lines(self):
-        for harness, (recall, search) in instructions.SKILL_NAMES.items():
+        for harness, (recall, search) in HOST_SKILLS.items():
             with self.subTest(harness=harness):
                 block = render(harness)
                 self.assertEqual(block, render(harness))

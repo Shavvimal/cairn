@@ -60,7 +60,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import Event, InvokeRequest, SessionEvent, clip
+from .base import Event, InvokeRequest, SessionEvent, clip
 
 if TYPE_CHECKING:
     from ..config import BillingPolicy

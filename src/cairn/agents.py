@@ -34,8 +34,9 @@ from pathlib import Path
 from .config import CairnConfig, ConfigError, get_config
 from .harnesses import detect_harness, get_harness
 from .health import Thresholds, activity_of, parse_iso
+from .registry import HARNESS_NAMES
 
-_SESSION_REF = re.compile(r"^(claude|codex|antigravity):\S+$")
+_SESSION_REF = re.compile(rf"^({'|'.join(HARNESS_NAMES)}):\S+$")
 _TASK_ID = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
 _TASK_STATUS = re.compile(r"<status>\s*([A-Za-z_-]+)\s*</status>")
 _TAIL_BYTES = 256 * 1024

@@ -105,7 +105,7 @@ from .harnesses.claude import KEYCHAIN_GUIDANCE, keychain_failure
 from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .mutations import invalid_owner_message, valid_owner
-from .registry import BY_NAME
+from .registry import BY_NAME, HOST_NAMES
 from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
 from .timeutil import now_iso
@@ -166,7 +166,7 @@ DEPTH_ENV = "CAIRN_INVOKE_DEPTH"
 CALLER_ENV = "CAIRN_INVOKE_CALLER"
 
 PUBLICATION_STEPS = ("exported", "caller_exported", "linked", "exchange_written", "indexed")
-_CALLER_REF = re.compile(r"^(claude|codex):\S+$")
+_CALLER_REF = re.compile(rf"^({'|'.join(HOST_NAMES)}):\S+$")
 
 
 class UsageError(Exception):
