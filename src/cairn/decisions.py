@@ -1287,28 +1287,35 @@ def plan_citation_upgrade(
     return "".join(lines), outcomes, problems
 
 
-def _cited_session(store: SessionStore, sessions: list[SessionRecord]) -> Cited:
+class _CitedSessions:
     """The :data:``Cited`` of a store. A short id is made full only when it names one
     session and that session holds the cited frame: a short id whose own session is
     gone can match one other session by chance, and the frame number tells them apart
-    when that session is shorter."""
-    # Frame counts by the state of the file, not by its path alone: a document can
-    # change between the first read of the upgrade and the read under its lock.
-    frame_counts: dict[tuple[Path, int, int], int] = {}
+    when that session is shorter.
 
-    def cited(source: str, short: str, ordinal: str) -> SessionRecord:
-        session = store.resolve(f"{source}:{short}", sessions)  # ValueError: none, several
-        try:
-            state = session.path.stat()
-            key = (session.path, state.st_mtime_ns, state.st_size)
-            if key not in frame_counts:
+    The frame count of a session is kept until :meth:``forget``. A writer calls it when
+    it holds the lock of a document, so no count that was read before the lock decides
+    a write."""
+
+    def __init__(self, store: SessionStore, sessions: list[SessionRecord]) -> None:
+        self._store = store
+        self._sessions = sessions
+        self._frame_counts: dict[Path, int] = {}
+
+    def forget(self) -> None:
+        self._frame_counts.clear()
+
+    def __call__(self, source: str, short: str, ordinal: str) -> SessionRecord:
+        session = self._store.resolve(f"{source}:{short}", self._sessions)  # none, several
+        if session.path not in self._frame_counts:
+            try:
                 _anchor, found = frames.locate(frames.read_text(session.path))
-                frame_counts[key] = len(found)
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ValueError(f"cannot read {session.reference}: {exc}") from exc
-        except ValueError as exc:  # a legacy or a corrupt export has no frames
-            raise ValueError(f"{session.reference} has no frames to cite: {exc}") from exc
-        count = frame_counts[key]
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ValueError(f"cannot read {session.reference}: {exc}") from exc
+            except ValueError as exc:  # a legacy or a corrupt export has no frames
+                raise ValueError(f"{session.reference} has no frames to cite: {exc}") from exc
+            self._frame_counts[session.path] = len(found)
+        count = self._frame_counts[session.path]
         # A frame number is text here. One with more digits than the count is past it,
         # and int() refuses a number of several thousand digits.
         if len(ordinal) > len(str(count)) or int(ordinal) >= count:
@@ -1316,10 +1323,10 @@ def _cited_session(store: SessionStore, sessions: list[SessionRecord]) -> Cited:
             raise ValueError(f"{session.reference} has no frame {shown}")
         return session
 
-    return cited
 
-
-def _upgrade_document(record: SessionRecord, cited: Cited, *, write: bool) -> list[Outcome]:
+def _upgrade_document(
+    record: SessionRecord, cited: _CitedSessions, *, write: bool
+) -> list[Outcome]:
     """The outcomes for one document. Raises when the document holds an upgradable
     citation and cannot be upgraded: :class:``TableProblem`` for a table that does not
     parse, ``OSError`` or ``UnicodeDecodeError`` for a file that cannot be read, and
@@ -1327,9 +1334,10 @@ def _upgrade_document(record: SessionRecord, cited: Cited, *, write: bool) -> li
 
     The first read is the prefix that the table reader reads, without a lock: most
     documents hold no short citation. A document that needs a write is read again
-    whole, under its lock in a real run, and the outcomes come from that second read.
-    So the report names what was written, and a dry run fails on the documents that a
-    real run cannot read or parse. Only the write itself can still fail later.
+    whole, under its lock in a real run, and the outcomes come from that second read,
+    with the frame counts read again after the lock is taken. So the report names what
+    was written, and a dry run fails on the documents that a real run cannot read or
+    parse. Only the write itself can still fail later.
     """
     heading = _HEADINGS.get(record.source, _CONVERSATION)
     path = record.path
@@ -1337,6 +1345,7 @@ def _upgrade_document(record: SessionRecord, cited: Cited, *, write: bool) -> li
     if all(outcome.new is None for outcome in outcomes):
         return outcomes
     with locked(document_lock(path)) if write else nullcontext():
+        cited.forget()  # a count from before the lock must not decide this write
         # Keep CRLF and every other byte exactly: frame lengths count them.
         with path.open(encoding="utf-8", newline="") as handle:
             text = handle.read()
@@ -1367,7 +1376,7 @@ def upgrade_citations(
     example): such a document is no record, so it is in neither part of the result.
     """
     sessions = store.records(persist=write)
-    cited = _cited_session(store, sessions)
+    cited = _CitedSessions(store, sessions)
     found: list[CitationUpgrade] = []
     failed: dict[Path, str] = {}
     for record in [*sessions, *memory_records(store.config)]:

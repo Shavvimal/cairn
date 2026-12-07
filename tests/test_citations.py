@@ -6,6 +6,7 @@ The upgrade tests write real export documents into a temp store, as
 
 from __future__ import annotations
 
+import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from cairn.citations import JOURNAL, MIN_ID, STORED, is_input
 from cairn.decisions import plan_citation_upgrade
 from cairn.registry import SOURCES
 from tests.test_decisions import SID, doc, messages, notes_with
-from tests.test_recall_digest import document
+from tests.test_recall_digest import document, msg
 from tests.test_shared_store import table_rows
 from tests.test_withdrawals import WithdrawalFixture
 
@@ -392,6 +393,35 @@ class TestUpgrade(WithdrawalFixture):
             f"claude:3f2a9c1e#1  [claude:3f2a9 f2]  left: claude:{SID} has no frame 2\n"
             "0 citations upgraded in 0 documents, 1 left as they are, 0 documents failed\n",
         )
+        self.assertEqual(self.path.read_bytes(), shorter)
+
+    def test_a_replacement_of_equal_size_and_time_is_counted_again(self):
+        """The same race, with a replacement that file metadata cannot tell apart: one
+        frame, the same number of bytes, the same modification time."""
+        rows = "| 1 | Cites itself | decision | high | 2026-10-28 |  | [claude:3f2a9 f2] |"
+        original = doc(rows=rows).encode()
+        self.path.write_bytes(original)
+        before = self.path.stat()
+        shorter = b""
+        for pad in range(len(original)):  # one message, padded to the same size
+            only = [msg("user", "2026-10-28T09:00:00Z", "Plan." + "x" * (pad // 2))]
+            title = "Fix the widget pipeline retry bug" + "y" * (pad - pad // 2)
+            shorter = document(SID, only, notes=notes_with(rows), title=title).encode()
+            if len(shorter) >= len(original):
+                break
+        self.assertEqual(len(shorter), len(original))
+        real = decisions.document_lock
+
+        def replace_then_lock(path: Path) -> Path:
+            if path == self.path:
+                self.path.write_bytes(shorter)
+                os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return real(path)
+
+        with mock.patch.object(decisions, "document_lock", replace_then_lock):
+            code, text, _ = self.recall("upgrade-citations")
+        self.assertEqual(code, 0)
+        self.assertIn(f"[claude:3f2a9 f2]  left: claude:{SID} has no frame 2\n", text)
         self.assertEqual(self.path.read_bytes(), shorter)
 
     def test_a_document_that_cannot_be_read_whole_fails_the_same_in_a_dry_run(self):
