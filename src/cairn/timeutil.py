@@ -1,17 +1,13 @@
 """Shared time helpers for the source skills.
 
-Centralises the few time literals that were otherwise copy-pasted across every
-skill's export loop (the "recent" cutoff window and today's date stamp), so the
-values have one named home instead of recurring as bare literals.
+One home for the time parsing and the timestamp forms that the sources, recall and
+the records share, so each form is written once.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
-
-# The "--today"/"recent" lookback window. One day, expressed in seconds.
-SECONDS_PER_DAY: int = 86_400
 
 _SINCE_DURATION = re.compile(r"(\d+)([dw])")
 
@@ -161,19 +157,12 @@ def today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def recent_cutoff_timestamp() -> float:
-    """UTC Unix timestamp marking the start of the ``--today`` lookback window."""
-    return datetime.now(UTC).timestamp() - SECONDS_PER_DAY
-
-
 __all__ = [
-    "SECONDS_PER_DAY",
     "now_iso",
     "now_iso_z",
     "parse_date_range",
     "parse_iso",
     "parse_iso_utc",
     "parse_since",
-    "recent_cutoff_timestamp",
     "today_str",
 ]

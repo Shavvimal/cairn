@@ -15,7 +15,7 @@ from pathlib import Path
 from cairn import config, mutations
 from cairn.catalog import RACY_GUARD_NS, Catalog, catalog_path, load_catalog, scan
 from cairn.frontmatter import FrontmatterParseError, parse_frontmatter, read_frontmatter_head
-from cairn.store import SessionStore, read_record
+from cairn.store import SessionStore, record_from_frontmatter
 from tests.test_shared_store import StoreFixture
 
 
@@ -31,7 +31,8 @@ class CatalogFixture(StoreFixture):
     def full_scan(self, collection="codex-sessions", source="codex", session_type="codex-session"):
         found = []
         for path in sorted(self.output_dir(collection).rglob("*.md")):
-            record = read_record(path, source, "session_id", session_type)
+            fm = parse_frontmatter(path.read_text(encoding="utf-8"))
+            record = record_from_frontmatter(path, fm, source, "session_id", session_type)
             if record:
                 found.append(record)
         return found

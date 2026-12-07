@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .catalog import Catalog, load_catalog
 from .config import CairnConfig
-from .frontmatter import escape_scalar, parse_frontmatter
+from .frontmatter import escape_scalar
 from .registry import SOURCES
 from .schema import Message, SessionData
 from .timeutil import parse_iso_utc
@@ -212,14 +212,6 @@ def record_from_frontmatter(
         str(doc_type),
         (fm.get("parent_session_id") or None) if isinstance(doc_type, str) else None,
     )
-
-
-def read_record(
-    path: Path, source: str, id_field: str, session_types: SessionTypes
-) -> SessionRecord | None:
-    """Parse one file in full and build its record (the catalog-free path)."""
-    fm = parse_frontmatter(path.read_text(encoding="utf-8"))
-    return record_from_frontmatter(path, fm, source, id_field, session_types)
 
 
 def collection_records(

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import math
 import os
@@ -563,10 +562,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(json.dumps(report, indent=2))
         else:
+            # Imported here: the SessionEnd handler above must start fast, and only
+            # this worker path needs the adapters.
             from .sources.guards import ParserDrift
+            from .sources.loader import load_source
 
-            module = importlib.import_module(f"cairn.sources.{args.source}")
-            source = getattr(module, f"{args.source.title()}Source")()
+            source = load_source(args.source)
             with locked(lock_path(source.output_dir, "operation")):
                 try:
                     print(source.export_target(args.session_id, args.transcript))

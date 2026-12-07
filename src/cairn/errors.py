@@ -28,9 +28,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-# The only placeholders a ``verify`` argv may hold. A site fills what it knows; an
-# argv with an unfilled placeholder is left out of ``fix``, never sent as a template.
-PLACEHOLDERS = ("name", "thread_id", "peer", "harness")
+# A placeholder in a ``verify`` argv. A site fills what it knows; an argv with an
+# unfilled placeholder is left out of ``fix``, never sent as a template.
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
 
 RENDER_COMMAND = "python -m cairn.errors --render > docs/error-codes.md"
@@ -625,12 +624,6 @@ def code_of(exc: BaseException, default: str) -> str:
     return getattr(exc, "code", None) or default
 
 
-def exit_for(code: str, command: str | None = None) -> int:
-    """The exit the registry records for ``code`` (from ``command``, when it differs)."""
-    row = entry(code)
-    return row.exit_by_command.get(command, row.exit) if command else row.exit
-
-
 def fix(code: str, **fill: str | None) -> dict[str, Any]:
     """``{"next_step": ..., "verify": [...]}``; ``verify`` is left out when absent or
     when a placeholder in it stays unfilled."""
@@ -857,14 +850,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
-    "PLACEHOLDERS",
     "REGISTRY",
     "ErrorCode",
     "code_line",
     "code_of",
     "emit",
     "entry",
-    "exit_for",
     "fail",
     "failure",
     "finding",

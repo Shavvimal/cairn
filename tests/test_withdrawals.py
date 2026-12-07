@@ -27,7 +27,7 @@ from cairn.decisions import HEADER, SEPARATOR
 from cairn.withdrawals import fingerprint, normalise_claim
 from tests.test_decisions import SID, doc
 from tests.test_recall_digest import document, msg
-from tests.test_shared_store import StoreFixture
+from tests.test_shared_store import StoreFixture, table_rows
 
 SOURCES = {
     "claude": ("claude-code-sessions", "ClaudeSource"),
@@ -176,7 +176,7 @@ class TestForget(WithdrawalFixture):
             ],
         )
         self.assertEqual(list(json.loads(self.ledger.read_text())), list(withdrawals.FIELDS))
-        row = decisions.parse(path.read_text())[0]
+        row = table_rows(path.read_text())[0]
         self.assertEqual((row.state, row.withdrawn_reason), ("struck", "stale"))
 
     def test_ledger_record_has_no_claim_text(self):
@@ -221,7 +221,7 @@ class TestForget(WithdrawalFixture):
             "| 4 | ~~Old plan~~ superseded by #5, withdrawn: wrong_source | decision |",
             path.read_text(),
         )
-        row = decisions.parse(path.read_text())[3]
+        row = table_rows(path.read_text())[3]
         self.assertEqual((row.state, row.withdrawn_reason), ("struck", "wrong_source"))
 
     def test_forget_round_trips_claims_at_markdown_boundaries(self):
@@ -232,7 +232,7 @@ class TestForget(WithdrawalFixture):
             "| 4 | ~~Paths under ~~~ superseded by #1 | decision | low | 2026-10-28 |  |  |"
         )
         path = self.write_doc("a.md", doc(rows=rows))
-        before = decisions.parse(path.read_text())
+        before = table_rows(path.read_text())
         self.assertEqual(
             [r.claim for r in before],
             ["Store files in ~", "~/cache is the root", "Pipe a | b ends in \\", "Paths under ~"],
@@ -244,7 +244,7 @@ class TestForget(WithdrawalFixture):
                 )
                 self.assertEqual((code, err), (0, ""))
         self.assertIn("| 1 | ~~Store files in ~~~ withdrawn: stale |", path.read_text())
-        after = decisions.parse(path.read_text())
+        after = table_rows(path.read_text())
         self.assertEqual([r.claim for r in after], [r.claim for r in before])
         self.assertEqual([r.withdrawn_reason for r in after], ["stale"] * 4)
         self.assertEqual(after[3].suffix, "superseded by #1, withdrawn: stale")
@@ -269,7 +269,7 @@ class TestForget(WithdrawalFixture):
     def test_unknown_withdrawn_marker_is_an_ordinary_strike(self):
         rows = "| 2 | ~~Use the queue~~ withdrawn: wrong | decision | high | 2026-10-28 |  |  |"
         path = self.write_doc("a.md", doc(rows=rows))
-        self.assertIsNone(decisions.parse(path.read_text())[0].withdrawn_reason)
+        self.assertIsNone(table_rows(path.read_text())[0].withdrawn_reason)
         code, out, _ = self.run_verb("forget", "2", "--reason", "wrong_source", "--session-id", SID)
         self.assertEqual(
             (code, out), (0, "Withdrew row #2 in claude:3f2a9c1e (reason: wrong_source)\n")
@@ -526,9 +526,7 @@ class TestGuard(WithdrawalFixture):
             (last["event"], last["reason"], last["row"], last["session_id"]),
             ("unwithdrawn", None, 6, SID),
         )
-        self.assertEqual(
-            decisions.parse(path.read_text())[-1].claim, "Use Postgres 16 for the queue"
-        )
+        self.assertEqual(table_rows(path.read_text())[-1].claim, "Use Postgres 16 for the queue")
         # The claim is no longer withdrawn; --force on a free claim appends nothing.
         self.assertEqual(
             self.run_verb("decide", "Use Postgres 16 for the queue", "--session-id", SID)[0], 0
@@ -567,7 +565,7 @@ class TestGuard(WithdrawalFixture):
                 "the claim stays withdrawn\n",
             ),
         )
-        self.assertEqual(decisions.parse(path.read_text())[-1].number, 6)
+        self.assertEqual(table_rows(path.read_text())[-1].number, 6)
         self.assertEqual([r["event"] for r in self.records()], ["withdrawn"])
         # The new row is hidden through ledger evidence.
         _, data, _ = self.recall("decisions", "--all-projects", "--json")
@@ -618,7 +616,7 @@ class TestGuard(WithdrawalFixture):
         self.assertEqual(
             out, "Struck #2; added #6 to claude:3f2a9c1e: Use Postgres 16 for the queue\n"
         )
-        rows = decisions.parse(path.read_text())
+        rows = table_rows(path.read_text())
         self.assertEqual((rows[1].superseded_by, rows[-1].number), (6, 6))
         last = self.records()[-1]
         self.assertEqual((last["event"], last["row"]), ("unwithdrawn", 6))
@@ -642,7 +640,7 @@ class TestGuard(WithdrawalFixture):
         path = self.write_doc("a.md", doc(rows=ROWS))
         self.assertEqual(self.run_verb("decide", "~", "--session-id", SID)[0], 0)
         self.assertEqual(self.run_verb("supersede", "6", "Home", "--session-id", SID)[0], 0)
-        rows = decisions.parse(path.read_text())
+        rows = table_rows(path.read_text())
         self.assertEqual((rows[5].claim, rows[5].superseded_by), ("~", 7))
         self.assertEqual(
             self.run_verb("forget", "7", "--reason", "stale", "--session-id", SID)[0], 0
@@ -928,7 +926,7 @@ class TestProcesses(StoreFixture):
             _out, err = process.communicate(timeout=60)
             self.assertEqual(process.returncode, 0, err)
         path = next((self.root / "data" / "codex-sessions").rglob("*.md"))
-        rows = decisions.parse(path.read_text())
+        rows = table_rows(path.read_text())
         self.assertEqual([r.withdrawn_reason for r in rows], ["other"] * 6)
         ledger = config.get_config().data_root / "withdrawn.jsonl"
         self.assertEqual(len(ledger.read_text().splitlines()), 6)

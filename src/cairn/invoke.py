@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib
 import json
 import os
 import re
@@ -107,6 +106,7 @@ from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .mutations import invalid_owner_message, valid_owner
 from .registry import BY_NAME
+from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
 from .timeutil import now_iso
 
@@ -249,12 +249,6 @@ def _transcript(config: CairnConfig, harness: Harness, state: ThreadState, round
         return harness.transcript_path(store, state.thread_id, when)
     except OSError:
         return None
-
-
-def _load_source(name: str) -> Any:
-    """A fresh source adapter, imported lazily (the modules bind config at import)."""
-    module = importlib.import_module(f"cairn.sources.{name}")
-    return getattr(module, f"{name.title()}Source")()
 
 
 def _split_ref(ref: str) -> tuple[str, str]:
@@ -559,7 +553,7 @@ def _set_owner(state: ThreadState) -> None:
     from .mutations import set_owner
 
     assert state.thread_id is not None and state.owner is not None
-    source = _load_source(state.peer)
+    source = load_source(state.peer)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             written = set_owner(source.find_file, state.thread_id, state.owner)
@@ -586,8 +580,8 @@ def _step_linked(config: CairnConfig, state: ThreadState, round_: dict) -> None:
         raise RuntimeError("no thread id was captured; nothing to link")
     caller = round_["caller_session"]
     source, native = _split_ref(caller)
-    peer_source = _load_source(state.peer)
-    caller_source = peer_source if source == state.peer else _load_source(source)
+    peer_source = load_source(state.peer)
+    caller_source = peer_source if source == state.peer else load_source(source)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             up = add_link(peer_source.find_file, state.thread_id, "parent", caller)
@@ -1825,7 +1819,7 @@ class Runner:
         source, native = _split_ref(caller)
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                document = _load_source(source).find_file(native)
+                document = load_source(source).find_file(native)
         except Exception:  # a lookup is an optimisation, never a failure
             return
         if document is not None and state.caller_session == caller:

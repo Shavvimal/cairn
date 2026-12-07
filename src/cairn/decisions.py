@@ -69,15 +69,6 @@ HEADING: Final = DECISIONS_SECTION
 HEADER: Final = "| # | claim | kind | confidence | since | revisit_by | source |"
 SEPARATOR: Final = "|---|-------|------|------------|-------|------------|--------|"
 SEPARATOR_RE: Final = re.compile(r"^\|(?:\s*:?-+:?\s*\|){7}$")
-CANONICAL_ROW_RE: Final = re.compile(
-    r"^\| (?P<n>[1-9][0-9]{0,8})"
-    r" \| (?P<claim>(?:[^|\\]|\\.)+)"
-    r" \| (?P<kind>decision|fact|commitment|hunch)"
-    r" \| (?P<confidence>high|medium|low)"
-    r" \| (?P<since>[0-9]{4}-[0-9]{2}-[0-9]{2})"
-    r" \| (?P<revisit_by>[0-9]{4}-[0-9]{2}-[0-9]{2})?"
-    r" \| (?P<source>(?:[^|\\]|\\.)*) \|$"
-)
 CELL_RE: Final = re.compile(r"\s*((?:[^|\\]|\\.)*?)\s*\|")
 # The struck claim is any text without ``~~``; it may start or end with one ``~``
 # (``Store files in ~`` renders as ``~~Store files in ~~~``, a claim of exactly ``~``
@@ -388,22 +379,6 @@ def parse_table(lines: list[str], span: tuple[int, int]) -> tuple[list[DecisionR
             kept.append(row)
     problems.sort(key=lambda problem: problem.line)
     return kept, problems
-
-
-def parse(text: str, *, conversation_heading: str | None = _CONVERSATION) -> list[DecisionRow]:
-    """The rows of a document's Decisions section; ``[]`` when it has none.
-
-    Raises :class:`TableProblem` for the first problem, so a caller never acts on a
-    table it read only in part.
-    """
-    lines = text.splitlines(keepends=True)
-    _notes, section = scan_annotations(lines, conversation_heading=conversation_heading)
-    if section is None:
-        return []
-    rows, problems = parse_table(lines, section)
-    if problems:
-        raise TableProblem(problems[0].line, problems[0].reason)
-    return rows
 
 
 # --------------------------------------------------------------------------
@@ -1177,7 +1152,6 @@ def run_recall(args: argparse.Namespace, store: SessionStore) -> int:
 
 
 __all__ = [
-    "CANONICAL_ROW_RE",
     "CITATION_RE",
     "CONFIDENCES",
     "HEADER",
@@ -1205,7 +1179,6 @@ __all__ = [
     "memory_label",
     "memory_records",
     "overdue_rows",
-    "parse",
     "parse_row",
     "parse_table",
     "read_table",

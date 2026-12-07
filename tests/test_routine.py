@@ -23,6 +23,7 @@ from unittest.mock import patch
 from cairn import config, errors, routine, routine_plan, routine_run
 from cairn.procs import ProcessCleanupError
 from cairn.storage import lock_path
+from tests.test_errors import exit_for
 from tests.test_shared_store import StoreFixture
 
 TODAY = date(2026, 11, 12)  # the worked example of spec section 7.4
@@ -256,7 +257,7 @@ class TestTemplate(RoutineFixture):
         self.assertEqual(
             err.splitlines()[1], "code: CONFIG_INVALID (run 'cairn errors CONFIG_INVALID')"
         )
-        self.assertEqual(errors.exit_for("CONFIG_INVALID", "routine"), code)
+        self.assertEqual(exit_for("CONFIG_INVALID", "routine"), code)
 
     def test_unknown_routine_reports_code(self):
         code, _out, err = self.cli("status", "nightly")
@@ -1057,7 +1058,7 @@ class TestPauseResume(HardeningFixture):
         self.cli("pause", "daily", "--reason", "away")
         code, out, err = self.cli("status", "daily", "--json")
         self.assertEqual((code, json.loads(out)["code"]), (2, "ROUTINE_HELD"))
-        self.assertEqual(errors.exit_for("ROUTINE_HELD"), code)
+        self.assertEqual(exit_for("ROUTINE_HELD"), code)
 
     def test_doctor_reports_paused_and_disabled(self):
         self.cli("pause", "daily", "--reason", "moving house")

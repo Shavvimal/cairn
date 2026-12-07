@@ -358,27 +358,7 @@ class TestNoImportCycle(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 # Names that the package does not use, as "module:name", and why each stays.
-_UNUSED_ALLOWED: dict[str, str] = {
-    # Only tests use these.
-    "cairn.sources.antigravity:build_parser": "tests/test_docs_cli.py loads it by name",
-    "cairn.sources.claude:build_parser": "tests/test_docs_cli.py loads it by name",
-    "cairn.sources.codex:build_parser": "tests/test_docs_cli.py loads it by name",
-    "cairn.sources.cursor:build_parser": "tests/test_docs_cli.py loads it by name",
-    "cairn.sources.granola:build_parser": "tests/test_docs_cli.py loads it by name",
-    "cairn.decisions:CANONICAL_ROW_RE": "the row format that tests hold render_row to",
-    "cairn.decisions:parse": "the whole-document reader that tests check the writers with",
-    "cairn.errors:PLACEHOLDERS": "the list that tests hold the verify commands to",
-    "cairn.errors:exit_for": "tests read the registry's exit codes through it",
-    "cairn.frontmatter:extract_my_notes_section": "tests compare extract_annotations with it",
-    "cairn.jsonl:parse_jsonl": "only its own tests call it",
-    "cairn.store:read_record": "the catalog-free parse that tests compare the catalog with",
-    "cairn.verify:REASONS": "the list that tests hold the reported reasons to",
-    # Nothing uses these. Their modules are re-exported by the package root, so a
-    # removal changes the import surface of the package: the owner decides.
-    "cairn.frontmatter:PRESERVED_FIELDS": "informational list, kept by its own comment",
-    "cairn.paths:session_dir": "exported by a module of the package root",
-    "cairn.timeutil:recent_cutoff_timestamp": "exported by a module of the package root",
-}
+_UNUSED_ALLOWED: dict[str, str] = {}
 
 
 def _is_dunder(name: str) -> bool:

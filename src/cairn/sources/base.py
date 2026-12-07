@@ -254,6 +254,11 @@ class ConversationSource(ABC):
             f"parser drift: {self.source_name}:{native_id}; see 'cairn doctor'"
         )
 
+    def export_target(self, session_id: str, transcript_path: str | None) -> Path:
+        """Export one session by its id and return the document path. Only a targeted
+        source (see :mod:`cairn.registry`) can do this."""
+        raise NotImplementedError(f"{self.source_name} cannot export one session by its id")
+
     def discard_catalog(self) -> None:
         """Forget the loaded catalog and the id index built from it, without saving.
         The next use reads the catalog again."""

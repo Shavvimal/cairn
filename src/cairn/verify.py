@@ -39,18 +39,6 @@ CITATION_RE = re.compile(
 NEAR_CITATION_RE = re.compile(r"\[(?:[a-z][a-z0-9-]*:[^\][\s]*[ \t]+)?f[0-9]+[^\][\r\n]*\](?!\()")
 QUOTE_MIN_CHARS = 15
 UNVERIFIED_HEADING = "## Unverified"
-REASONS = (
-    "malformed-citation",
-    "session-not-in-digest",
-    "ambiguous-session",
-    "sidecar-missing",
-    "bad-ordinal",
-    "frame-not-in-digest",
-    "export-unreadable",
-    "hash-mismatch",
-    "quote-not-found",
-    "quote-uncited",
-)
 EXIT_FAILED = 4
 
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -740,7 +728,6 @@ __all__ = [
     "CITATION_RE",
     "NEAR_CITATION_RE",
     "QUOTE_MIN_CHARS",
-    "REASONS",
     "SCHEMA_VERSION",
     "normalise",
     "run_verify",

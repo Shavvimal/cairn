@@ -22,19 +22,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Fields preserved across re-syncs so manual edits survive: the tail fields are
-# re-emitted by preserved_tail(); ``title`` is preserved separately via
-# resolve_title() in each adapter's head. (Informational - not used as control flow.)
-PRESERVED_FIELDS = {
-    "comments",
-    "projects",
-    "status",
-    "tags",
-    "rating",
-    "title",
-    "links",
-    "owner",
-}
 PRESERVED_SECTION = "## My Notes"
 # The decisions table: preserved like My Notes, but only directly after it.
 DECISIONS_SECTION = "## Decisions"
@@ -43,6 +30,8 @@ Span = tuple[int, int]
 
 _DOCUMENT_RE = re.compile(r"\A(---\n)(.*?)(\n---\n)(.*)\Z", re.DOTALL)
 # The fields of the preserved tail of a head, in the order preserved_tail() writes them.
+# They survive a re-sync, so manual edits stay. ``title`` is preserved apart from them,
+# through resolve_title() in each adapter's head.
 TAIL_FIELDS = ("status", "tags", "rating", "comments", "projects", "links", "owner")
 _TAIL_KEYS = tuple(f"{name}:" for name in TAIL_FIELDS)
 
@@ -192,10 +181,14 @@ def read_frontmatter_head(path: Path, limit: int = MAX_FRONTMATTER_BYTES) -> dic
     return parse_frontmatter("".join(parts))
 
 
-def extract_my_notes_section(
+def extract_annotations(
     content: str, *, conversation_heading: str | None = "## Conversation"
 ) -> str | None:
-    """Extract the '## My Notes' section from existing content.
+    """The preserved annotation block: My Notes, then ``## Decisions`` when it follows.
+
+    Each part is right-stripped and the two are joined by one blank line, so a
+    document rendered from this value (through :func:`notes_block`) gives the same
+    value again. Without a Decisions section the result is My Notes alone.
 
     A ``## `` heading inside a fenced code block does not end the section. A fence
     left open to the end of the file is treated as plain text instead: otherwise
@@ -205,21 +198,6 @@ def extract_my_notes_section(
     Chat sources stop before their conversation so transcript text cannot become
     annotations. Meetings pass ``None``: their native notes and summaries precede
     My Notes and may legitimately contain any heading, including Conversation.
-    """
-    lines = content.splitlines()
-    notes, _decisions = scan_annotations(lines, conversation_heading=conversation_heading)
-    return _section_text(lines, notes)
-
-
-def extract_annotations(
-    content: str, *, conversation_heading: str | None = "## Conversation"
-) -> str | None:
-    """The preserved annotation block: My Notes, then ``## Decisions`` when it follows.
-
-    Each part is right-stripped and the two are joined by one blank line, so a
-    document rendered from this value (through :func:`notes_block`) gives the same
-    value again. Without a Decisions section the result equals
-    :func:`extract_my_notes_section`.
     """
     lines = content.splitlines()
     notes, decisions = scan_annotations(lines, conversation_heading=conversation_heading)
@@ -538,14 +516,12 @@ def notes_block(my_notes: str | None, preserved_note: str = "syncs") -> list[str
 __all__ = [
     "DECISIONS_SECTION",
     "LINE_BREAKS",
-    "PRESERVED_FIELDS",
     "PRESERVED_SECTION",
     "TAIL_FIELDS",
     "FrontmatterParseError",
     "bare_line",
     "escape_scalar",
     "extract_annotations",
-    "extract_my_notes_section",
     "head_close",
     "head_open",
     "notes_block",

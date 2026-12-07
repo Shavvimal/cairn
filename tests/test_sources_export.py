@@ -28,6 +28,7 @@ from unittest.mock import Mock, patch
 from cairn import cli, config, decisions
 from cairn.frontmatter import parse_frontmatter
 from cairn.schema import SessionData
+from tests.test_shared_store import table_rows
 
 
 def _write_config(root: Path, stores: dict[str, str]) -> Path:
@@ -450,7 +451,7 @@ class TestGranolaExport(_AdapterFixture):
         self.assertEqual((code, err.getvalue()), (0, ""))
         self.assertEqual(json.loads(out.getvalue())["row"]["ref"], "granola:m-0001#1")
         written = path.read_bytes()
-        rows = decisions.parse(written.decode("utf-8"), conversation_heading=None)
+        rows = table_rows(written.decode("utf-8"), conversation_heading=None)
         self.assertEqual([(r.number, r.claim) for r in rows], [(1, "Hire")])
         self.assertEqual(source.export_one("m-0001", data, path), path)
         # Everything after the front matter (which holds the export time) is unchanged.

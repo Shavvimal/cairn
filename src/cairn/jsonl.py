@@ -51,9 +51,10 @@ def iter_jsonl(
 
     ``line_index`` is the 0-based physical line number - it advances even past the
     blank or torn lines that are skipped - so a caller scanning only the head of a
-    transcript can bail out after the first few records. Best-effort, like
-    :func:`parse_jsonl`: a missing file yields nothing and malformed lines are
-    skipped rather than aborting the read. The caller owns the file handle's
+    transcript can bail out after the first few records. Best-effort by design: a
+    missing file yields nothing and malformed lines are skipped rather than aborting
+    the read, because these transcripts are appended to live by another process, so a
+    torn final line is normal. The caller owns the file handle's
     ``OSError`` / ``UnicodeDecodeError`` (raised lazily during iteration).
 
     ``skip_prefixes`` drops a line before JSON decoding when its first 40 characters
@@ -94,17 +95,6 @@ def iter_jsonl(
                 if stats.kind_of is not None and (kind := stats.kind_of(record)):
                     stats.kinds[kind] += 1
             yield index, record
-
-
-def parse_jsonl(file_path: Path) -> list[dict]:
-    """Parse a JSONL file into a list of records.
-
-    Best-effort by design: a missing file yields ``[]`` and individual malformed
-    lines are skipped rather than aborting the whole read - these transcripts are
-    appended to live by another process, so a torn final line is normal. Callers
-    that require a specific session must check for an empty result themselves.
-    """
-    return [record for _, record in iter_jsonl(file_path)]
 
 
 ORPHANED_MARKER = ".orphaned-"
@@ -254,7 +244,6 @@ __all__ = [
     "iter_session_files",
     "iter_subagent_files",
     "newest_mtime",
-    "parse_jsonl",
     "subagent_meta_path",
     "subagent_parent_jsonl",
     "tool_result_text",

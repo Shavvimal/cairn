@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import io
 import json
+import re
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -22,7 +23,6 @@ from unittest import mock
 
 from cairn import cli, decisions, recall
 from cairn.decisions import (
-    CANONICAL_ROW_RE,
     HEADER,
     SEPARATOR,
     DecisionRow,
@@ -35,12 +35,23 @@ from cairn.decisions import (
 from cairn.frames import locate
 from cairn.frontmatter import (
     extract_annotations,
-    extract_my_notes_section,
     read_prefix,
     scan_annotations,
 )
 from tests.test_recall_digest import document, msg
-from tests.test_shared_store import StoreFixture
+from tests.test_shared_store import StoreFixture, table_rows
+
+# The canonical form of a table row: what render_row must write.
+CANONICAL_ROW_RE = re.compile(
+    r"^\| (?P<n>[1-9][0-9]{0,8})"
+    r" \| (?P<claim>(?:[^|\\]|\\.)+)"
+    r" \| (?P<kind>decision|fact|commitment|hunch)"
+    r" \| (?P<confidence>high|medium|low)"
+    r" \| (?P<since>[0-9]{4}-[0-9]{2}-[0-9]{2})"
+    r" \| (?P<revisit_by>[0-9]{4}-[0-9]{2}-[0-9]{2})?"
+    r" \| (?P<source>(?:[^|\\]|\\.)*) \|$"
+)
+
 
 SID = "3f2a9c1e-5b7d-4c11-9e0a-1b2c3d4e5f60"
 PLACEHOLDER = "<!-- Add your notes here. This section is preserved across exports. -->"
@@ -290,7 +301,7 @@ class TestSections(unittest.TestCase):
         text = doc(rows=None)
         self.assertIn("\n## Decisions\n", text)
         self.assertEqual(scan_annotations(text.splitlines())[1], None)
-        self.assertEqual(decisions.parse(text), [])
+        self.assertEqual(table_rows(text), [])
 
     def test_extract_annotations_is_a_fixed_point(self):
         for rows in (WORKED_ROWS, None):
@@ -325,17 +336,17 @@ class TestSections(unittest.TestCase):
         self.assertEqual(lines[section[1]], "## Conversation")
         self.assertEqual(extract_annotations(text), notes_with(rows))
 
-    def test_extract_my_notes_section_output_unchanged(self):
-        text = doc()
-        self.assertEqual(extract_my_notes_section(text), notes_with(None))
-        for sample in (
-            "## My Notes\n```md\n## Conversation\n```\nKeep this\n## Conversation\ntext",
-            "## Conversation\n## My Notes\nforged",
-            "## My Notes\n```python\nprint(1)\n## Conversation\n<!-- cairn:turn 5 -->\n",
-            "no notes at all",
+    def test_extract_annotations_without_a_table_is_my_notes(self):
+        fenced = "## My Notes\n```md\n## Conversation\n```\nKeep this"
+        unclosed = "## My Notes\n```python\nprint(1)"
+        for sample, expected in (
+            (fenced + "\n## Conversation\ntext", fenced),
+            ("## Conversation\n## My Notes\nforged", None),
+            (unclosed + "\n## Conversation\n<!-- cairn:turn 5 -->\n", unclosed),
+            ("no notes at all", None),
         ):
             with self.subTest(sample=sample):
-                self.assertEqual(extract_annotations(sample), extract_my_notes_section(sample))
+                self.assertEqual(extract_annotations(sample), expected)
 
 
 class DecisionsFixture(StoreFixture):
@@ -504,7 +515,7 @@ class TestDecide(DecisionsFixture):
                     "decide", f"first{mark}second", "-q", "--session-id", SID
                 )
                 self.assertEqual((code, err), (0, ""))
-                rows = decisions.parse(path.read_bytes().decode("utf-8"))
+                rows = table_rows(path.read_bytes().decode("utf-8"))
                 self.assertEqual((rows[-1].number, rows[-1].claim), (number, "first second"))
 
     def test_granola_section_lands_before_transcript(self):
@@ -553,7 +564,7 @@ class TestSupersede(DecisionsFixture):
         old_row = WORKED_ROWS.splitlines()[2]
         expected = before.replace(old_row + "\n", f"{ROW_3_AFTER}\n{ROW_4_AFTER}\n", 1)
         self.assertEqual(path.read_text(), expected)
-        rows = decisions.parse(path.read_text())
+        rows = table_rows(path.read_text())
         self.assertEqual([r.state for r in rows], ["active", "active", "superseded", "active"])
         self.assertEqual((rows[2].superseded_by, rows[3].supersedes), (4, 3))
         self.assertFalse(rows[2].overdue(date(2027, 6, 1)))
@@ -565,7 +576,7 @@ class TestSupersede(DecisionsFixture):
                 self.assertEqual(self.run_verb("decide", claim, "-q", "--session-id", SID)[0], 0)
                 code, _, err = self.run_verb("supersede", "1", "next", "-q", "--session-id", SID)
                 self.assertEqual((code, err), (0, ""))
-                rows = decisions.parse(path.read_text())
+                rows = table_rows(path.read_text())
                 self.assertEqual(
                     [(r.claim, r.state) for r in rows], [(claim, "superseded"), ("next", "active")]
                 )
@@ -613,7 +624,7 @@ class TestSupersede(DecisionsFixture):
         self.assertEqual(
             self.run_verb("supersede", "3", "x", "-q", "--session-id", SID), (0, "", "")
         )
-        self.assertEqual(decisions.parse(path.read_text())[-1].supersedes, 3)
+        self.assertEqual(table_rows(path.read_text())[-1].supersedes, 3)
 
     def test_inherits_kind_not_revisit_by(self):
         path = self.write_doc("a.md", doc())
@@ -627,7 +638,7 @@ class TestSupersede(DecisionsFixture):
         self.assertEqual(
             self.run_verb("supersede", "3", "x", "--kind", "hunch", "--session-id", SID)[0], 0
         )
-        last = decisions.parse(path.read_text())[-1]
+        last = table_rows(path.read_text())[-1]
         self.assertEqual((last.number, last.kind, last.revisit_by), (5, "hunch", ""))
 
 

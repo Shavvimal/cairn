@@ -32,6 +32,8 @@ from pathlib import Path
 from unittest import mock
 
 from cairn import __main__ as dispatch
+from cairn import cli, registry
+from cairn.sources.loader import load_source
 
 ROOT = Path(__file__).resolve().parents[1]
 HISTORICAL = "<!-- cairn-cli: historical -->"
@@ -497,13 +499,22 @@ def builder_spec(spec: str) -> str:
     raise ValueError(f"{spec}: no builder name for this function")
 
 
-@cache
-def build_route_parser(command: str) -> argparse.ArgumentParser:
-    """The parser ``cairn <command>`` runs, built through the module's seam."""
+def _is_session_source(command: str) -> bool:
+    return command in registry.BY_NAME and bool(registry.BY_NAME[command].session_type)
+
+
+def _build(command: str) -> argparse.ArgumentParser:
+    """The parser ``cairn <command>`` runs: the shared source parser for a session
+    source, else the one the module's builder gives."""
+    if _is_session_source(command):
+        return cli.build_parser(load_source(command), prog=f"cairn {command}")
     module, function = builder_spec(_commands()[command]).split(":", 1)
     parser = getattr(importlib.import_module(module), function)()
     assert isinstance(parser, argparse.ArgumentParser)
     return parser
+
+
+build_route_parser = cache(_build)
 
 
 def _walk(parser: argparse.ArgumentParser) -> Iterator[argparse.Action]:
@@ -919,15 +930,15 @@ class TestRouting(unittest.TestCase):
     def test_every_dispatch_target_has_a_builder(self) -> None:
         for command, spec in _commands().items():
             with self.subTest(command=command, spec=spec):
-                module, function = builder_spec(spec).split(":", 1)
-                builder = getattr(importlib.import_module(module), function, None)
-                self.assertTrue(callable(builder), f"{spec}: missing {module}:{function}")
+                if not _is_session_source(command):
+                    module, function = builder_spec(spec).split(":", 1)
+                    builder = getattr(importlib.import_module(module), function, None)
+                    self.assertTrue(callable(builder), f"{spec}: missing {module}:{function}")
                 self.assertIsInstance(build_route_parser(command), argparse.ArgumentParser)
 
     def test_builders_do_no_io(self) -> None:
-        modules = {builder_spec(spec).split(":", 1)[0] for spec in _commands().values()}
-        for module in modules:
-            importlib.import_module(module)  # sources read config at import, not in the builder
+        for spec in _commands().values():
+            importlib.import_module(spec.split(":", 1)[0])  # sources read config at import
 
         def refuse(*_args, **_kwargs):
             raise AssertionError("a parser builder did I/O")
@@ -940,10 +951,9 @@ class TestRouting(unittest.TestCase):
             mock.patch.object(os, "scandir", refuse),
             mock.patch.object(subprocess, "Popen", refuse),  # run, check_output, call
         ):
-            for spec in _commands().values():
-                module, function = builder_spec(spec).split(":", 1)
-                with self.subTest(spec=spec):
-                    getattr(importlib.import_module(module), function)()
+            for command in _commands():
+                with self.subTest(command=command):
+                    _build(command)
 
     def test_placeholder_in_command_slot_tries_registry_order(self) -> None:
         self.assertIsNone(check(_one("cairn <source> export --since 7d")))
