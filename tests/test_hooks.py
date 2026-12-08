@@ -738,7 +738,8 @@ class TestRetentionAndStatus(StoreFixture):
 
 class TestPlacementStamp(StoreFixture):
     """The session-end hook runs in the session's pane; the worker and every later
-    export do not. The placement must reach the document from the hook alone."""
+    export do not. The hook reads its environment and starts nothing, the worker asks
+    Rex, and the placement must reach the document through the request alone."""
 
     def setUp(self):
         super().setUp()
@@ -763,31 +764,41 @@ class TestPlacementStamp(StoreFixture):
         (doc,) = (self.root / "data/codex-sessions").rglob(f"*{sid[:8]}*.md")
         return doc
 
-    def test_hook_in_a_pane_stamps_the_document(self):
+    def stored(self, sid: str) -> list:
+        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
+        return [fm.get(key) for key in PLACEMENT_FIELDS]
+
+    def test_the_hook_records_its_pane_and_starts_no_process(self):
+        sid = "019a0000-0000-7000-8000-00000000hook"
+        result = self.handle_in_pane(sid)
+        pane_only = {"multiplexer": "rex", "pane": PANE, "session": None, "session_label": None}
+        self.assertEqual(result["placement"], pane_only)
+        request = json.loads(Path(result["request"]).read_text())
+        self.assertEqual(request["placement"], pane_only)
+        self.assertEqual(request["placement_env"], {"REX_BIN_DIR": str(self.rex)})
+        # The host gives the hook 3 s: it must not wait for rex, so it does not run it.
+        self.assertEqual(fake_rex.calls(self.rex), [])
+
+    def test_the_worker_asks_rex_and_stamps_the_document(self):
         sid = "019a0000-0000-7000-8000-00000000pane"
         result = self.handle_in_pane(sid)
-        placement = {
-            "multiplexer": "rex",
-            "pane": PANE,
-            "session": SESSION,
-            "session_label": LABEL,
-        }
-        self.assertEqual(result["placement"], placement)
-        self.assertNotIn("placement_problem", result)
-        request = json.loads(Path(result["request"]).read_text())
-        self.assertEqual(request["placement"], placement)
-        # The worker runs outside the pane: the stamp comes from the request, not from
-        # its environment.
+        # The worker runs outside the pane: what it needs comes from the request.
         self.assertNotIn("REX_BLOCK", os.environ)
+        self.assertNotIn("REX_BIN_DIR", os.environ)
         self.assertEqual(hooks.worker(config.get_config()), 0)
+        self.assertEqual(len(fake_rex.calls(self.rex)), 1)
         text = self.document(sid).read_text(encoding="utf-8")
-        fm = parse_frontmatter(text)
-        self.assertEqual([fm.get(key) for key in PLACEMENT_FIELDS], ["rex", PANE, SESSION, LABEL])
+        self.assertEqual(self.stored(sid), ["rex", PANE, SESSION, LABEL])
         self.assertIn(
             f'projects: []\nmultiplexer: "rex"\nmultiplexer_pane: "{PANE}"\n'
             f'multiplexer_session: "{SESSION}"\nmultiplexer_session_label: "{LABEL}"\n---\n',
             text,
         )
+        request = json.loads(Path(result["request"]).read_text())
+        self.assertEqual(
+            (request["state"], request["placement"]["session"]), ("completed", SESSION)
+        )
+        self.assertNotIn("placement_problem", request)
 
     def test_a_later_export_outside_the_pane_keeps_the_stamp(self):
         sid = "019a0000-0000-7000-8000-00000000keep"
@@ -810,27 +821,22 @@ class TestPlacementStamp(StoreFixture):
         doc = hooks.export_and_index(
             config.get_config(), "codex", sid, str(native), update_index=False
         )
-        text = doc.read_text(encoding="utf-8")
-        self.assertIn("follow-up", text)
-        fm = parse_frontmatter(text)
-        self.assertEqual((fm["multiplexer_pane"], fm["multiplexer_session"]), (PANE, SESSION))
+        self.assertIn("follow-up", doc.read_text(encoding="utf-8"))
+        self.assertEqual(self.stored(sid), ["rex", PANE, SESSION, LABEL])
 
-    def test_a_closing_pane_stamps_the_pane_and_reports_the_problem(self):
+    def test_a_closed_pane_stamps_the_pane_and_the_request_says_why(self):
         fake_rex.install(self.rex, resolve=fake_rex.not_found())
         sid = "019a0000-0000-7000-8000-0000000close"
         result = self.handle_in_pane(sid)
-        self.assertEqual(
-            result["placement"],
-            {"multiplexer": "rex", "pane": PANE, "session": None, "session_label": None},
-        )
-        self.assertIn("only the pane is recorded", result["placement_problem"])
         self.assertEqual(hooks.worker(config.get_config()), 0)
-        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
-        self.assertEqual((fm["multiplexer"], fm["multiplexer_pane"]), ("rex", PANE))
-        self.assertNotIn("multiplexer_session", fm)
-        self.assertNotIn("multiplexer_session_label", fm)
+        self.assertEqual(self.stored(sid), ["rex", PANE, None, None])
+        request = json.loads(Path(result["request"]).read_text())
+        self.assertEqual(request["state"], "completed")
+        self.assertIn("only the pane is recorded", request["placement_problem"])
+        (shown,) = hooks.status(config.get_config())["requests"]
+        self.assertIn("only the pane is recorded", shown["placement_problem"])
 
-    def test_a_new_stamp_replaces_every_key_of_the_old_one(self):
+    def test_a_stamp_in_another_pane_replaces_every_key_of_the_old_one(self):
         sid = "019a0000-0000-7000-8000-000000resume"
         self.handle_in_pane(sid)
         self.assertEqual(hooks.worker(config.get_config()), 0)
@@ -840,9 +846,7 @@ class TestPlacementStamp(StoreFixture):
         self.pane["REX_BLOCK"] = other
         self.handle_in_pane(sid)
         self.assertEqual(hooks.worker(config.get_config()), 0)
-        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
-        self.assertEqual(fm["multiplexer_pane"], other)
-        self.assertNotIn("multiplexer_session", fm)
+        self.assertEqual(self.stored(sid), ["rex", other, None, None])
 
     def test_the_same_pane_closing_later_keeps_the_session_it_recorded(self):
         sid = "019a0000-0000-7000-8000-000000closes"
@@ -850,11 +854,9 @@ class TestPlacementStamp(StoreFixture):
         self.assertEqual(hooks.worker(config.get_config()), 0)
         # The agent ends once more in the same pane, and this time the pane closes.
         fake_rex.install(self.rex, resolve=fake_rex.not_found())
-        result = self.handle_in_pane(sid)
-        self.assertIsNone(result["placement"]["session"])
+        self.handle_in_pane(sid)
         self.assertEqual(hooks.worker(config.get_config()), 0)
-        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
-        self.assertEqual([fm.get(key) for key in PLACEMENT_FIELDS], ["rex", PANE, SESSION, LABEL])
+        self.assertEqual(self.stored(sid), ["rex", PANE, SESSION, LABEL])
 
     def test_outside_a_multiplexer_the_request_and_the_document_are_unchanged(self):
         sid = "019a0000-0000-7000-8000-000000000out"
@@ -867,70 +869,63 @@ class TestPlacementStamp(StoreFixture):
         text = self.document(sid).read_text(encoding="utf-8")
         self.assertNotIn("multiplexer", text.split("\n---\n", 1)[0])
         self.assertEqual(fake_rex.calls(self.rex), [])
+        done = json.loads(Path(result["request"]).read_text())
+        self.assertFalse({"placement", "placement_env", "placement_problem"} & set(done))
 
-    def test_retry_keeps_the_placement(self):
+    def test_a_request_of_an_older_version_is_processed(self):
+        # 2.24.0 wrote no placement keys. Its queued requests must still drain.
+        sid = "019a0000-0000-7000-8000-000000older1"
+        cfg = config.get_config()
+        event = get_harness("codex").decode(self.payload(sid))
+        path = hooks.enqueue(cfg, event)
+        assert path is not None
+        self.assertEqual(
+            set(json.loads(path.read_text())),
+            {"event", "generation", "state", "queued_at", "attempts"},
+        )
+        self.assertEqual(hooks.worker(cfg), 0)
+        self.assertEqual(json.loads(path.read_text())["state"], "completed")
+
+    def test_retry_keeps_the_placement_and_asks_rex_again(self):
         sid = "019a0000-0000-7000-8000-0000000retry"
         fake_rex.install(self.rex, resolve=fake_rex.not_found())
         result = self.handle_in_pane(sid)
         path = Path(result["request"])
+        self.assertEqual(hooks.worker(config.get_config()), 0)
         request = json.loads(path.read_text())
+        self.assertIn("only the pane is recorded", request["placement_problem"])
         request["state"] = "exhausted"
         path.write_text(json.dumps(request))
         hooks.retry(config.get_config(), f"codex:{sid}")
         retried = json.loads(path.read_text())
         self.assertEqual(retried["state"], "queued")
-        self.assertEqual(retried["placement"], request["placement"])
-        self.assertIn("only the pane is recorded", retried["placement_problem"])
-        self.assertEqual(retried["placement_problem"], request["placement_problem"])
-
-    def test_the_request_is_saved_before_the_multiplexer_is_asked(self):
-        # A host that stops a slow hook must lose the placement, never the export.
-        sid = "019a0000-0000-7000-8000-0000000first"
-        payload = self.payload(sid)
-        saved_before = []
-
-        def stopped_by_the_host(_env):
-            path = hooks.request_path(config.get_config(), f"codex:{sid}")
-            saved_before.append(json.loads(path.read_text())["state"])
-            raise KeyboardInterrupt
-
-        with (
-            patch.dict(os.environ, self.pane),
-            patch("cairn.hooks.capture", side_effect=stopped_by_the_host),
-            patch("cairn.hooks.launch", return_value=1),
-            self.assertRaises(KeyboardInterrupt),
-        ):
-            hooks.handle(config.get_config(), "codex", payload)
-        self.assertEqual(saved_before, ["queued"])
-        # The next worker (another hook's, or the hourly sync's) exports it without a stamp.
+        for key in ("placement", "placement_env", "placement_problem"):
+            self.assertEqual(retried[key], request[key])
+        # The pane answers now: the new attempt records its session.
+        fake_rex.install(self.rex)
         self.assertEqual(hooks.worker(config.get_config()), 0)
-        self.assertNotIn("multiplexer", self.document(sid).read_text(encoding="utf-8"))
+        done = json.loads(path.read_text())
+        self.assertEqual(done["placement"]["session"], SESSION)
+        self.assertNotIn("placement_problem", done)
+        self.assertEqual(self.stored(sid), ["rex", PANE, SESSION, LABEL])
 
-    def test_a_request_that_a_worker_has_taken_is_not_rewritten(self):
-        sid = "019a0000-0000-7000-8000-0000000taken"
-        cfg = config.get_config()
-        event = get_harness("codex").decode(self.payload(sid))
-        path = hooks.enqueue(cfg, event)
-        assert path is not None
-        running = {**json.loads(path.read_text()), "state": "running"}
-        path.write_text(json.dumps(running))
-        with patch.dict(os.environ, self.pane):
-            hooks.attach_placement(cfg, path, hooks.capture(os.environ))
-        self.assertEqual(json.loads(path.read_text()), running)
-
-    def test_a_stamp_that_cannot_be_written_fails_the_request(self):
-        sid = "019a0000-0000-7000-8000-00000000fail"
-        self.handle_in_pane(sid)
-        with (
-            patch("cairn.hooks.set_placement", return_value=False),
-            patch("cairn.hooks._update_index") as update_index,
-        ):
-            self.assertEqual(hooks.worker(config.get_config()), 1)
-        # The exported document is indexed all the same: the stamp is the optional part.
-        update_index.assert_called_once()
-        (request,) = hooks.status(config.get_config())["requests"]
-        self.assertEqual(request["state"], "failed")
-        self.assertIn("placement not written", request["error"])
+    def test_a_stamp_that_cannot_be_written_fails_the_request_after_the_index_update(self):
+        for failure in ({"return_value": False}, {"side_effect": PermissionError("read-only")}):
+            with self.subTest(failure=failure):
+                sid = f"019a0000-0000-7000-8000-0000fail{len(failure):04d}"
+                sid = sid if "return_value" in failure else sid.replace("fail", "oser")
+                result = self.handle_in_pane(sid)
+                with (
+                    patch("cairn.hooks.set_placement", **failure),
+                    patch("cairn.hooks._update_index") as update_index,
+                ):
+                    self.assertEqual(hooks.worker(config.get_config()), 1)
+                # The exported document is indexed all the same: the stamp is optional.
+                update_index.assert_called_once()
+                request = json.loads(Path(result["request"]).read_text())
+                self.assertEqual(request["state"], "failed")
+                self.assertRegex(request["error"], "placement not written|read-only")
+                Path(result["request"]).unlink()
 
     def test_the_stamp_is_written_before_the_index_update(self):
         sid = "019a0000-0000-7000-8000-0000000order"

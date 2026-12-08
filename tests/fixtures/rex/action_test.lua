@@ -41,7 +41,10 @@ local function run(world, ctx, args)
       end
       if method == "block.method" then
         if not seen.attached then return nil, "stream is not attached" end
-        if a.block_id == "block:a1" then return nil, "block not found" end -- it closed
+        if a.block_id == "block:a1" then
+          -- The pane closed after it was listed, or (another world) it cannot be asked.
+          return nil, world.pane_error or "block not found: block:a1 (status=404 code=not_found)"
+        end
         return { records = world.records[a.block_id] or {} }
       end
       return nil, "unexpected call " .. method
@@ -121,7 +124,19 @@ same(result, "cairn resume nope:" .. ID .. " --json: exit 1: Error: no session f
 same(seen.attached, false, "refused: no pane is asked")
 same(seen.focused, nil, "refused: nothing is focused")
 
--- 5. The picker is cancelled: nothing happens, and that is not an error.
+-- 5. A pane cannot be asked, for a reason other than "it closed": the action stops.
+-- That pane could run the session, and a second copy must not start beside it.
+ok, result, seen = run({ records = live, pane_error = "permission denied (status=403 code=forbidden)" }, cli, { ref = "claude:" .. ID })
+same(ok, false, "unreadable pane: fails")
+same(result, "program_resume_records of block:a1: permission denied (status=403 code=forbidden)", "unreadable pane: the message")
+same(seen.opened, nil, "unreadable pane: no tab is opened")
+
+-- 6. The program was started by its full path: it is the same program.
+local by_path = { ["block:b1"] = { { command = { "/opt/tools/bin/claude", "--resume", ID } } } }
+ok, result, seen = run({ records = by_path }, cli, { ref = "claude:" .. ID })
+same(result.focused, "block:b1", "full path: the pane is found")
+
+-- 7. The picker is cancelled: nothing happens, and that is not an error.
 ok, result, seen = run({ records = live, cancel = true }, key, {})
 same(ok, true, "cancel: no error")
 same(result, nil, "cancel: no result")

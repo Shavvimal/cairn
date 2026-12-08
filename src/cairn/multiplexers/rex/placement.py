@@ -1,8 +1,11 @@
-"""The Rex pane and session of the current process.
+"""The Rex pane and session of an agent process.
 
-The pane comes from the environment and costs nothing. The session is one question to
-the Rex server, asked when the capture runs, because a pane can move to another session
-while its program runs (Rex docs, API method ``session.transfer_window``).
+Two steps, in two processes. :func:`capture` runs in the agent's own process (the
+session-end hook): it reads the pane from the environment and starts nothing, so it
+cannot hang and cannot fail. :func:`locate` runs later, in the hook worker, which has
+no deadline: it asks the Rex server for the session that holds the pane now, because a
+pane can move to another session while its program runs (Rex docs, API method
+``session.transfer_window``).
 """
 
 from __future__ import annotations
@@ -10,9 +13,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 
 from ..base import Capture, Placement
-from .environment import PANE_ENV, RexError, find_binary, read_json
+from .environment import LOOKUP_ENV, PANE_ENV, RexError, find_binary, read_json
 
 NAME = "rex"
 
@@ -22,28 +26,49 @@ SESSION_ID = re.compile(rf"session:{_UUID}")
 
 
 def capture(env: Mapping[str, str]) -> Capture:
-    """The placement of the process that owns ``env``. Outside a Rex pane it is empty."""
+    """The pane of the process that owns ``env``. Outside a Rex pane it is empty."""
     pane = env.get(PANE_ENV)
     if not pane:
         return Capture()
     if not PANE_ID.fullmatch(pane):
         return Capture(problem=f"{PANE_ENV} is not a Rex block id: {pane!r}")
+    return Capture(
+        Placement(NAME, pane), environment={name: env[name] for name in LOOKUP_ENV if name in env}
+    )
+
+
+def locate(captured: Capture, env: Mapping[str, str]) -> Capture:
+    """``captured`` with the session of its pane, asked of the Rex server now.
+
+    ``env`` is the environment of the caller. The variables the capture kept win over
+    it, so the question goes to the server of the pane with the binary of that server.
+    A capture without a Rex pane, or with its session already, comes back as it is.
+    """
+    placement = captured.placement
+    if placement is None or placement.multiplexer != NAME or placement.session is not None:
+        return captured
     try:
-        session, label = _session_of(pane, env)
+        session, label = _session_of(placement.pane, {**env, **captured.environment})
     except RexError as exc:
-        # Why it can fail: the pane is closing when the agent exits with its tab, the
-        # server is down, or rex is not in REX_BIN_DIR or on PATH.
+        # Why it can fail: the pane closed with its agent, the server is down, or rex
+        # is not in REX_BIN_DIR or on PATH.
         # Why it is safe to go on: the placement is an optional note on the document.
-        # The export of the session must not wait for Rex or fail with it.
+        # The export of the session must not fail with Rex.
         # What is degraded: the document names the pane without its session. The
-        # problem text goes into the hook result and the queued request.
-        return Capture(Placement(NAME, pane), f"only the pane is recorded: {exc}")
+        # problem text goes into the request, which ``cairn hook status`` prints.
+        return replace(captured, problem=f"only the pane is recorded: {exc}")
     if not label or not label.isprintable():
         # Rex gives every session a label and refuses a control character in one. If
         # another value arrives all the same, it cannot be one front-matter line: the
         # id is the key, so keep the id.
-        return Capture(Placement(NAME, pane, session), f"the label of {session} is not stored")
-    return Capture(Placement(NAME, pane, session, label))
+        return replace(
+            captured,
+            placement=replace(placement, session=session),
+            problem=f"the label of {session} is not stored",
+        )
+    return replace(
+        captured, placement=replace(placement, session=session, session_label=label), problem=None
+    )
 
 
 def _session_of(pane: str, env: Mapping[str, str]) -> tuple[str, str]:

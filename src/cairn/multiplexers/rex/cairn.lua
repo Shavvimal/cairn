@@ -85,10 +85,17 @@ local function picker_items(rows)
   return items, titles
 end
 
--- Whether the list command starts with every element of prefix, in order.
+-- The last part of a path: the name of a program however it was started.
+local function basename(path)
+  return (tostring(path):match("([^/]+)$")) or path
+end
+
+-- Whether the list command is the same program as prefix (by name, with or without
+-- its directory) and goes on with every other element of prefix, in order.
 local function starts_with(command, prefix)
-  for index, part in ipairs(prefix) do
-    if command[index] ~= part then return false end
+  if basename(command[1]) ~= basename(prefix[1]) then return false end
+  for index = 2, #prefix do
+    if command[index] ~= prefix[index] then return false end
   end
   return true
 end
@@ -108,14 +115,19 @@ local function live_pane(argv)
       rex.session.list_blocks{ session_id = session.session_id })
     for _, block in ipairs(held.blocks or {}) do
       if block.creator_name == TERMINAL and block.placement == "placed" then
-        -- A pane that closed after it was listed does not answer. It is not a match,
-        -- and it must not stop the search of the other panes.
-        local reported = rex.call("block.method", {
+        local reported, err = rex.call("block.method", {
           session_id = session.session_id,
           block_id   = block.block_id,
           method     = "program_resume_records",
           args       = {},
         })
+        -- A pane that closed after it was listed is not a match, and it must not stop
+        -- the search of the other panes. Rex answers "code=not_found" for it. Any
+        -- other failure stops the action: a pane that cannot be asked could be the
+        -- one that runs the session, and a second copy must not start beside it.
+        if reported == nil and not tostring(err):find("code=not_found", 1, true) then
+          error("program_resume_records of " .. block.block_id .. ": " .. tostring(err), 0)
+        end
         for _, record in ipairs(reported and reported.records or {}) do
           if type(record.command) == "table" and starts_with(record.command, argv) then
             return {

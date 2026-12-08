@@ -1230,6 +1230,7 @@ class TestMultiplexerAdaptersStayBehindThePackage(unittest.TestCase):
             {
                 "REX_BLOCK",
                 "REX_BIN_DIR",
+                "REX_SERVER",
                 "REX_CONFIG",
                 "REX_SESSION",
                 "REX_CLIENT",

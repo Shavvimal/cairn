@@ -6,10 +6,14 @@ The stand-in appends each argv it gets to ``rex-calls.jsonl`` beside itself.
 - ``api call target.resolve`` prints the ``resolve`` answer given to ``install``, or exits
   with ``exit`` and prints ``stderr``.
 - ``config check PATH --json`` loads nothing. It follows the rules that the real rex
-  has: a file that holds the text ``LUA-ERROR`` has an error; an ``init.lua`` that says
-  ``require("cairn")`` needs a ``cairn.lua`` beside it; that module must define
-  ``M.setup``, or the call of ``setup`` fails; and with a sound module the config defines
-  the action ``cairn_resume``.
+  and its Lua have. A file with the text ``LUA-ERROR`` has a syntax error, and nothing
+  in it runs. The text ``RUNTIME-ERROR`` is an error at that place, and nothing after it
+  runs. ``require("cairn")`` needs a ``cairn.lua`` that defines ``M.setup``, and with a
+  sound one the config defines the action ``cairn_resume``. A file that says
+  ``dofile("PATH")`` is the wrapper of ``cairn rex``: it loads the config at PATH, takes
+  ``cairn.lua`` from beside the wrapper when there is one, and has no module at all when
+  it sets ``package.preload["cairn"]``. A path that names no file gives ``exists: false``
+  and exit 0.
 - ``hang`` makes every call ignore SIGTERM and sleep, as a rex that is stuck would.
 - ``config_exit`` makes ``config check`` fail with that status and no JSON.
 """
@@ -25,7 +29,7 @@ SESSION = "session:00000000-0000-7000-8000-00000000000b"
 LABEL = "🪨 Demo"
 
 _BODY = """
-import json, sys
+import json, re, sys
 from pathlib import Path
 
 here = Path(__file__).parent
@@ -45,6 +49,22 @@ def error(message):
     return {"severity": "error", "message": message}
 
 
+def read(path):
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def module_problem(module, removed):
+    if removed:
+        return "module cairn.lua not found: it is removed"
+    if not module.is_file():
+        return "module cairn not found"
+    if "LUA-ERROR" in read(module):
+        return "cairn.lua:1: syntax error"
+    if "function M.setup" not in read(module):
+        return "attempt to index a boolean value"
+    return None
+
+
 if args[:3] == ["api", "call", "target.resolve"]:
     if script.get("exit"):
         sys.stderr.write(script.get("stderr", ""))
@@ -55,21 +75,28 @@ elif args[:2] == ["config", "check"]:
         sys.stderr.write("Error: rex could not read the file\\n")
         sys.exit(script["config_exit"])
     path = Path(args[2])
-    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
-    module = path.parent / "cairn.lua"
+    exists = path.is_file()
+    text = read(path)
     actions, diagnostics = [], []
+    config, module, removed = path, path.parent / "cairn.lua", False
+    wrapped = re.search(r'dofile\\("([^"]+)"\\)', text)
+    if wrapped:
+        config = Path(wrapped.group(1))
+        removed = 'package.preload["cairn"]' in text
+        if not module.is_file():
+            module = config.parent / "cairn.lua"
+        text = read(config)
     if "LUA-ERROR" in text:
-        diagnostics.append(error(f"{path.name}:1: syntax error"))
-    if path.name != "cairn.lua" and 'require("cairn")' in text:
-        if not module.exists():
-            diagnostics.append(error("module cairn not found"))
-        elif "LUA-ERROR" in module.read_text(encoding="utf-8", errors="replace"):
-            diagnostics.append(error("cairn.lua:1: syntax error"))
-        elif "function M.setup" not in module.read_text(encoding="utf-8", errors="replace"):
-            diagnostics.append(error("init.lua:1: attempt to index a boolean value"))
-        else:
+        diagnostics.append(error(f"{config.name}:1: syntax error"))
+    elif wrapped or path.name != "cairn.lua":
+        steps = sorted((text.find(s), s) for s in ('require("cairn")', "RUNTIME-ERROR") if s in text)
+        for _, step in steps:
+            problem = "runtime error" if step == "RUNTIME-ERROR" else module_problem(module, removed)
+            if problem:
+                diagnostics.append(error(f"{config.name}: {problem}"))
+                break
             actions.append({"name": "cairn_resume", "source": "cairn.lua:1"})
-    print(json.dumps({"path": str(path), "exists": path.exists(), "actions": actions,
+    print(json.dumps({"path": str(path), "exists": exists, "actions": actions,
                       "diagnostics": diagnostics}))
     sys.exit(1 if diagnostics else 0)
 else:

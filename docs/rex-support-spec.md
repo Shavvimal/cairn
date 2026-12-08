@@ -74,37 +74,43 @@ variable names.
 
 The hook process is the only cairn process that runs in the session's pane. One worker
 drains the requests of every session, `cairn invoke` exports a peer's session from the
-caller's process, and a cron export has no pane at all. So the placement is read in
-`hooks.handle`, travels in the queued request (`placement`, and `placement_problem`
-when something could not be read), and the worker writes it.
+caller's process, and a cron export has no pane at all. So the placement starts in
+`hooks.handle` and travels in the queued request.
 
-The hook saves the request first and asks Rex second, then adds the placement to the
-saved request. A host that stops a slow hook therefore loses the placement and never
-the export: the request stays queued, and the next hook or the hourly sync exports it.
+It is read in two steps, in two processes:
 
-- The pane is `REX_BLOCK`. A value that is not `block:<uuid>` gives no placement and a
-  problem text.
-- The session comes from one call:
-  `rex --autostart=false --timeout 1s api call target.resolve` with `kinds: ["session"]`
-  and the pane id as the query. It answers with the session id and its label. It took
-  about 50 ms on the test machine, and the Claude Code hook has 3 s.
+1. **The hook reads its environment and starts nothing** (`multiplexers.capture`). The
+   host gives a session-end hook 3 s, so the hook must not wait for Rex. It records the
+   pane (`REX_BLOCK`) and the two variables that lead back to the pane's server
+   (`REX_BIN_DIR`, `REX_SERVER`), and saves them with the request in one write:
+   `placement`, `placement_env`. A value of `REX_BLOCK` that is not `block:<uuid>`
+   gives no placement and a `placement_problem`.
+2. **The worker asks Rex** (`multiplexers.locate`), as its first step for that request,
+   because the pane can close at any moment. The worker is detached and has no
+   deadline. It makes one call:
+   `rex --autostart=false --timeout 1s api call target.resolve` with `kinds: ["session"]`
+   and the pane id as the query. The answer is the session id and its label. The call
+   took about 20 to 50 ms on the test machine.
+
+Details of the call:
+
 - `--autostart=false` matters: without it a `rex` command starts a server when none
   runs.
-- The call is bounded: `rex` gets 1 s for the server, is stopped 0.25 s later if it has
-  not exited, and each step of that stop takes at most 0.1 s. One call returns in under
-  2 s whatever `rex` does.
-- A label that is not one printable line is not stored. The session id is kept.
-- The binary is `$REX_BIN_DIR/rex` first, then `PATH`. The hook runs with a recorded
-  `PATH` that does not hold Rex, and the pane's `REX_BIN_DIR` names the binary that
-  matches its server.
-- The session is the one that holds the pane when the agent ends. A tab can move to
+- It is bounded: `rex` gets 1 s for the server, is stopped 0.25 s later if it has not
+  exited, and each step of that stop takes at most 0.1 s. A `rex` that hangs holds the
+  worker for about 2 s.
+- The binary is `$REX_BIN_DIR/rex` from the request first, then `PATH`. A worker that
+  another session started has no Rex in its own environment.
+- The session is the one that holds the pane when the worker asks. A tab can move to
   another session while its program runs, so nothing read at the start is used.
+- A label that is not one printable line is not stored. The session id is kept.
 
-If the session cannot be read (the pane closes with the agent, the server is down, no
-binary), the pane alone is stored and the reason is in the hook result and in
-`cairn hook status`. The export does not depend on Rex. If the worker cannot write
-the placement into the document, the document is indexed first and the request then
-fails with that reason.
+If the session cannot be read (the pane closed with the agent, the server is down, no
+binary), the pane alone is stored, and the request holds the reason as
+`placement_problem`, which `cairn hook status` prints. The export does not depend on
+Rex. If the worker cannot write the placement into the document, the document is
+indexed all the same and the request then fails with that reason. A retried request
+asks Rex again.
 
 ### Storage
 
@@ -121,10 +127,11 @@ multiplexer_session_label: "Demo"
   holds text, and every later export carries them forward. A document without them is
   byte-identical to an export of 2.24.0. `cairn_schema` stays 2 and nothing is
   re-exported.
-- A placement in another pane replaces all four keys, so a session that is resumed in
-  another pane never keeps the session of the old one. A placement in the same pane
-  that has no session (the pane closes with its agent) keeps the session and label that
-  the document already holds.
+- A placement replaces all four keys, so a session that is resumed in another pane
+  never keeps the session of the old one, and a new session never keeps the label of
+  the old one. There is one exception: a placement without a session, in the pane that
+  the document already names, keeps the stored session and label. That is the last
+  known session of the pane, not a fresh answer.
 - The label is a snapshot. Rex lets the user rename a session and lets two sessions
   share a label, so the id is the key and the label is for people.
 - The worker writes them with `mutations.set_placement` between the export and the
@@ -169,12 +176,14 @@ the picker).
 3. It runs `cairn resume REF --json`, which checks the reference and gives the command
    and the directory of that one session.
 4. It looks for a pane whose program reported that command to Rex
-   (`program_resume_records`). If it finds one, it focuses that pane.
+   (`program_resume_records`): the same program, by name, and then the same arguments.
+   If it finds one, it focuses that pane. A pane that closed during the search is
+   passed over. A pane that cannot be asked for another reason stops the action, so
+   that no second copy starts beside a session that might be live.
 5. Otherwise it opens a new tab with that command in that directory. The tab stays open when the agent exits, so a failed resume shows its
    error.
 
-A failure raises an error that names the command and what it printed. There is no
-fallback.
+A failure raises an error that names the command and what it printed.
 
 ### Why cairn owns one file and never edits init.lua
 
@@ -193,8 +202,8 @@ adds them once. cairn does not write them, for three reasons:
 - The key is the user's choice, so one line in `init.lua` is the user's anyway.
 - The settings then sit outside the file that an update replaces. An update can never
   overwrite them.
-- cairn needs no marker parsing, no ledger and no opt-out record. The module is a plain
-  copy of the shipped file: `current` means byte-identical.
+- cairn needs no marker parsing, no ledger and no opt-out record. The module is the
+  shipped file, byte for byte: that is what `current` means.
 
 The cost: `cairn rex remove` cannot delete the two lines. It refuses while `init.lua`
 still loads the module (see "Checks" below), and says so.
@@ -210,17 +219,18 @@ the module.
 | `absent` | no `cairn.lua` beside `init.lua` | writes it | nothing to do, exit 0 |
 | `current` | the file is the shipped text | writes nothing, keeps the mtime | deletes it |
 | `stale` | the file starts with cairn's marker line and differs from the shipped text | replaces it | deletes it |
-| `foreign` | a file without the marker line, or a link that leads nowhere | refuses, exit 1 | refuses, exit 1 |
+| `foreign` | a file without the marker line, a file that cannot be read, or a link that leads nowhere | refuses, exit 1 | refuses, exit 1 |
 
 The marker is the first line, `-- cairn:rex-addon vN`. `N` rises when the text
 changes, and a pinned hash in `tests/test_rex_addon.py` fails when the text changes
 without it. A hand edit of an owned file reads as `stale` and is replaced: the first
 line of the file says so, and `--dry-run` shows the diff.
 
-`cairn rex status` always exits 0. `--json` gives `path`, `state`,
-`installed_version`, `shipped_version`, `loaded` (whether `init.lua` defines the
-action; `null` when no `rex` was found to ask) and `problems` (the errors that `rex`
-reports for `init.lua`).
+`cairn rex status` exits 0 for every state of the files. `--json` gives `path`,
+`state`, `reason` (why a file is foreign), `installed_version`, `shipped_version`,
+`loaded` (whether `init.lua` defines the action; `null` when `rex` was not found or
+could not be asked) and `problems` (the errors that `rex` reports for `init.lua`, or
+why it could not be asked).
 
 ### Checks
 
@@ -229,22 +239,31 @@ as Rex would and changes nothing:
 
 1. The shipped module alone, as a draft in a temporary directory. A module that this
    `rex` does not load is not written.
-2. A copy of the user's config directory (its Lua files) with the change applied.
-   `require` looks beside the file that `rex` loads, so the copy stands in for the real
-   directory. If the copy has an error that the real `init.lua` does not have, cairn
-   changes nothing and exits 1 (`REX_CONFIG_BROKEN`). A config that does not load takes
-   the user's own keys and resume rules with it.
-3. An `init.lua` that has errors already is compared in the same way: a new error
-   refuses the change. When the errors are the same with and without the change, the
-   change is made and a note names them, because an error hides the lines after it
-   from the check.
+2. The user's config, loaded in place with only `cairn.lua` swapped. `rex` loads a
+   three-line wrapper from a temporary directory: it adds the real config directory to
+   `package.path` and runs the real `init.lua` with `dofile`. Lua looks beside the
+   wrapper first, where the candidate module is. For a removal the wrapper sets
+   `package.preload["cairn"]` to a loader that raises. Every other module, link and
+   sub-directory is what Rex itself sees, because nothing is copied.
+3. The config is loaded twice in this way: as it is, and with the change. If the change
+   gives it an error that it does not have now, cairn changes nothing and exits 1
+   (`REX_CONFIG_BROKEN`). A config that does not load takes the user's own keys and
+   resume rules with it.
+4. When the errors are the same with and without the change, the change is made and a
+   note names them. An error stops Lua, so it hides the lines after it from the check:
+   a syntax error in `init.lua` hides a loader line, and `remove` then cannot know
+   that the line is there.
 
-The write is the last step. A failed check, a `rex` that fails, or a command that is
-stopped leaves every file as it was, so there is nothing to undo. Just before the
-write, cairn compares the file with the bytes it read at the start: a file that an
-editor or a dotfiles tool changed in between is left alone (`REX_ADDON_FOREIGN`). A
-`rex` command that fails is `REX_UNAVAILABLE`. With `--json` each refusal prints the
+The write is the last change. A failed check, a `rex` that fails, or a command that is
+stopped before the write leaves every file as it was, so there is nothing to undo. Just
+before the write, cairn compares the file with the bytes it read at the start: a file
+that an editor or a dotfiles tool changed, removed or created in between is left alone
+(`REX_ADDON_FOREIGN`). A `rex` command that fails is `REX_UNAVAILABLE`, and an error
+of the operating system is `REX_ADDON_FAILED`. With `--json` each refusal prints the
 failure object of the error registry.
+
+A module that a user links under a second name is outside this check: only
+`require("cairn")` is swapped.
 
 So `install` and `remove` need the `rex` binary and an existing Rex config directory,
 and fail with `REX_UNAVAILABLE` without them. cairn never creates the directory.
@@ -255,8 +274,9 @@ app, so the user runs it.
 ### Update path
 
 A change of `cairn.lua` in a pull request raises the version in its first line. After
-`uv tool upgrade cairn`, `cairn rex status` says `stale` and `cairn rex install`
-replaces the file. The update workflow of the setup skill runs these two commands. It
+`uv tool upgrade cairn` to a release that changed the module, `cairn rex status` says
+`stale` and `cairn rex install` replaces the file. A release that did not change it
+leaves the state `current`. The update workflow of the setup skill runs these two commands. It
 never installs the add-on for a user who does not have it.
 
 ## 6. What was checked with a real Rex
@@ -265,6 +285,8 @@ never installs the add-on for a user who does not have it.
 | --- | --- |
 | A pane's program has `REX_BLOCK`, `REX_BIN_DIR`, `REX_SERVER` and `OSC7577_TOKEN`, and no `REX_SESSION` | Read from the environment of a tool process of Claude Code in a pane |
 | `target.resolve` with `kinds: ["session"]` answers a pane id with its session id and label. A closed pane gives `not_found` and exit 0 | Run against a live server |
+| `rex config check` of a wrapper that runs the real `init.lua` with `dofile` gives the same bindings and actions as a check of `init.lua` itself, takes a candidate `cairn.lua` from beside the wrapper, and reports a removed module through `package.preload` | Run with the real `rex` on a config with a sibling module, a module in a sub-directory and one behind a relative link |
+| A pane that is closed answers `block.method` with an error that holds `code=not_found` | Run against a live server with an id that names no pane |
 | An action reaches only its own session: `session.list_blocks` on another session fails with "stream is not attached to session" | Run on a separate test server with two sessions |
 | `session.attach_all` opens every session to that one run of the action, and the next run starts unattached again | The same test server, three runs in a row |
 | The action opens a tab with the label, directory and command from `cairn resume`, and the tab becomes the active one | The same test server, with a stand-in for `cairn` |
@@ -273,7 +295,7 @@ never installs the add-on for a user who does not have it.
 | `cairn rex install`, `status` and `remove`: write, unchanged, stale, replace, a remove that is refused while `init.lua` loads the module, a foreign file | Run with the real `rex` binary in a temporary config directory |
 | `rex` loads `cairn.lua`, and the item builder and `setup` give the expected values | `tests/test_rex_addon.py`, class `TestWithRealRex`, which runs where `rex` is installed |
 | The action itself: every project is listed, cairn names the session first, a live pane is matched on the whole command, a new tab gets the command, folder and label, a refused reference and a cancelled picker | The same class, with stand-ins for the Rex calls and the real Lua of `rex` (`tests/fixtures/rex/action_test.lua`) |
-| A `rex` that ignores SIGTERM is stopped in under 2.5 s | `tests/test_multiplexers.py`, with a stand-in binary that hangs |
+| A `rex` that ignores SIGTERM is stopped in under 2.5 s, and the hook itself runs no `rex` | `tests/test_multiplexers.py` and `tests/test_hooks.py`, with a stand-in binary |
 | A short reference focuses the live pane and opens no second tab. A reference with a wrong source is refused | Run on a live server against a real session |
 
 Not checked:
@@ -281,8 +303,8 @@ Not checked:
 - The picker in the Rex app from a key or the palette. A run without an app answers
   `no_client`, which was checked.
 - `session.select`, which brings the app to the tab after a key or palette run.
-- The stamp from a real session-end hook of Claude Code, Codex or Antigravity. The hook
-  code was run with the pane's variables and the real `rex` binary.
+- The stamp from a real session-end hook of Claude Code, Codex or Antigravity. The
+  capture and the lookup were run with the pane's variables and the real `rex` binary.
 - Whether pane and session ids survive a restart of the Rex server. The Rex docs say an
   id never changes.
 - Anything on a remote Rex server.

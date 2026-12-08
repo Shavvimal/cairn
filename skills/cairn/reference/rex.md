@@ -32,14 +32,16 @@ multiplexer_session: "session:00000000-0000-7000-8000-00000000000b"
 multiplexer_session_label: "Demo"
 ```
 
-- `multiplexer_pane` is `REX_BLOCK` of the hook process.
+- `multiplexer_pane` is `REX_BLOCK` of the hook process. The hook only reads its
+  environment.
 - `multiplexer_session` and `multiplexer_session_label` are the session that held the pane
-  when the agent ended. They are absent when Rex could not be asked, for example when
-  the pane closed with the agent. `cairn hook status` shows the reason as
-  `placement_problem` on the request.
+  when the hook worker asked Rex, a moment after the agent ended. When Rex could not be
+  asked (the pane closed with the agent), a document that has no session yet gets
+  none, and `cairn hook status` shows the reason as `placement_problem` on the request.
 - The label is a snapshot: the user can rename a Rex session later. Use the id as a key.
 - A session that is resumed in another pane gets the keys of the new pane. In the same
-  pane, a later end that cannot ask Rex keeps the session that is already stored.
+  pane, a later end that cannot ask Rex keeps the session that is already stored: the
+  last known one.
 
 ## Recall by Rex session
 
@@ -66,11 +68,12 @@ cairn rex remove [--dry-run]         # delete the cairn.lua that cairn wrote
   lines for `init.lua`: one loads the module with the absolute path of `cairn`, one binds
   a key. Show them to the user and add them only on a yes. Then the user runs
   `rex config reload`.
-- After an update of cairn: `cairn rex status` says `stale`, and `cairn rex install`
-  replaces the file. The lines in `init.lua` do not change.
+- After an update of cairn that changed the module: `cairn rex status` says `stale`, and
+  `cairn rex install` replaces the file. The lines in `init.lua` do not change.
 - `install` and `remove` need the `rex` binary (`REX_BIN_DIR` in a Rex pane, else `PATH`),
-  because each change is checked with `rex config check` on a copy of the config
-  before it is made. A change that would stop `init.lua` from loading is not made.
+  because each change is checked with `rex config check` before it is made: rex loads
+  the real `init.lua` with only `cairn.lua` swapped. A change that would give
+  `init.lua` a new error is not made.
 - `remove` fails with `REX_CONFIG_BROKEN` while `init.lua` still loads the module. Delete
   the two lines first. An `init.lua` that has errors already is compared too: a change
   that adds an error is refused, and a change that leaves the same errors is made with
@@ -81,8 +84,9 @@ cairn rex remove [--dry-run]         # delete the cairn.lua that cairn wrote
 - A hand edit of the installed file is replaced by the next `install`. Settings belong
   in `init.lua`.
 
-Error codes: `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN`, `REX_CONFIG_BROKEN`
-(`cairn errors REX_CONFIG_BROKEN`).
+Error codes: `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN`, `REX_CONFIG_BROKEN`,
+`REX_ADDON_FAILED` (`cairn errors REX_CONFIG_BROKEN`). `cairn rex status` exits 0 for
+every state: `loaded` is `null` when rex was not found or could not be asked.
 
 ## The resume picker
 

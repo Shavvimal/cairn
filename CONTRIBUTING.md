@@ -197,9 +197,11 @@ and not a harness. See `docs/rex-support-spec.md`.
 
 1. A package `src/cairn/multiplexers/<name>/`. Its `environment` module names each
    variable the multiplexer sets in a `..._ENV` constant, and the ones a headless peer
-   must not inherit in `PEER_SCRUB_ENV`. Its `placement` module has
-   `capture(env) -> Capture`: no placement outside the multiplexer, and never an
-   exception, because the session-end hook calls it.
+   must not inherit in `PEER_SCRUB_ENV`. Its `placement` module has two functions.
+   `capture(env) -> Capture` runs in the session-end hook: it reads the environment,
+   starts no process and raises nothing. `locate(captured, env) -> Capture` runs in
+   the hook worker: it asks the multiplexer for the rest, within a bound, and turns a
+   failure into the capture's `problem`.
 2. `src/cairn/multiplexers/__init__.py` is the only importer: make `capture` ask each
    adapter in turn, and join the `PEER_SCRUB_ENV` tuples.
 3. The stored keys stay the four `multiplexer*` keys of `frontmatter.PLACEMENT_FIELDS`.

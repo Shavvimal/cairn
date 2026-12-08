@@ -19,8 +19,13 @@ BINARY = "rex"
 PANE_ENV = "REX_BLOCK"
 # The directory of the rex binary that matches the server of the pane.
 BIN_DIR_ENV = "REX_BIN_DIR"
+# The server that owns the pane, as a URL. rex reads it as its default server.
+SERVER_ENV = "REX_SERVER"
 # The init.lua that the Rex server loads, when it is not the default one.
 CONFIG_ENV = "REX_CONFIG"
+# With these a process outside the pane asks the pane's own server, with the rex
+# binary that matches it.
+LOOKUP_ENV = (BIN_DIR_ENV, SERVER_ENV)
 
 # A headless peer has no pane of its own. With these it would act on the caller's pane:
 # - OSC7577_TOKEN signs a resume report, so its holder can register a command that Rex
@@ -32,10 +37,10 @@ CONFIG_ENV = "REX_CONFIG"
 # anyway, and without REX_SERVER a rex command could start a second server.
 PEER_SCRUB_ENV = ("OSC7577_TOKEN", PANE_ENV, "REX_SESSION", "REX_CLIENT")
 
-# A session-end hook has 3 s in all, and a live server answers in about 50 ms. rex
-# itself gives up on the server after REQUEST_TIMEOUT_S. A rex that does not exit
-# PROCESS_MARGIN_S later is killed, and each step of that cleanup takes at most
-# KILL_GRACE_S, so one call returns in under 2 s whatever rex does.
+# A live server answers in about 50 ms. rex itself gives up on the server after
+# REQUEST_TIMEOUT_S. A rex that does not exit PROCESS_MARGIN_S later is killed, and
+# each step of that cleanup takes at most KILL_GRACE_S, so a stuck rex holds its
+# caller for about 2 s, not for the 20 s of the default cleanup.
 REQUEST_TIMEOUT_S = 1
 PROCESS_MARGIN_S = 0.25
 KILL_GRACE_S = 0.1

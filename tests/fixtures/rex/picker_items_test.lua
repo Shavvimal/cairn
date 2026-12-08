@@ -53,6 +53,8 @@ local want = { "claude", "--resume", "11111111-2222-4333-8444-555555555555" }
 same(starts_with({ "claude", "--resume", want[3], "--permission-mode", "auto" }, want), true, "kept flags follow")
 same(starts_with({ "claude", "--resume", "other", "--append-system-prompt", want[3] }, want), false, "an id in another argument")
 same(starts_with({ "codex", "resume", want[3] }, want), false, "another program")
+same(starts_with({ "/opt/tools/bin/claude", "--resume", want[3] }, want), true, "the same program by its path")
+same(starts_with({ "/opt/claude/bin/other", "--resume", want[3] }, want), false, "a path to another program")
 same(starts_with({ "claude", "--resume" }, want), false, "a shorter command")
 
 local module = dofile(path)

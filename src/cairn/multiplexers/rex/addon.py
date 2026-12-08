@@ -11,10 +11,11 @@ and ``cairn rex install`` replaces the module. The settings stay in ``init.lua``
 the update does not touch.
 
 Each change is checked with ``rex config check``, the check Rex itself gives, before it
-is made: the shipped module alone, then a copy of the user's config with the change
-applied. A change that would stop the config from loading is not made, because a config
-that does not load takes the user's own keys and resume rules with it. The write is the
-last step, so there is nothing to undo when a check fails or the command is stopped.
+is made: the shipped module alone, then the user's own config, loaded in place with
+only ``cairn.lua`` swapped (:func:`_config_problems`). A change that would give the config
+an error it does not have now is not made, because a config that does not load takes
+the user's own keys and resume rules with it. The write is the last change, so there is
+nothing to undo when a check fails or the command is stopped before it.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ import difflib
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -63,6 +63,10 @@ class ConfigBroken(AddonError):
     code = "REX_CONFIG_BROKEN"
 
 
+class AddonFailed(AddonError):
+    code = "REX_ADDON_FAILED"
+
+
 @dataclass(frozen=True)
 class Target:
     """One Rex install: the ``init.lua`` its server loads, and the rex binary, if found."""
@@ -91,8 +95,8 @@ class Target:
 @dataclass(frozen=True)
 class View:
     """The add-on as it is on disk. ``loaded`` is whether ``init.lua`` defines the action,
-    or ``None`` when rex was not found to ask. ``problems`` are the errors that rex reports
-    for ``init.lua``."""
+    or ``None`` when rex was not found or could not be asked. ``problems`` are the errors
+    that rex reports for ``init.lua``, or why rex could not be asked."""
 
     path: Path
     state: str
@@ -100,11 +104,13 @@ class View:
     shipped_version: int
     loaded: bool | None
     problems: tuple[str, ...] = ()
+    reason: str | None = None  # why a file without the marker line is foreign
 
     def as_json(self) -> dict[str, object]:
         return {
             "path": str(self.path),
             "state": self.state,
+            "reason": self.reason,
             "installed_version": self.installed_version,
             "shipped_version": self.shipped_version,
             "loaded": self.loaded,
@@ -165,6 +171,9 @@ class _Check:
 def _check(binary: str, path: Path, env: Mapping[str, str]) -> _Check:
     """Load ``path`` as Rex would, without a server. rex exits 1 when the file has errors."""
     payload = read_json(binary, ["config", "check", str(path), "--json"], env, ok=(0, 1))
+    if payload.get("exists") is not True:
+        # rex exits 0 with no diagnostics for a path that names no file.
+        raise RexError(f"rex config check found no file at {path}")
     actions = payload.get("actions")
     diagnostics = payload.get("diagnostics")
     if not isinstance(actions, list) or not isinstance(diagnostics, list):
@@ -179,13 +188,21 @@ def _check(binary: str, path: Path, env: Mapping[str, str]) -> _Check:
     )
 
 
-def inspect(target: Target, found: bytes | None = None) -> View:
-    """The add-on as it is now. ``found`` is the module file when the caller read it."""
-    state, version = _classify(found if found is not None else current_bytes(target.module))
-    if state == ABSENT and target.module.is_symlink():
-        # A link that leads nowhere is the user's, and a write through it would make a
-        # file in a place that cairn did not choose.
-        state = FOREIGN
+def _survey(target: Target) -> tuple[View, bytes | None]:
+    """The add-on as it is now, and the bytes of the module file (``None``: no file, or
+    a file that is not cairn's to read)."""
+    found: bytes | None = None
+    reason: str | None = None
+    try:
+        found = current_bytes(target.module)
+    except OSError as exc:
+        reason = f"it cannot be read: {exc.strerror or exc}"
+    if found is None and reason is None and target.module.is_symlink():
+        # A write through such a link would make a file in a place cairn did not choose.
+        reason = "it is a link that leads nowhere"
+    state, version = (FOREIGN, None) if reason else _classify(found)
+    if state == FOREIGN and reason is None:
+        reason = "it does not start with the '-- cairn:rex-addon' line"
     problems: tuple[str, ...] = ()
     loaded: bool | None
     if not target.config.is_file():
@@ -199,7 +216,12 @@ def inspect(target: Target, found: bytes | None = None) -> View:
             loaded, problems = None, (f"not checked: {exc}",)
         else:
             loaded, problems = ACTION in checked.actions, checked.problems
-    return View(target.module, state, version, shipped_version(), loaded, problems)
+    view = View(target.module, state, version, shipped_version(), loaded, problems, reason)
+    return view, found
+
+
+def inspect(target: Target) -> View:
+    return _survey(target)[0]
 
 
 def _binary(target: Target) -> str:
@@ -219,55 +241,65 @@ def _put(path: Path, expected: bytes | None, text: str | None) -> None:
     A file that changed after cairn read it may no longer be cairn's, so it is left
     alone (:class:`ConcurrentChangeError`). A symlink stays a symlink.
     """
+    changed = ConcurrentChangeError(f"{path} changed during the command, so it was left alone")
     if text is None:
         if current_bytes(path) != expected:
-            raise ConcurrentChangeError(f"{path} changed during the command; nothing was removed")
+            raise changed
         path.unlink(missing_ok=True)
         return
-    mode = path.stat().st_mode & 0o777 if expected is not None else NEW_FILE_MODE
+    if expected is None and path.is_symlink():
+        raise changed  # a link appeared where there was no file
+    try:
+        mode = path.stat().st_mode & 0o777 if expected is not None else NEW_FILE_MODE
+    except FileNotFoundError:
+        raise changed from None
     atomic_write(
         path, text, mode=mode, follow_symlinks=True, check_unchanged=True, expected=expected
     )
 
 
-def _only_lua(directory: str, names: list[str]) -> list[str]:
-    """The entries a copy of the config directory leaves out: every file that is not Lua."""
-    return [
-        name
-        for name in names
-        if not name.endswith(".lua") and not os.path.isdir(os.path.join(directory, name))
-    ]
+REMOVED = object()  # for _config_problems: the config as it would load with no module
 
 
-def _problems_with(target: Target, binary: str, text: str | None) -> tuple[str, ...]:
-    """The errors of the user's config if the module held ``text`` (``None``: no module).
+def _config_problems(target: Target, binary: str, module: object = None) -> tuple[str, ...]:
+    """The errors of the user's config, loaded in place, with one module swapped.
 
-    rex loads a copy of the config directory with the change applied. ``require`` looks
-    beside the file that rex loads, so the copy stands in for the real directory.
+    ``module`` is the text that ``cairn.lua`` would hold, ``REMOVED`` for no module, or
+    ``None`` for the config as it is. rex loads a small wrapper that runs the real
+    ``init.lua`` from the real directory, so every other module, link and sub-directory
+    is exactly what Rex sees. Only ``require("cairn")`` is redirected: Lua looks beside
+    the wrapper first, where the candidate is, and a removed module is a loader that
+    raises. The three forms give messages in one format, so they can be compared.
     """
     home = target.config.parent
     with tempfile.TemporaryDirectory() as scratch:
-        copy = Path(scratch) / "config"
-        shutil.copytree(home, copy, ignore=_only_lua, ignore_dangling_symlinks=True)
-        if text is None:
-            (copy / MODULE).unlink(missing_ok=True)
-        else:
-            (copy / MODULE).write_text(text, encoding="utf-8")
-        problems = _check(binary, copy / target.config.name, target.env).problems
-    return tuple(problem.replace(str(copy), str(home)) for problem in problems)
+        lines = []
+        if module is REMOVED:
+            lines.append(
+                f"package.preload[{_lua_string(MODULE.removesuffix('.lua'))}] = function() "
+                f"error({_lua_string(f'module {MODULE} not found: it is removed')}, 0) end"
+            )
+        elif isinstance(module, str):
+            (Path(scratch) / MODULE).write_text(module, encoding="utf-8")
+        beside = f";{home}/?.lua;{home}/?/init.lua"
+        lines.append(f"package.path = package.path .. {_lua_string(beside)}")
+        lines.append(f"dofile({_lua_string(str(target.config))})")
+        wrapper = Path(scratch) / "check.lua"
+        wrapper.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return _check(binary, wrapper, target.env).problems
 
 
 def _apply(target: Target, binary: str, found: bytes | None, text: str | None) -> str | None:
     """Replace the module bytes ``found`` with ``text``, unless the config would stop loading.
 
-    The change is refused when the copy with the change has an error that the config
-    does not have now. Returns a note when both have the same errors: the change does
-    not touch them, and they hide whatever comes after them in ``init.lua``.
+    The change is refused when the config with the change has an error that it does
+    not have now. Returns a note when both have the same errors: the change does not
+    touch them, and an error hides whatever comes after it in ``init.lua``.
     """
     note = None
     if target.config.is_file():
-        now = _check(binary, target.config, target.env).problems
-        after = _problems_with(target, binary, text)
+        now = _config_problems(target, binary)
+        after = _config_problems(target, binary, REMOVED if text is None else text)
         new = [problem for problem in after if problem not in now]
         if new:
             raise ConfigBroken(
@@ -296,16 +328,14 @@ def _diff(path: Path, found: bytes | None, new: str | None) -> str:
 
 def _foreign(view: View) -> ForeignFile:
     return ForeignFile(
-        f"{view.path} was not written by cairn (it does not start with the "
-        "'-- cairn:rex-addon' line, or it is a link that leads nowhere); move it aside, "
+        f"{view.path} is not a file that cairn wrote ({view.reason}); move it aside, "
         "then run the command again"
     )
 
 
 def install(target: Target, *, dry_run: bool) -> Outcome:
     """Write the shipped module, or replace an older copy of it."""
-    found = current_bytes(target.module)
-    before = inspect(target, found)
+    before, found = _survey(target)
     if before.state == FOREIGN:
         raise _foreign(before)
     if before.state == CURRENT:
@@ -330,8 +360,7 @@ def install(target: Target, *, dry_run: bool) -> Outcome:
 
 def remove(target: Target, *, dry_run: bool) -> Outcome:
     """Delete the module. ``init.lua`` must not load it any more: the check refuses if so."""
-    found = current_bytes(target.module)
-    before = inspect(target, found)
+    before, found = _survey(target)
     if before.state == FOREIGN:
         raise _foreign(before)
     if before.state == ABSENT:
@@ -374,7 +403,7 @@ def _status_line(view: View) -> str:
     if view.state == ABSENT:
         text = f"absent: no {view.path}; run 'cairn rex install'"
     elif view.state == FOREIGN:
-        text = f"foreign: {view.path} was not written by cairn"
+        text = f"foreign: {view.path} is not a file that cairn wrote ({view.reason})"
     elif view.state == STALE:
         text = (
             f"stale: v{view.installed_version} in {view.path}, {version} shipped; "
@@ -445,9 +474,10 @@ def main(argv: list[str] | None = None) -> int:
         return errors.fail(
             ForeignFile.code, str(error), exit=1, prefix="Error: ", as_json=args.json
         )
-    except (OSError, shutil.Error) as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 1
+    except OSError as error:
+        return errors.fail(
+            AddonFailed.code, str(error), exit=1, prefix="Error: ", as_json=args.json
+        )
     if outcome.note:
         print(f"Note: {outcome.note}", file=sys.stderr)
     steps = _next_steps(outcome, target)

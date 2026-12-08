@@ -117,11 +117,11 @@ def run_capped(
         finish(process, grace_s)
         raise subprocess.TimeoutExpired(list(command), timeout, output=out, stderr=err) from None
     except BaseException:
-        kill_group(process)
+        kill_group(process, grace_s)
         with contextlib.suppress(ProcessCleanupError):
-            finish(process)
+            finish(process, grace_s)
         raise
-    finish(process)
+    finish(process, grace_s)
     return subprocess.CompletedProcess(list(command), process.returncode, out, err)
 
 

@@ -385,6 +385,19 @@ class TestPlacementKeys(unittest.TestCase):
         fm = parse_frontmatter(text)
         self.assertEqual({key: fm[key] for key in self.FULL}, self.FULL)
 
+    def test_a_new_session_in_the_same_pane_never_keeps_the_old_label(self):
+        # The pane moved to another session, and that session's label could not be stored.
+        moved = {
+            **self.FULL,
+            "multiplexer_session": "session:00000000-0000-7000-8000-00000000000d",
+            "multiplexer_session_label": None,
+        }
+        results, text, _ = self.run_set([self.FULL, moved])
+        self.assertEqual(results, [True, True])
+        fm = parse_frontmatter(text)
+        self.assertEqual(fm["multiplexer_session"], moved["multiplexer_session"])
+        self.assertNotIn("multiplexer_session_label", fm)
+
     def test_a_value_that_is_not_one_line_is_refused_and_nothing_is_written(self):
         for bad in ("two\nlines", "tab\there", " ", "line\u2028break", "del\x7f", "c1\x85"):
             with self.subTest(bad=bad):

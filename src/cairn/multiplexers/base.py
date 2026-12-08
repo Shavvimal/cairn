@@ -9,7 +9,7 @@ each adapter package under :mod:`cairn.multiplexers` builds it from its own fact
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from ..frontmatter import PLACEMENT_FIELDS
 
@@ -46,16 +46,23 @@ class Placement:
         return cls(multiplexer, pane, session, label)
 
 
+# The keys that a capture has in a queued request and in the result of the hook.
+_REPORT_KEYS = ("placement", "placement_problem", "placement_env")
+
+
 @dataclass(frozen=True)
 class Capture:
     """What a process learned about its own placement.
 
     ``placement`` is ``None`` outside a multiplexer. ``problem`` says what could not be
     read; a capture can hold both, when the pane is known and its session is not.
+    ``environment`` holds the variables of that process with which its multiplexer can
+    be asked later, by a process that runs elsewhere.
     """
 
     placement: Placement | None = None
     problem: str | None = None
+    environment: dict[str, str] = field(default_factory=dict)
 
     def report(self) -> dict[str, object]:
         """The JSON keys of this capture; empty outside a multiplexer."""
@@ -64,7 +71,16 @@ class Capture:
             found["placement"] = asdict(self.placement)
         if self.problem is not None:
             found["placement_problem"] = self.problem
+        if self.environment:
+            found["placement_env"] = dict(self.environment)
         return found
+
+    def write_into(self, request: dict) -> None:
+        """Make ``request`` hold this capture: its keys replace those of an older capture,
+        so a problem that is solved does not stay in the request."""
+        for key in _REPORT_KEYS:
+            request.pop(key, None)
+        request.update(self.report())
 
     @classmethod
     def from_report(cls, report: Mapping[str, object]) -> Capture:
@@ -75,4 +91,11 @@ class Capture:
             raise TypeError("placement must be an object")
         if problem is not None and not isinstance(problem, str):
             raise TypeError("placement_problem must be a string")
-        return cls(Placement(**placement) if placement is not None else None, problem)
+        environment = report.get("placement_env", {})
+        if not isinstance(environment, dict) or not all(
+            isinstance(name, str) and isinstance(value, str) for name, value in environment.items()
+        ):
+            raise TypeError("placement_env must map names to strings")
+        return cls(
+            Placement(**placement) if placement is not None else None, problem, dict(environment)
+        )

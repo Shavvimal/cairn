@@ -8,9 +8,10 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 
 from cairn.frontmatter import PLACEMENT_FIELDS, parse_frontmatter, preserved_tail
-from cairn.multiplexers import PEER_SCRUB_ENV, Capture, Placement, capture
+from cairn.multiplexers import PEER_SCRUB_ENV, Capture, Placement, capture, locate
 from tests import fake_rex
 from tests.fake_rex import LABEL, PANE, SESSION
 
@@ -75,7 +76,7 @@ class TestPlacement(unittest.TestCase):
             Capture.from_report({"placement_problem": 3})
 
 
-class TestRexCapture(unittest.TestCase):
+class RexFixture(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -85,87 +86,121 @@ class TestRexCapture(unittest.TestCase):
         # PATH holds no rex: only REX_BIN_DIR can lead to one.
         return {"PATH": os.defpath, "REX_BIN_DIR": str(self.bin), **extra}
 
-    def test_no_pane_variable_means_no_placement_and_no_rex_call(self):
-        fake_rex.install(self.bin)
+
+class TestRexCapture(RexFixture):
+    """The hook's part: the environment is read, and nothing is started."""
+
+    def test_no_pane_variable_means_no_placement(self):
         self.assertEqual(capture(self.env()), Capture())
         self.assertEqual(capture(self.env(REX_BLOCK="")), Capture())
+
+    def test_a_pane_is_recorded_with_the_way_back_to_its_server_and_rex_is_not_run(self):
+        fake_rex.install(self.bin)
+        server = "unix:///tmp/example-rex.sock"
+        captured = capture(self.env(REX_BLOCK=PANE, REX_SERVER=server, OSC7577_TOKEN="example"))
+        self.assertEqual(captured.placement, Placement("rex", PANE))
+        self.assertIsNone(captured.problem)
+        # Only what a later question to that server needs: no PATH, no token.
+        self.assertEqual(captured.environment, {"REX_BIN_DIR": str(self.bin), "REX_SERVER": server})
         self.assertEqual(fake_rex.calls(self.bin), [])
 
-    def test_an_open_pane_gives_its_session_and_label(self):
-        fake_rex.install(self.bin)
-        self.assertEqual(
-            capture(self.env(REX_BLOCK=PANE)), Capture(Placement("rex", PANE, SESSION, LABEL))
-        )
-        (argv,) = fake_rex.calls(self.bin)
-        # The lookup never starts a server and never waits long for one.
-        self.assertEqual(
-            argv[:6], ["--autostart=false", "--timeout", "1s", "api", "call", "target.resolve"]
-        )
-        self.assertEqual(json.loads(argv[6]), {"kinds": ["session"], "queries": [PANE]})
-
     def test_a_malformed_pane_id_is_a_problem_and_no_placement(self):
-        fake_rex.install(self.bin)
         for bad in ("garbage", "block:1234", PANE + "\nmultiplexer: x", SESSION):
             with self.subTest(bad=bad):
                 captured = capture(self.env(REX_BLOCK=bad))
                 self.assertIsNone(captured.placement)
                 self.assertIn("REX_BLOCK is not a Rex block id", captured.problem or "")
+                self.assertEqual(captured.environment, {})
+
+    def test_a_capture_survives_the_request_file(self):
+        captured = capture(self.env(REX_BLOCK=PANE, REX_SERVER="unix:///tmp/example-rex.sock"))
+        report = json.loads(json.dumps(captured.report()))
+        self.assertEqual(set(report), {"placement", "placement_env"})
+        self.assertEqual(Capture.from_report(report), captured)
+        with self.assertRaises(TypeError):
+            Capture.from_report({"placement_env": {"REX_SERVER": 3}})
+        with self.assertRaises(TypeError):
+            Capture.from_report({"placement_env": ["REX_SERVER"]})
+
+
+class TestRexLocate(RexFixture):
+    """The worker's part: one bounded question to the server of the pane."""
+
+    # The worker runs outside the pane: its own environment names no Rex.
+    WORKER: ClassVar[dict[str, str]] = {"PATH": os.defpath}
+
+    def located(self, **extra: str) -> Capture:
+        return locate(capture(self.env(REX_BLOCK=PANE, **extra)), self.WORKER)
+
+    def test_an_open_pane_gives_its_session_and_label(self):
+        fake_rex.install(self.bin)
+        located = self.located()
+        self.assertEqual(located.placement, Placement("rex", PANE, SESSION, LABEL))
+        self.assertIsNone(located.problem)
+        (argv,) = fake_rex.calls(self.bin)
+        # The question never starts a server and never waits long for one.
+        self.assertEqual(
+            argv[:6], ["--autostart=false", "--timeout", "1s", "api", "call", "target.resolve"]
+        )
+        self.assertEqual(json.loads(argv[6]), {"kinds": ["session"], "queries": [PANE]})
+
+    def test_a_placement_that_has_its_session_is_not_asked_again(self):
+        fake_rex.install(self.bin)
+        once = self.located()
+        self.assertEqual(locate(once, self.WORKER), once)
+        self.assertEqual(len(fake_rex.calls(self.bin)), 1)
+
+    def test_no_placement_and_another_multiplexer_come_back_as_they_are(self):
+        fake_rex.install(self.bin)
+        other = Capture(Placement("another", "pane-1"))
+        for captured in (Capture(), Capture(problem="x"), other):
+            with self.subTest(captured=captured):
+                self.assertIs(locate(captured, self.env()), captured)
         self.assertEqual(fake_rex.calls(self.bin), [])
 
-    def assert_pane_only(self, captured: Capture, reason: str) -> None:
-        self.assertEqual(captured.placement, Placement("rex", PANE))
-        self.assertEqual(captured.problem, f"only the pane is recorded: {reason}")
+    def assert_pane_only(self, located: Capture, reason: str) -> None:
+        self.assertEqual(located.placement, Placement("rex", PANE))
+        self.assertEqual(located.problem, f"only the pane is recorded: {reason}")
 
-    def test_a_closing_pane_keeps_the_pane_and_says_why_the_session_is_missing(self):
+    def test_a_closed_pane_keeps_the_pane_and_says_why_the_session_is_missing(self):
         fake_rex.install(self.bin, resolve=fake_rex.not_found())
-        self.assert_pane_only(capture(self.env(REX_BLOCK=PANE)), f'no open block has ID "{PANE}"')
+        self.assert_pane_only(self.located(), f'no open block has ID "{PANE}"')
 
     def test_a_server_that_is_down_keeps_the_pane(self):
         fake_rex.install(self.bin, exit=4, stderr="Error: no Rex server is running\n")
         self.assert_pane_only(
-            capture(self.env(REX_BLOCK=PANE)),
-            "rex api call exited 4: Error: no Rex server is running",
+            self.located(), "rex api call exited 4: Error: no Rex server is running"
         )
 
-    def test_a_rex_that_hangs_is_stopped_inside_the_hook_budget(self):
-        # The host gives a session-end hook 3 s. A rex that ignores SIGTERM must not use them.
+    def test_a_rex_that_hangs_is_stopped_in_about_two_seconds(self):
         fake_rex.install(self.bin, hang=True)
         started = time.monotonic()
-        captured = capture(self.env(REX_BLOCK=PANE))
+        located = self.located()
         self.assertLess(time.monotonic() - started, 2.5)
-        self.assert_pane_only(captured, "rex api did not exit in 1.25 s and was stopped")
+        self.assert_pane_only(located, "rex api did not exit in 1.25 s and was stopped")
 
     def test_a_bin_dir_that_cannot_be_read_keeps_the_pane(self):
         self.bin.mkdir(parents=True)
         (self.bin / "rex").write_text("#!/bin/sh\n", encoding="utf-8")
         self.bin.chmod(0o000)
         self.addCleanup(self.bin.chmod, 0o700)
-        self.assert_pane_only(
-            capture(self.env(REX_BLOCK=PANE)), "rex is not in REX_BIN_DIR or on PATH"
-        )
+        self.assert_pane_only(self.located(), "rex is not in REX_BIN_DIR or on PATH")
+
+    def test_a_missing_binary_keeps_the_pane(self):
+        self.assert_pane_only(self.located(), "rex is not in REX_BIN_DIR or on PATH")
 
     def test_a_label_that_is_not_one_line_keeps_the_session_and_drops_the_label(self):
         for label in ("bad\tlabel", "two\nlines", "del\x7f", " ", ""):
             with self.subTest(label=label):
                 fake_rex.install(self.bin, resolve=fake_rex.resolved(label=label))
-                self.assertEqual(
-                    capture(self.env(REX_BLOCK=PANE)),
-                    Capture(
-                        Placement("rex", PANE, SESSION), f"the label of {SESSION} is not stored"
-                    ),
-                )
+                located = self.located()
+                self.assertEqual(located.placement, Placement("rex", PANE, SESSION))
+                self.assertEqual(located.problem, f"the label of {SESSION} is not stored")
 
     def test_an_answer_for_another_target_keeps_the_pane(self):
         other = "block:00000000-0000-7000-8000-00000000000f"
         fake_rex.install(self.bin, resolve=fake_rex.resolved(pane=other))
-        self.assert_pane_only(
-            capture(self.env(REX_BLOCK=PANE)), "target.resolve answered for another target"
-        )
-
-    def test_a_missing_binary_keeps_the_pane(self):
-        self.assert_pane_only(
-            capture(self.env(REX_BLOCK=PANE)), "rex is not in REX_BIN_DIR or on PATH"
-        )
+        self.assert_pane_only(self.located(), "target.resolve answered for another target")
 
     def test_an_answer_that_is_not_the_documented_shape_keeps_the_pane(self):
         answers = {
@@ -179,7 +214,7 @@ class TestRexCapture(unittest.TestCase):
         for stdout, reason in answers.items():
             with self.subTest(stdout=stdout):
                 fake_rex.install(self.bin, stdout=stdout)
-                self.assert_pane_only(capture(self.env(REX_BLOCK=PANE)), reason)
+                self.assert_pane_only(self.located(), reason)
 
 
 class TestPeerScrub(unittest.TestCase):

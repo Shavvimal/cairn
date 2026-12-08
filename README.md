@@ -420,9 +420,10 @@ rex.bind("ctrl+cmd+r", "cairn_resume")
 ```
 
 Then run `rex config reload`. cairn owns `cairn.lua` and never edits `init.lua`, so your
-settings survive an update: after `uv tool upgrade cairn`, `cairn rex status` says `stale`
-and `cairn rex install` replaces the file. Each change is checked with `rex config check` on
-a copy of your config first, and a change that would stop it from loading is not made. A `cairn.lua` that cairn did
+settings survive an update: after an upgrade that changed the add-on, `cairn rex status`
+says `stale` and `cairn rex install` replaces the file. Each change is checked with `rex config check`
+first: rex loads your real config with only `cairn.lua` swapped, and a change that would
+give it a new error is not made. A `cairn.lua` that cairn did
 not write is never replaced.
 
 Limits: only Claude Code reports its resume command to Rex today, so the jump to a live

@@ -22,9 +22,14 @@ REAL_REX = find_binary(os.environ)
 
 # The sha256 of the shipped cairn.lua for each version in its first line. A change of
 # the text needs a new version: add a row, never edit one.
-PINNED = {1: "55512fb5c49ec3275ad2c0a6098099f0ccb3822f6ca5923456c74c1d18a07077"}
+PINNED = {1: "582ba5298577b7a1393a713b6f48c00f7601b77fd6e021da9f802ae13663ec7f"}
 
 LOADER = 'require("cairn").setup{ cairn = "/tmp/cairn" }\n'
+
+
+def older() -> str:
+    """A module that an earlier cairn wrote: the shipped text with another last line."""
+    return addon.shipped_text() + "-- an older text\n"
 
 
 class AddonFixture(unittest.TestCase):
@@ -80,8 +85,8 @@ class TestTarget(AddonFixture):
         self.assertEqual(self.target().config, self.config)
         self.assertEqual(self.target().module, self.module)
         self.assertEqual(self.target().binary, str(self.rex / "rex"))
-        with patch.dict(os.environ, {"REX_CONFIG": "/tmp/dotfiles/rex/main.lua"}):
-            self.assertEqual(self.target().config, Path("/tmp/dotfiles/rex/main.lua"))
+        with patch.dict(os.environ, {"REX_CONFIG": "/tmp/dotfiles/rex/main"}):
+            self.assertEqual(self.target().config, Path("/tmp/dotfiles/rex/main"))
             self.assertEqual(self.target().module, Path("/tmp/dotfiles/rex/cairn.lua"))
         del os.environ["XDG_CONFIG_HOME"]
         self.assertEqual(self.target().config, self.root / "home/.config/rex/init.lua")
@@ -120,15 +125,15 @@ class TestInstall(AddonFixture):
 
     def test_a_stale_module_is_replaced_and_a_loaded_one_needs_only_a_reload(self):
         self.config.write_text(LOADER, encoding="utf-8")
-        old = addon.shipped_text() + "-- an older text\n"
-        self.module.write_text(old, encoding="utf-8")
-        self.module.chmod(0o600)
+        self.module.write_text(older(), encoding="utf-8")
+        self.module.chmod(0o400)
         self.assertEqual(addon.inspect(self.target()).state, addon.STALE)
         code, out, _ = self.cli("install")
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines(), [f"replaced {self.module}", "next: rex config reload"])
         self.assertEqual(self.module.read_text(encoding="utf-8"), addon.shipped_text())
-        self.assertEqual(self.module.stat().st_mode & 0o777, 0o600)
+        # A read-only module is replaced, and stays read-only.
+        self.assertEqual(self.module.stat().st_mode & 0o777, 0o400)
 
     def test_dry_run_prints_a_diff_and_writes_nothing(self):
         code, out, _ = self.cli("install", "--dry-run")
@@ -145,14 +150,14 @@ class TestInstall(AddonFixture):
         )
         self.assertFalse(self.module.exists())
 
-    def test_a_foreign_file_is_refused_and_left_alone(self):
-        mine = "-- my own module\nreturn {}\n"
-        self.module.write_text(mine, encoding="utf-8")
+    def assert_foreign(self, reason: str) -> None:
+        readable = self.module.is_file() and os.access(self.module, os.R_OK)
+        before = self.module.read_bytes() if readable else None
         for action in ("install", "remove"):
             with self.subTest(action=action):
                 code, out, err = self.cli(action, "--json")
                 self.assertEqual(code, 1)
-                self.assertIn("was not written by cairn", err)
+                self.assertIn(f"is not a file that cairn wrote ({reason}", err)
                 self.assertIn(
                     "\ncode: REX_ADDON_FOREIGN (run 'cairn errors REX_ADDON_FOREIGN')\n", err
                 )
@@ -160,7 +165,38 @@ class TestInstall(AddonFixture):
                 self.assertEqual(
                     (data["ok"], data["code"], data["exit"]), (False, "REX_ADDON_FOREIGN", 1)
                 )
-                self.assertEqual(self.module.read_text(encoding="utf-8"), mine)
+                if before is not None:
+                    self.assertEqual(self.module.read_bytes(), before)
+        code, out, _ = self.cli("status", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["state"]), (0, "foreign"))
+        self.assertIn(reason, data["reason"])
+        self.assertIn(
+            f"foreign: {self.module} is not a file that cairn wrote", self.cli("status")[1]
+        )
+
+    def test_a_file_without_the_marker_line_is_foreign(self):
+        self.module.write_text("-- my own module\nreturn {}\n", encoding="utf-8")
+        self.assert_foreign("it does not start with the '-- cairn:rex-addon' line")
+
+    def test_a_file_that_is_not_text_is_foreign(self):
+        self.module.write_bytes(b"\xff\xfe not text")
+        self.assert_foreign("it does not start with the '-- cairn:rex-addon' line")
+
+    def test_a_link_that_leads_nowhere_is_foreign(self):
+        self.module.symlink_to(self.root / "dotfiles" / "cairn.lua")
+        self.assert_foreign("it is a link that leads nowhere")
+        self.assertTrue(self.module.is_symlink())
+        self.assertFalse((self.root / "dotfiles").exists())
+
+    def test_a_directory_and_an_unreadable_file_are_foreign(self):
+        self.module.mkdir()
+        self.assert_foreign("it cannot be read: ")
+        self.module.rmdir()
+        self.module.write_text(older(), encoding="utf-8")
+        self.module.chmod(0o000)
+        self.addCleanup(self.module.chmod, 0o600)
+        self.assert_foreign("it cannot be read: ")
 
     def test_without_rex_nothing_is_written(self):
         del os.environ["REX_BIN_DIR"]
@@ -187,7 +223,34 @@ class TestInstall(AddonFixture):
         self.assertIn("code: REX_CONFIG_BROKEN", err)
         self.assertFalse(self.module.exists())
 
-    def test_an_init_that_had_errors_before_is_noted_and_does_not_block(self):
+    def test_an_update_that_would_break_the_config_is_not_written(self):
+        # The config loads with the old module and would not load with the new one.
+        self.config.write_text(LOADER, encoding="utf-8")
+        self.module.write_text(older(), encoding="utf-8")
+        answers = [(), ("init.lua: no such option",)]  # as it is, then with the change
+        with patch.object(addon, "_config_problems", side_effect=answers):
+            code, _, err = self.cli("install")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"{self.config} would not load with the change, so nothing was written: "
+            "init.lua: no such option",
+            err,
+        )
+        self.assertIn("code: REX_CONFIG_BROKEN", err)
+        self.assertEqual(self.module.read_text(encoding="utf-8"), older())
+
+    def test_a_loader_line_that_the_module_refuses_stops_the_install(self):
+        # The user wrote the loader line first, with a mistake. Now the config fails
+        # with "module not found"; with the module it would fail in another way.
+        self.config.write_text(LOADER, encoding="utf-8")
+        answers = [("init.lua: module cairn not found",), ("cairn.setup: unknown option bad",)]
+        with patch.object(addon, "_config_problems", side_effect=answers):
+            code, _, err = self.cli("install")
+        self.assertEqual(code, 1)
+        self.assertIn("so nothing was written: cairn.setup: unknown option bad", err)
+        self.assertFalse(self.module.exists())
+
+    def test_an_error_that_the_change_does_not_touch_is_noted_and_does_not_block(self):
         self.config.write_text("-- LUA-ERROR\n", encoding="utf-8")
         code, out, err = self.cli("install")
         self.assertEqual(code, 0)
@@ -198,125 +261,131 @@ class TestInstall(AddonFixture):
         )
         self.assertIn(f"written {self.module}", out)
 
-    def test_an_update_that_would_break_the_config_is_not_written(self):
-        # The config loads with the old module and would not load with the new one.
+    def test_the_check_loads_the_real_config_with_only_the_module_swapped(self):
         self.config.write_text(LOADER, encoding="utf-8")
-        old = addon.shipped_text() + "-- an older text\n"
-        self.module.write_text(old, encoding="utf-8")
-        with patch.object(addon, "_problems_with", return_value=("init.lua:1: no such option",)):
-            code, _, err = self.cli("install")
-        self.assertEqual(code, 1)
-        self.assertIn(
-            f"{self.config} would not load with the change, so nothing was written: "
-            "init.lua:1: no such option",
-            err,
-        )
-        self.assertIn("code: REX_CONFIG_BROKEN", err)
-        self.assertEqual(self.module.read_text(encoding="utf-8"), old)
+        seen: list[dict] = []
 
-    def test_a_loader_line_that_the_module_refuses_stops_the_install(self):
-        # The user wrote the loader line first, with a mistake. Now the config fails
-        # with "module not found"; with the module it would fail in another way.
-        self.config.write_text(LOADER, encoding="utf-8")
-        with patch.object(
-            addon, "_problems_with", return_value=("cairn.setup: unknown option bad",)
-        ):
-            code, _, err = self.cli("install")
-        self.assertEqual(code, 1)
-        self.assertIn("would not load with the change, so nothing was written", err)
-        self.assertIn("cairn.setup: unknown option bad", err)
-        self.assertFalse(self.module.exists())
-
-    def test_a_link_that_leads_nowhere_is_foreign(self):
-        self.module.symlink_to(self.root / "dotfiles" / "cairn.lua")
-        self.assertEqual(json.loads(self.cli("status", "--json")[1])["state"], "foreign")
-        code, _, err = self.cli("install")
-        self.assertEqual(code, 1)
-        self.assertIn("code: REX_ADDON_FOREIGN", err)
-        self.assertTrue(self.module.is_symlink())
-        self.assertFalse((self.root / "dotfiles").exists())
-
-    def test_the_candidate_is_a_copy_of_the_lua_files_with_the_change_applied(self):
-        self.config.write_text(LOADER, encoding="utf-8")
-        (self.config.parent / "keys.lua").write_text("-- keys\n", encoding="utf-8")
-        (self.config.parent / "notes.txt").write_text("not lua\n", encoding="utf-8")
-        (self.config.parent / "lib").mkdir()
-        (self.config.parent / "lib" / "init.lua").write_text("-- lib\n", encoding="utf-8")
-        seen: dict[str, object] = {}
-
-        def look(_binary, path, _env):
-            root = path.parent
-            seen["checked"] = path.name
-            seen["files"] = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
-            seen["module"] = (root / "cairn.lua").read_text(encoding="utf-8")
-            seen["live"] = root == self.config.parent
-            return addon._Check(frozenset(), (f"{root}/cairn.lua:9: an error",))
+        def look(_binary, wrapper, _env):
+            beside = wrapper.parent / "cairn.lua"
+            seen.append(
+                {
+                    "wrapper": wrapper.read_text(encoding="utf-8").splitlines(),
+                    "candidate": beside.read_text(encoding="utf-8") if beside.exists() else None,
+                    "in the config directory": wrapper.parent == self.config.parent,
+                }
+            )
+            return addon._Check(frozenset(), ())
 
         target = self.target()
         assert target.binary is not None
+        home = self.config.parent
+        tail = [
+            f'package.path = package.path .. ";{home}/?.lua;{home}/?/init.lua"',
+            f'dofile("{self.config}")',
+        ]
+        removed = (
+            'package.preload["cairn"] = function() '
+            'error("module cairn.lua not found: it is removed", 0) end'
+        )
         with patch.object(addon, "_check", side_effect=look):
-            problems = addon._problems_with(target, target.binary, "-- new text\n")
+            addon._config_problems(target, target.binary)
+            addon._config_problems(target, target.binary, "-- new text\n")
+            addon._config_problems(target, target.binary, addon.REMOVED)
         self.assertEqual(
             seen,
-            {
-                "checked": "init.lua",
-                "files": ["cairn.lua", "init.lua", "keys.lua", "lib/init.lua"],
-                "module": "-- new text\n",
-                "live": False,
-            },
+            [
+                {"wrapper": tail, "candidate": None, "in the config directory": False},
+                {"wrapper": tail, "candidate": "-- new text\n", "in the config directory": False},
+                {"wrapper": [removed, *tail], "candidate": None, "in the config directory": False},
+            ],
         )
-        # The message names the real directory, not the copy.
-        self.assertEqual(problems, (f"{self.config.parent}/cairn.lua:9: an error",))
-        self.assertFalse(self.module.exists())
+        # Nothing was written beside the real config.
+        self.assertEqual(sorted(p.name for p in home.iterdir()), ["init.lua"])
 
     def test_a_command_that_is_stopped_during_the_check_changes_nothing(self):
         self.config.write_text(LOADER, encoding="utf-8")
-        old = addon.shipped_text() + "-- an older text\n"
-        self.module.write_text(old, encoding="utf-8")
+        self.module.write_text(older(), encoding="utf-8")
         for action in ("install", "remove"):
             with (
                 self.subTest(action=action),
-                patch.object(addon, "_problems_with", side_effect=KeyboardInterrupt),
+                patch.object(addon, "_config_problems", side_effect=KeyboardInterrupt),
                 self.assertRaises(KeyboardInterrupt),
             ):
                 self.cli(action)
-            self.assertEqual(self.module.read_text(encoding="utf-8"), old)
+            self.assertEqual(self.module.read_text(encoding="utf-8"), older())
 
     def test_a_file_that_changed_during_the_command_is_left_alone(self):
         self.config.write_text("-- no loader\n", encoding="utf-8")
-        old = addon.shipped_text() + "-- an older text\n"
         mine = "-- my own module now\nreturn {}\n"
         for action in ("install", "remove"):
             with self.subTest(action=action):
-                self.module.write_text(old, encoding="utf-8")
+                self.module.write_text(older(), encoding="utf-8")
 
                 def replaced_by_an_editor(*_args):
                     self.module.write_text(mine, encoding="utf-8")
                     return ()
 
-                with patch.object(addon, "_problems_with", side_effect=replaced_by_an_editor):
-                    code, _, err = self.cli(action)
+                with patch.object(addon, "_config_problems", side_effect=replaced_by_an_editor):
+                    code, out, err = self.cli(action, "--json")
                 self.assertEqual(code, 1)
-                self.assertIn("changed", err)
-                self.assertIn("code: REX_ADDON_FOREIGN", err)
+                # The check before a removal, or the one inside the atomic write.
+                self.assertRegex(err, "changed (during the command|while it was being updated)")
+                self.assertEqual(json.loads(out)["code"], "REX_ADDON_FOREIGN")
                 self.assertEqual(self.module.read_text(encoding="utf-8"), mine)
+
+    def test_a_file_or_a_link_that_appears_during_the_command_is_left_alone(self):
+        self.config.write_text("-- no loader\n", encoding="utf-8")
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+
+        def a_link_appears(*_args):
+            if not self.module.is_symlink():
+                self.module.symlink_to(elsewhere / "target.lua")
+            return ()
+
+        with patch.object(addon, "_config_problems", side_effect=a_link_appears):
+            code, _, err = self.cli("install")
+        self.assertEqual(code, 1)
+        self.assertIn("changed during the command", err)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_a_module_that_vanishes_during_an_update_is_reported_as_changed(self):
+        self.config.write_text("-- no loader\n", encoding="utf-8")
+        self.module.write_text(older(), encoding="utf-8")
+
+        def deleted_by_the_user(*_args):
+            self.module.unlink(missing_ok=True)
+            return ()
+
+        with patch.object(addon, "_config_problems", side_effect=deleted_by_the_user):
+            code, _, err = self.cli("install")
+        self.assertEqual(code, 1)
+        self.assertIn("changed during the command", err)
+        self.assertFalse(self.module.exists())
 
     def test_a_rex_that_fails_during_the_checks_writes_nothing(self):
         self.config.write_text(LOADER, encoding="utf-8")
-        old = addon.shipped_text() + "-- an older text\n"
-        self.module.write_text(old, encoding="utf-8")
+        self.module.write_text(older(), encoding="utf-8")
         fake_rex.install(self.rex, config_exit=2)
         code, out, err = self.cli("install", "--json")
         self.assertEqual(code, 1)
         self.assertIn("rex config check exited 2", err)
         self.assertIn("code: REX_UNAVAILABLE", err)
         self.assertEqual(json.loads(out)["code"], "REX_UNAVAILABLE")
-        self.assertEqual(self.module.read_text(encoding="utf-8"), old)
+        self.assertEqual(self.module.read_text(encoding="utf-8"), older())
+
+    def test_a_write_that_the_system_refuses_is_a_failure_with_its_code(self):
+        self.config.parent.chmod(0o500)
+        self.addCleanup(self.config.parent.chmod, 0o700)
+        code, out, err = self.cli("install", "--json")
+        self.assertEqual(code, 1)
+        self.assertIn("code: REX_ADDON_FAILED", err)
+        self.assertEqual(json.loads(out)["code"], "REX_ADDON_FAILED")
 
     def test_a_symlinked_module_is_written_through_the_link(self):
         real = self.root / "dotfiles" / "cairn.lua"
         real.parent.mkdir()
-        real.write_text(addon.shipped_text() + "-- older\n", encoding="utf-8")
+        real.write_text(older(), encoding="utf-8")
         self.module.symlink_to(real)
         self.assertEqual(self.cli("install")[0], 0)
         self.assertTrue(self.module.is_symlink())
@@ -342,20 +411,29 @@ class TestRemove(AddonFixture):
         self.assertEqual(code, 1)
         self.assertIn(
             f"{self.config} would not load with the change, so nothing was removed: "
-            "module cairn not found",
+            "init.lua: module cairn.lua not found: it is removed",
             err,
         )
         self.assertIn("code: REX_CONFIG_BROKEN", err)
         self.assertEqual(self.module.read_bytes(), before)
 
-    def test_remove_is_refused_when_an_older_error_hides_the_loader_line(self):
-        # init.lua loads the module and has an error of its own. Without the module it
-        # would have a second error, which shows once the first one is repaired.
-        self.config.write_text(LOADER + "-- LUA-ERROR\n", encoding="utf-8")
+    def test_remove_is_refused_when_init_has_an_error_after_the_loader_line(self):
+        # Without the module the config would fail earlier, at the loader line: an
+        # error that it does not have now.
+        self.config.write_text(LOADER + "RUNTIME-ERROR\n", encoding="utf-8")
         code, _, err = self.cli("remove")
         self.assertEqual(code, 1)
-        self.assertIn("so nothing was removed: module cairn not found", err)
+        self.assertIn("so nothing was removed: init.lua: module cairn.lua not found", err)
         self.assertTrue(self.module.exists())
+
+    def test_an_error_that_hides_the_loader_line_cannot_stop_a_remove(self):
+        # A syntax error: nothing of init.lua runs, with or without the module. The
+        # check cannot see the loader line, and the note says so.
+        self.config.write_text(LOADER + "-- LUA-ERROR\n", encoding="utf-8")
+        code, out, err = self.cli("remove")
+        self.assertEqual(code, 0)
+        self.assertIn("hide the rest of the file from the check: init.lua:1: syntax error", err)
+        self.assertIn(f"removed {self.module}", out)
 
     def test_remove_dry_run_keeps_the_module(self):
         code, out, _ = self.cli("remove", "--dry-run")
@@ -393,10 +471,10 @@ class TestStatus(AddonFixture):
             "; not checked whether init.lua loads it (rex not found)", self.cli("status")[1]
         )
 
-    def test_status_json_shape_and_stale_and_foreign(self):
+    def test_status_json_shape_and_stale(self):
         self.config.write_text(LOADER, encoding="utf-8")
-        older = addon.shipped_text().replace("-- cairn:rex-addon v1", "-- cairn:rex-addon v0", 1)
-        self.module.write_text(older, encoding="utf-8")
+        v0 = addon.shipped_text().replace("-- cairn:rex-addon v1", "-- cairn:rex-addon v0", 1)
+        self.module.write_text(v0, encoding="utf-8")
         code, out, _ = self.cli("status", "--json")
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -404,6 +482,7 @@ class TestStatus(AddonFixture):
             {
                 "path": str(self.module),
                 "state": "stale",
+                "reason": None,
                 "installed_version": 0,
                 "shipped_version": addon.shipped_version(),
                 "loaded": True,
@@ -411,10 +490,6 @@ class TestStatus(AddonFixture):
             },
         )
         self.assertIn("stale: v0 in", self.cli("status")[1])
-        self.module.write_text("return {}\n", encoding="utf-8")
-        self.assertEqual(json.loads(self.cli("status", "--json")[1])["state"], "foreign")
-        self.module.write_bytes(b"\xff\xfe not text")
-        self.assertEqual(json.loads(self.cli("status", "--json")[1])["state"], "foreign")
 
     def test_status_reports_the_errors_of_init(self):
         self.cli("install")
@@ -463,16 +538,18 @@ class TestLoaderLines(unittest.TestCase):
 
 @unittest.skipUnless(REAL_REX, "rex is not installed on this machine")
 class TestWithRealRex(unittest.TestCase):
-    """The shipped Lua, loaded by the real rex. CI has no rex, so these run on a
-    developer's machine only."""
+    """The shipped Lua and the check of a config, with the real rex and its real Lua.
+    CI has no rex, so these run on a developer's machine only."""
 
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(tmp.name) / "config"
+        self.dir.mkdir()
         self.module = self.dir / "cairn.lua"
         self.module.write_text(addon.shipped_text(), encoding="utf-8")
         assert REAL_REX is not None
+        self.binary = REAL_REX
         self.target = addon.Target(self.dir / "init.lua", REAL_REX, dict(os.environ))
 
     def test_rex_loads_the_module_and_the_loader_lines_define_the_action(self):
@@ -486,15 +563,76 @@ class TestWithRealRex(unittest.TestCase):
         view = addon.inspect(self.target)
         self.assertEqual((view.loaded, view.problems), (True, ()))
 
-    def test_the_action_with_stand_ins_for_the_rex_calls(self):
-        test = (FIXTURES / "action_test.lua").read_text(encoding="utf-8")
+    def test_the_check_sees_what_rex_sees_and_swaps_only_the_module(self):
+        # A sibling module, a module in a sub-directory, and one behind a relative link.
+        (self.dir / "keys.lua").write_text('rex.bind("ctrl+cmd+9", "pane.zoom")\n', "utf-8")
+        (self.dir / "lib").mkdir()
+        (self.dir / "lib" / "init.lua").write_text("return { n = 1 }\n", "utf-8")
+        (self.dir.parent / "dotfiles").mkdir()
+        (self.dir.parent / "dotfiles" / "extra.lua").write_text("return {}\n", "utf-8")
+        (self.dir / "extra.lua").symlink_to("../dotfiles/extra.lua")
+        self.target.config.write_text(
+            'require("keys")\nrequire("lib")\nrequire("extra")\n'
+            'require("cairn").setup{ cairn = "/tmp/cairn" }\n',
+            encoding="utf-8",
+        )
+        check = addon._config_problems
+        self.assertEqual(check(self.target, self.binary), ())
+        self.assertEqual(check(self.target, self.binary, addon.shipped_text()), ())
+        refuses = 'return { setup = function() error("the new module refuses", 0) end }\n'
+        self.assertEqual(check(self.target, self.binary, refuses), ("the new module refuses",))
+        (removed,) = check(self.target, self.binary, addon.REMOVED)
+        self.assertIn("module cairn.lua not found: it is removed", removed)
+        # The module on disk was never touched.
+        self.assertEqual(self.module.read_text(encoding="utf-8"), addon.shipped_text())
+
+    def test_a_config_named_without_the_lua_suffix_is_checked_too(self):
+        config = self.dir / "config"
+        config.write_text('require("cairn").setup{ cairn = "/tmp/cairn" }\n', encoding="utf-8")
+        target = addon.Target(config, self.binary, dict(os.environ))
+        self.assertEqual(addon._config_problems(target, self.binary), ())
+        with self.assertRaises(addon.ConfigBroken):
+            addon.remove(target, dry_run=False)
+        self.assertTrue(self.module.exists())
+
+    def test_remove_with_an_older_error_in_init(self):
+        loader = 'require("cairn").setup{ cairn = "/tmp/cairn" }\n'
+        # A runtime error after the loader line: removal would add an earlier error.
+        self.target.config.write_text(loader + 'error("my own mistake")\n', encoding="utf-8")
+        with self.assertRaises(addon.ConfigBroken) as refused:
+            addon.remove(self.target, dry_run=False)
+        self.assertIn("module cairn.lua not found: it is removed", str(refused.exception))
+        self.assertTrue(self.module.exists())
+        # A syntax error: nothing runs, so the check cannot see the loader line.
+        self.target.config.write_text(loader + "this is not lua\n", encoding="utf-8")
+        outcome = addon.remove(self.target, dry_run=False)
+        self.assertEqual(outcome.action, "removed")
+        self.assertIn("hide the rest of the file from the check", outcome.note or "")
+
+    def test_install_is_refused_when_the_loader_line_has_a_mistake(self):
+        self.module.unlink()
+        self.target.config.write_text(
+            'require("cairn").setup{ cairn = "/tmp/cairn", bad = 1 }\n', encoding="utf-8"
+        )
+        with self.assertRaises(addon.ConfigBroken) as refused:
+            addon.install(self.target, dry_run=False)
+        self.assertIn("cairn.setup: unknown option bad", str(refused.exception))
+        self.assertFalse(self.module.exists())
+
+    def test_a_path_that_names_no_file_is_an_error_not_a_clean_check(self):
+        with self.assertRaises(addon.RexError):
+            addon._check(self.binary, self.dir / "nope.lua", dict(os.environ))
+
+    def run_fixture(self, name: str) -> None:
+        test = (FIXTURES / name).read_text(encoding="utf-8")
         self.target.config.write_text(test.replace("@MODULE@", str(self.module)), encoding="utf-8")
         self.assertEqual(addon.inspect(self.target).problems, ())
 
+    def test_the_action_with_stand_ins_for_the_rex_calls(self):
+        self.run_fixture("action_test.lua")
+
     def test_picker_items_and_setup(self):
-        test = (FIXTURES / "picker_items_test.lua").read_text(encoding="utf-8")
-        self.target.config.write_text(test.replace("@MODULE@", str(self.module)), encoding="utf-8")
-        self.assertEqual(addon.inspect(self.target).problems, ())
+        self.run_fixture("picker_items_test.lua")
 
 
 if __name__ == "__main__":

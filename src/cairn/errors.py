@@ -423,10 +423,21 @@ _ENTRIES = (
         "stderr code line; the failure object in --json",
     ),
     ErrorCode(
+        "REX_ADDON_FAILED",
+        "cairn.lua or the Rex config could not be read or written: an OS error.",
+        "cairn writes nothing that it cannot check first.",
+        "Act on the path that the message names, then run the command again.",
+        ("cairn", "rex", "status"),
+        1,
+        False,
+        ("src/cairn/multiplexers/rex/addon.py:AddonFailed",),
+        "stderr code line; the failure object in --json",
+    ),
+    ErrorCode(
         "REX_CONFIG_BROKEN",
         "The Rex config would not load with the change, or rex does not load the add-on.",
         "A config that does not load takes the user's keys and resume rules with it, so "
-        "cairn checks a copy of the config first and does not make the change.",
+        "cairn loads the config with the change first and does not make the change.",
         "Read the rex message. Before 'cairn rex remove', delete the lines of init.lua "
         "that load the add-on.",
         ("cairn", "rex", "status"),

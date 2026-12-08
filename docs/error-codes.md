@@ -59,6 +59,7 @@ exit; the command decides it.
 | `RECALL_DEGRADED` | 0: the status is data ('status: degraded', verdict 'degraded-miss') | yes | Coverage is degraded: export lag, index lag, unindexed files, a disabled source, a missing store or a missing rg. |
 | `RECALL_FAILED` | 1 | no | recall could not answer: a bad argument, an unreadable file, a config error, a --refresh export that failed or timed out, or every BM25 search of 'recall search' failed. |
 | `RECALL_VERIFY_FAILED` | 4 | no | A journal citation does not resolve to an unchanged digest frame, or a quote is not in a cited frame. |
+| `REX_ADDON_FAILED` | 1 | no | cairn.lua or the Rex config could not be read or written: an OS error. |
 | `REX_ADDON_FOREIGN` | 1 | no | A cairn.lua that cairn did not write is beside the Rex init.lua, or the file changed while the command ran. |
 | `REX_CONFIG_BROKEN` | 1 | no | The Rex config would not load with the change, or rex does not load the add-on. |
 | `REX_UNAVAILABLE` | 1 | no | cairn rex found no rex binary or no Rex config directory, or a rex command failed. |
@@ -436,6 +437,17 @@ exit; the command decides it.
 - Shown in: stderr code line; 'code' in --json
 - Raised at: `src/cairn/verify.py:run_verify`
 
+## REX_ADDON_FAILED
+
+- Meaning: cairn.lua or the Rex config could not be read or written: an OS error.
+- Why: cairn writes nothing that it cannot check first.
+- Next step: Act on the path that the message names, then run the command again.
+- Verify: `cairn rex status`
+- Exit: 1
+- Retryable: no
+- Shown in: stderr code line; the failure object in --json
+- Raised at: `src/cairn/multiplexers/rex/addon.py:AddonFailed`
+
 ## REX_ADDON_FOREIGN
 
 - Meaning: A cairn.lua that cairn did not write is beside the Rex init.lua, or the file changed while the command ran.
@@ -450,7 +462,7 @@ exit; the command decides it.
 ## REX_CONFIG_BROKEN
 
 - Meaning: The Rex config would not load with the change, or rex does not load the add-on.
-- Why: A config that does not load takes the user's keys and resume rules with it, so cairn checks a copy of the config first and does not make the change.
+- Why: A config that does not load takes the user's keys and resume rules with it, so cairn loads the config with the change first and does not make the change.
 - Next step: Read the rex message. Before 'cairn rex remove', delete the lines of init.lua that load the add-on.
 - Verify: `cairn rex status`
 - Exit: 1

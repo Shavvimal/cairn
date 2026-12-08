@@ -250,9 +250,11 @@ def set_placement(find_file: FindFile, session_id: str, fields: Mapping[str, str
     """Replace the placement keys (:data:`cairn.frontmatter.PLACEMENT_FIELDS`) of a session.
 
     ``fields`` names every placement key. A ``None`` value removes its key, so a
-    placement in another pane never keeps a part of an older one. In the same pane a
-    ``None`` value keeps the stored one: the pane is where it was, and the multiplexer
-    could not be asked this time (the pane closes with its agent). A value that is blank or holds a
+    placement never keeps a part of an older one. There is one exception: a placement
+    without a session, in the pane that the document already names, keeps the stored
+    session and its label. The pane is where it was and the multiplexer could not be
+    asked this time (the pane closes with its agent), so the stored session is the
+    last one known. A placement with a session always replaces the label too. A value that is blank or holds a
     character that does not print (a control character, a line break) is refused: it
     could not stay one line.
     """
@@ -265,11 +267,15 @@ def set_placement(find_file: FindFile, session_id: str, fields: Mapping[str, str
             return False
 
     def mutate(fm: dict) -> None:
-        same_pane = all(fm.get(key) == fields[key] for key in PLACEMENT_FIELDS[:2])
+        multiplexer, pane, session, label = PLACEMENT_FIELDS
+        same_pane = all(
+            fields[key] is not None and fm.get(key) == fields[key] for key in (multiplexer, pane)
+        )
+        kept = (session, label) if same_pane and fields[session] is None else ()
         for key, value in fields.items():
             if value is not None:
                 fm[key] = value
-            elif not same_pane:
+            elif key not in kept:
                 fm.pop(key, None)
 
     return _mutate_file(find_file, session_id, mutate)

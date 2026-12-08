@@ -26,18 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Peers that do not inherit the caller's pane.** See "Fixed" below.
 
   The details of each follow.
-- The session-end hook stores where a session ran. In a Rex pane it reads `REX_BLOCK`
-  and asks the server for the session that holds the pane (one `rex api call
-  target.resolve`, with `--autostart=false` and a 1 s limit). The document gets four keys
+- The session-end hook stores where a session ran. In a Rex pane the hook reads
+  `REX_BLOCK` from its environment and starts nothing. The hook worker then asks the
+  server for the session that holds the pane (one `rex api call target.resolve`, with
+  `--autostart=false` and a 1 s limit). The document gets four keys
   in the preserved tail, after `owner`: `multiplexer`, `multiplexer_pane`,
   `multiplexer_session` and `multiplexer_session_label`. Each is written only when it
   holds text, so a document without a placement is byte-identical to an export of
   2.24.0, and `cairn_schema` stays 2. Every later export keeps the keys. When the
   session cannot be read (the pane closes with the agent, no server, no binary), the
   pane alone is stored, and the hook result and the queued request carry the reason as
-  `placement_problem`. The request is saved before Rex is asked, and one `rex` call
-  returns in under 2 s whatever `rex` does, so a slow Rex costs the placement and never
-  the export.
+  `placement_problem`. Only the detached worker waits for Rex, for about 2 s at most, so
+  a slow Rex costs the placement and never the export.
 - `cairn recall list`: `--json` rows have `placement` (`multiplexer`, `pane`, `session`,
   `session_label`, or `null`) as their last key, text rows show ` rex=LABEL`, and
   `--multiplexer-session SESSION` keeps the sessions whose stored session id or label is
@@ -47,15 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pane that already runs it, or resume it in a new tab. cairn owns that one file and
   never edits `init.lua`: `install` prints the two lines that load the module and bind a
   key. `status` reports `absent`, `current`, `stale` or `foreign` and whether `init.lua`
-  loads the module, and always exits 0. `install` replaces a stale copy, so an update of
+  loads the module, and exits 0 for every state. `install` replaces a stale copy, so an update of
   cairn reaches a machine with one command. `--dry-run` prints the diff. Each change is
   checked with `rex config check`: a module that this `rex` does not load is not
-  written, and a change with which a copy of the user's config does not load is not
-  made. The write is the last step, so a failed check or a stopped command changes
+  written, and a change that would give the user's config a new error is not made (rex
+  loads the real config with only `cairn.lua` swapped). The write is the last step, so a failed check or a stopped command changes
   nothing. A file that changed during the command is left alone, and so is a link that
   leads nowhere. A `cairn.lua`
   that cairn did not write is never replaced or deleted.
-- Error codes `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN` and `REX_CONFIG_BROKEN`.
+- Error codes `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN`, `REX_CONFIG_BROKEN` and
+  `REX_ADDON_FAILED`.
 - `src/cairn/multiplexers/` (new): the placement types, and the Rex adapter under
   `rex/`. A tenth architecture rule keeps the adapter behind the package: only
   `cairn/multiplexers/__init__.py` and the dispatcher import it, and no other module
