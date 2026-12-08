@@ -11,8 +11,8 @@ The stand-in appends each argv it gets to ``rex-calls.jsonl`` beside itself.
   runs. ``require("cairn")`` needs a ``cairn.lua`` that defines ``M.setup``, and with a
   sound one the config defines the action ``cairn_resume``. A file that says
   ``dofile("PATH")`` is the wrapper of ``cairn rex``: it loads the config at PATH, takes
-  ``cairn.lua`` from beside the wrapper when there is one, and has no module at all when
-  it sets ``package.preload["cairn"]``. A path that names no file gives ``exists: false``
+  the module from the file that its ``package.preload["cairn"]`` loader names with
+  ``loadfile``, and has no module at all when that loader only raises. A path that names no file gives ``exists: false``
   and exit 0.
 - ``hang`` makes every call ignore SIGTERM and sleep, as a rex that is stuck would.
 - ``config_exit`` makes ``config check`` fail with that status and no JSON.
@@ -82,9 +82,9 @@ elif args[:2] == ["config", "check"]:
     wrapped = re.search(r'dofile\\("([^"]+)"\\)', text)
     if wrapped:
         config = Path(wrapped.group(1))
-        removed = 'package.preload["cairn"]' in text
-        if not module.is_file():
-            module = config.parent / "cairn.lua"
+        candidate = re.search(r'loadfile\\("([^"]+)"\\)', text)
+        removed = 'package.preload["cairn"]' in text and not candidate
+        module = Path(candidate.group(1)) if candidate else config.parent / "cairn.lua"
         text = read(config)
     if "LUA-ERROR" in text:
         diagnostics.append(error(f"{config.name}:1: syntax error"))

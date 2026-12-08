@@ -37,7 +37,9 @@ local function run(world, ctx, args)
     call = function(method, a)
       if method == "session.attach_all" then seen.attached = true; return {} end
       if method == "session.list" then
-        return { sessions = { { session_id = "session:a" }, { session_id = "session:b" } } }
+        return { sessions = {
+          { session_id = "session:closed" }, { session_id = "session:a" }, { session_id = "session:b" },
+        } }
       end
       if method == "block.method" then
         if not seen.attached then return nil, "stream is not attached" end
@@ -51,6 +53,10 @@ local function run(world, ctx, args)
     end,
     session = {
       list_blocks = function(a)
+        if a.session_id == "session:closed" then
+          -- The session closed after it was listed, or (another world) cannot be asked.
+          return nil, world.session_error or "session not found: session:closed (status=404 code=not_found)"
+        end
         if a.session_id == "session:a" then
           return { blocks = { { block_id = "block:a1", window_id = "window:a",
             creator_name = "com.superlogical.terminal", placement = "placed" } } }
@@ -130,6 +136,16 @@ ok, result, seen = run({ records = live, pane_error = "permission denied (status
 same(ok, false, "unreadable pane: fails")
 same(result, "program_resume_records of block:a1: permission denied (status=403 code=forbidden)", "unreadable pane: the message")
 same(seen.opened, nil, "unreadable pane: no tab is opened")
+
+-- An error code that only starts like "not_found" is not "the pane is gone".
+ok, result, seen = run({ records = live, pane_error = "no such method (status=404 code=not_found_method)" }, cli, { ref = "claude:" .. ID })
+same(ok, false, "other code: fails")
+same(seen.opened, nil, "other code: no tab is opened")
+
+-- A session that cannot be listed, for a reason other than "it closed", stops the action too.
+ok, result, seen = run({ records = live, session_error = "permission denied (status=403 code=forbidden)" }, cli, { ref = "claude:" .. ID })
+same(ok, false, "unreadable session: fails")
+same(result, "session.list_blocks of session:closed: permission denied (status=403 code=forbidden)", "unreadable session: the message")
 
 -- 6. The program was started by its full path: it is the same program.
 local by_path = { ["block:b1"] = { { command = { "/opt/tools/bin/claude", "--resume", ID } } } }

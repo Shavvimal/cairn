@@ -100,6 +100,12 @@ local function starts_with(command, prefix)
   return true
 end
 
+-- Whether a Rex API error says that its target is gone: a session or a pane that
+-- closed after it was listed. Rex ends such a message with "code=not_found)".
+local function gone(err)
+  return tostring(err):find("code=not_found)", 1, true) ~= nil
+end
+
 -- The pane whose program reported this resume command to Rex, or nil. argv is what
 -- "cairn resume" gives (claude --resume ID), and a reported command is that plus the
 -- flags Rex keeps, so the match is on the program, the resume word and the whole id.
@@ -111,9 +117,11 @@ local function live_pane(argv)
   checked("session.attach_all", rex.call("session.attach_all", { event_scope = "session" }))
   local listed = checked("session.list", rex.call("session.list"))
   for _, session in ipairs(listed.sessions or {}) do
-    local held = checked("session.list_blocks",
-      rex.session.list_blocks{ session_id = session.session_id })
-    for _, block in ipairs(held.blocks or {}) do
+    local held, list_err = rex.session.list_blocks{ session_id = session.session_id }
+    if held == nil and not gone(list_err) then
+      error("session.list_blocks of " .. session.session_id .. ": " .. tostring(list_err), 0)
+    end
+    for _, block in ipairs(held and held.blocks or {}) do
       if block.creator_name == TERMINAL and block.placement == "placed" then
         local reported, err = rex.call("block.method", {
           session_id = session.session_id,
@@ -121,11 +129,11 @@ local function live_pane(argv)
           method     = "program_resume_records",
           args       = {},
         })
-        -- A pane that closed after it was listed is not a match, and it must not stop
-        -- the search of the other panes. Rex answers "code=not_found" for it. Any
-        -- other failure stops the action: a pane that cannot be asked could be the
-        -- one that runs the session, and a second copy must not start beside it.
-        if reported == nil and not tostring(err):find("code=not_found", 1, true) then
+        -- A pane or a session that closed after it was listed is not a match, and it
+        -- must not stop the search of the others. Any other failure stops the action:
+        -- a pane that cannot be asked could be the one that runs the session, and a
+        -- second copy must not start beside it.
+        if reported == nil and not gone(err) then
           error("program_resume_records of " .. block.block_id .. ": " .. tostring(err), 0)
         end
         for _, record in ipairs(reported and reported.records or {}) do

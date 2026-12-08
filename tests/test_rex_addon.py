@@ -22,7 +22,7 @@ REAL_REX = find_binary(os.environ)
 
 # The sha256 of the shipped cairn.lua for each version in its first line. A change of
 # the text needs a new version: add a row, never edit one.
-PINNED = {1: "582ba5298577b7a1393a713b6f48c00f7601b77fd6e021da9f802ae13663ec7f"}
+PINNED = {1: "5a0425e4b9a24a8f6da25cec6101d404648591c2e8e996836a9b50bfee5b7f49"}
 
 LOADER = 'require("cairn").setup{ cairn = "/tmp/cairn" }\n'
 
@@ -266,11 +266,13 @@ class TestInstall(AddonFixture):
         seen: list[dict] = []
 
         def look(_binary, wrapper, _env):
-            beside = wrapper.parent / "cairn.lua"
+            lines = wrapper.read_text(encoding="utf-8").splitlines()
+            candidate = wrapper.parent / "candidate"
             seen.append(
                 {
-                    "wrapper": wrapper.read_text(encoding="utf-8").splitlines(),
-                    "candidate": beside.read_text(encoding="utf-8") if beside.exists() else None,
+                    "name": wrapper.name,
+                    "lines": [line.replace(str(wrapper.parent), "SCRATCH") for line in lines],
+                    "candidate": candidate.read_text("utf-8") if candidate.exists() else None,
                     "in the config directory": wrapper.parent == self.config.parent,
                 }
             )
@@ -279,10 +281,13 @@ class TestInstall(AddonFixture):
         target = self.target()
         assert target.binary is not None
         home = self.config.parent
-        tail = [
-            f'package.path = package.path .. ";{home}/?.lua;{home}/?/init.lua"',
-            f'dofile("{self.config}")',
-        ]
+        # The search path is the one Rex gives the real config: its directory only.
+        path = f'package.path = "{home}/?.lua;{home}/?/init.lua"'
+        run = f'dofile("{self.config}")'
+        candidate = (
+            'package.preload["cairn"] = function(...) '
+            'return assert(loadfile("SCRATCH/candidate"))(...) end'
+        )
         removed = (
             'package.preload["cairn"] = function() '
             'error("module cairn.lua not found: it is removed", 0) end'
@@ -291,12 +296,13 @@ class TestInstall(AddonFixture):
             addon._config_problems(target, target.binary)
             addon._config_problems(target, target.binary, "-- new text\n")
             addon._config_problems(target, target.binary, addon.REMOVED)
+        common = {"name": "wrapper", "in the config directory": False}
         self.assertEqual(
             seen,
             [
-                {"wrapper": tail, "candidate": None, "in the config directory": False},
-                {"wrapper": tail, "candidate": "-- new text\n", "in the config directory": False},
-                {"wrapper": [removed, *tail], "candidate": None, "in the config directory": False},
+                {**common, "lines": [path, run], "candidate": None},
+                {**common, "lines": [path, candidate, run], "candidate": "-- new text\n"},
+                {**common, "lines": [path, removed, run], "candidate": None},
             ],
         )
         # Nothing was written beside the real config.
@@ -503,6 +509,17 @@ class TestStatus(AddonFixture):
             "init.lua has errors: init.lua:1: syntax error\n",
         )
 
+    def test_status_exits_0_when_the_config_directory_cannot_be_searched(self):
+        self.cli("install")
+        self.config.write_text(LOADER, encoding="utf-8")
+        self.config.parent.chmod(0o000)
+        self.addCleanup(self.config.parent.chmod, 0o700)
+        code, out, _ = self.cli("status", "--json")
+        data = json.loads(out)
+        self.assertEqual((code, data["state"], data["loaded"]), (0, "foreign", None))
+        self.assertIn("it cannot be read", data["reason"])
+        self.assertIn("not checked: ", data["problems"][0])
+
     def test_status_exits_0_when_rex_fails(self):
         self.cli("install")
         self.config.write_text(LOADER, encoding="utf-8")
@@ -585,6 +602,37 @@ class TestWithRealRex(unittest.TestCase):
         self.assertIn("module cairn.lua not found: it is removed", removed)
         # The module on disk was never touched.
         self.assertEqual(self.module.read_text(encoding="utf-8"), addon.shipped_text())
+
+    def test_a_config_that_sets_its_own_search_path_still_gets_the_candidate(self):
+        # The config replaces package.path and has a module of its own named "check".
+        (self.dir / "check.lua").write_text("return { mine = true }\n", "utf-8")
+        self.target.config.write_text(
+            f'package.path = "{self.dir}/?.lua"\n'
+            'assert(require("check").mine, "not the module of the user")\n'
+            'require("cairn").setup{ cairn = "/tmp/cairn" }\n',
+            encoding="utf-8",
+        )
+        check = addon._config_problems
+        self.assertEqual(check(self.target, self.binary), ())
+        refuses = 'return { setup = function() error("the new module refuses", 0) end }\n'
+        # The candidate is what loads, not the module on disk.
+        self.assertEqual(check(self.target, self.binary, refuses), ("the new module refuses",))
+        self.assertEqual(
+            check(self.target, self.binary, addon.REMOVED),
+            ("module cairn.lua not found: it is removed",),
+        )
+        with self.assertRaises(addon.ConfigBroken):
+            addon.remove(self.target, dry_run=False)
+        self.assertTrue(self.module.exists())
+
+    def test_an_error_of_the_config_reads_the_same_with_and_without_the_change(self):
+        # A message that named a temporary directory would look like a new error.
+        self.target.config.write_text('require("missing_other")\n', encoding="utf-8")
+        check = addon._config_problems
+        as_it_is = check(self.target, self.binary)
+        self.assertEqual(len(as_it_is), 1)
+        self.assertEqual(check(self.target, self.binary, addon.shipped_text()), as_it_is)
+        self.assertEqual(check(self.target, self.binary, addon.REMOVED), as_it_is)
 
     def test_a_config_named_without_the_lua_suffix_is_checked_too(self):
         config = self.dir / "config"

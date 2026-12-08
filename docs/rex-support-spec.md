@@ -99,8 +99,9 @@ Details of the call:
 - It is bounded: `rex` gets 1 s for the server, is stopped 0.25 s later if it has not
   exited, and each step of that stop takes at most 0.1 s. A `rex` that hangs holds the
   worker for about 2 s.
-- The binary is `$REX_BIN_DIR/rex` from the request first, then `PATH`. A worker that
-  another session started has no Rex in its own environment.
+- The binary is `$REX_BIN_DIR/rex` from the request first, then `PATH`. The worker
+  inherits the environment of the hook that started it, which can be another session's
+  pane or no pane, so the values in the request win over the worker's own.
 - The session is the one that holds the pane when the worker asks. A tab can move to
   another session while its program runs, so nothing read at the start is used.
 - A label that is not one printable line is not stored. The session id is kept.
@@ -110,7 +111,12 @@ binary), the pane alone is stored, and the request holds the reason as
 `placement_problem`, which `cairn hook status` prints. The export does not depend on
 Rex. If the worker cannot write the placement into the document, the document is
 indexed all the same and the request then fails with that reason. A retried request
-asks Rex again.
+that has no session yet asks Rex again. A session that an earlier attempt found is
+kept as it is.
+
+Two limits of the timing. A worker that is busy with an earlier export asks Rex later,
+and the pane can close in that time. And the answer of Rex is written to the request
+file only when the attempt ends: a worker that dies during the export loses it.
 
 ### Storage
 
@@ -240,11 +246,14 @@ as Rex would and changes nothing:
 1. The shipped module alone, as a draft in a temporary directory. A module that this
    `rex` does not load is not written.
 2. The user's config, loaded in place with only `cairn.lua` swapped. `rex` loads a
-   three-line wrapper from a temporary directory: it adds the real config directory to
-   `package.path` and runs the real `init.lua` with `dofile`. Lua looks beside the
-   wrapper first, where the candidate module is. For a removal the wrapper sets
-   `package.preload["cairn"]` to a loader that raises. Every other module, link and
-   sub-directory is what Rex itself sees, because nothing is copied.
+   wrapper of two or three lines from a temporary directory. The wrapper sets
+   `package.path` to what Rex gives the real config (the directory of `init.lua` and
+   nothing else), and runs the real `init.lua` with `dofile`. So every other module,
+   link and sub-directory is what Rex itself sees, nothing is copied, and no file of
+   the wrapper can stand in for a module of the user. Only `require("cairn")` is
+   redirected, through `package.preload`, which Lua asks before any path: to the
+   candidate file, or to a loader that raises for a removal. A config that changes
+   `package.path` itself still gets the candidate.
 3. The config is loaded twice in this way: as it is, and with the change. If the change
    gives it an error that it does not have now, cairn changes nothing and exits 1
    (`REX_CONFIG_BROKEN`). A config that does not load takes the user's own keys and
@@ -257,8 +266,9 @@ as Rex would and changes nothing:
 The write is the last change. A failed check, a `rex` that fails, or a command that is
 stopped before the write leaves every file as it was, so there is nothing to undo. Just
 before the write, cairn compares the file with the bytes it read at the start: a file
-that an editor or a dotfiles tool changed, removed or created in between is left alone
-(`REX_ADDON_FOREIGN`). A `rex` command that fails is `REX_UNAVAILABLE`, and an error
+that an editor or a dotfiles tool changed, removed or created during the checks is left
+alone (`REX_ADDON_FOREIGN`). The comparison and the write are two steps, so a change in
+the instant between them is not caught. A `rex` command that fails is `REX_UNAVAILABLE`, and an error
 of the operating system is `REX_ADDON_FAILED`. With `--json` each refusal prints the
 failure object of the error registry.
 
@@ -285,7 +295,7 @@ never installs the add-on for a user who does not have it.
 | --- | --- |
 | A pane's program has `REX_BLOCK`, `REX_BIN_DIR`, `REX_SERVER` and `OSC7577_TOKEN`, and no `REX_SESSION` | Read from the environment of a tool process of Claude Code in a pane |
 | `target.resolve` with `kinds: ["session"]` answers a pane id with its session id and label. A closed pane gives `not_found` and exit 0 | Run against a live server |
-| `rex config check` of a wrapper that runs the real `init.lua` with `dofile` gives the same bindings and actions as a check of `init.lua` itself, takes a candidate `cairn.lua` from beside the wrapper, and reports a removed module through `package.preload` | Run with the real `rex` on a config with a sibling module, a module in a sub-directory and one behind a relative link |
+| `rex config check` of a wrapper that runs the real `init.lua` with `dofile` gives the same bindings and actions as a check of `init.lua` itself, loads a candidate module through `package.preload`, and reports a removed module in the same way | Run with the real `rex` on a config with a sibling module, a module in a sub-directory, one behind a relative link, a module of the user named `check`, and a config that replaces `package.path` |
 | A pane that is closed answers `block.method` with an error that holds `code=not_found` | Run against a live server with an id that names no pane |
 | An action reaches only its own session: `session.list_blocks` on another session fails with "stream is not attached to session" | Run on a separate test server with two sessions |
 | `session.attach_all` opens every session to that one run of the action, and the next run starts unattached again | The same test server, three runs in a row |

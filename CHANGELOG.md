@@ -35,8 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds text, so a document without a placement is byte-identical to an export of
   2.24.0, and `cairn_schema` stays 2. Every later export keeps the keys. When the
   session cannot be read (the pane closes with the agent, no server, no binary), the
-  pane alone is stored, and the hook result and the queued request carry the reason as
-  `placement_problem`. Only the detached worker waits for Rex, for about 2 s at most, so
+  pane alone is stored, and the request holds the reason as `placement_problem`, which
+  `cairn hook status` prints. Only the detached worker waits for Rex, for about 2 s at most, so
   a slow Rex costs the placement and never the export.
 - `cairn recall list`: `--json` rows have `placement` (`multiplexer`, `pane`, `session`,
   `session_label`, or `null`) as their last key, text rows show ` rex=LABEL`, and
@@ -51,10 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cairn reaches a machine with one command. `--dry-run` prints the diff. Each change is
   checked with `rex config check`: a module that this `rex` does not load is not
   written, and a change that would give the user's config a new error is not made (rex
-  loads the real config with only `cairn.lua` swapped). The write is the last step, so a failed check or a stopped command changes
-  nothing. A file that changed during the command is left alone, and so is a link that
-  leads nowhere. A `cairn.lua`
-  that cairn did not write is never replaced or deleted.
+  loads the real config with only `cairn.lua` swapped). The write is the last change,
+  so a failed check, or a command that is stopped before the write, changes nothing. A
+  file that changed during the checks is left alone, and so is a link that leads
+  nowhere. A `cairn.lua` that cairn did not write is never replaced or deleted.
 - Error codes `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN`, `REX_CONFIG_BROKEN` and
   `REX_ADDON_FAILED`.
 - `src/cairn/multiplexers/` (new): the placement types, and the Rex adapter under

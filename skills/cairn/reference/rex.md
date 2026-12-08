@@ -123,8 +123,11 @@ explicit target. This is not a sandbox.
 - The picker lists the sessions of every project. To find a live pane, the action asks
   each terminal pane of each Rex session in turn, so a server with very many panes can
   use up the 30 seconds.
-- The stored placement is where the session last ended in Rex. It is not updated when
-  the Rex session is renamed or the tab is moved later.
+- The stored placement is where the pane was when the hook worker asked Rex, just after
+  the session last ended there. A worker that is busy with an earlier export asks later.
+  The keys are not updated when the Rex session is renamed or the tab is moved later.
 - The picker shows UTC times.
 - A Rex action has 30 seconds, and each cairn command in it has 10.
-- The stamp is written at the end of a session. A session that is still open has none.
+- The stamp is written when a session ends (for Antigravity: when a turn ends). A
+  session that never ended in a Rex pane has none, and a resumed session keeps the
+  stamp of its last end until the next one.

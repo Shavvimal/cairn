@@ -204,18 +204,16 @@ def _survey(target: Target) -> tuple[View, bytes | None]:
     if state == FOREIGN and reason is None:
         reason = "it does not start with the '-- cairn:rex-addon' line"
     problems: tuple[str, ...] = ()
-    loaded: bool | None
-    if not target.config.is_file():
-        loaded = False  # no init.lua, so nothing loads the module
-    elif target.binary is None:
-        loaded = None
-    else:
-        try:
+    loaded: bool | None = None
+    try:
+        if not target.config.is_file():
+            loaded = False  # no init.lua, so nothing loads the module
+        elif target.binary is not None:
             checked = _check(target.binary, target.config, target.env)
-        except RexError as exc:
-            loaded, problems = None, (f"not checked: {exc}",)
-        else:
             loaded, problems = ACTION in checked.actions, checked.problems
+    except (RexError, OSError) as exc:
+        # rex failed, or the config directory may not be searched.
+        problems = (f"not checked: {exc}",)
     view = View(target.module, state, version, shipped_version(), loaded, problems, reason)
     return view, found
 
@@ -259,6 +257,7 @@ def _put(path: Path, expected: bytes | None, text: str | None) -> None:
 
 
 REMOVED = object()  # for _config_problems: the config as it would load with no module
+_MODULE_NAME = MODULE.removesuffix(".lua")  # what init.lua passes to require
 
 
 def _config_problems(target: Target, binary: str, module: object = None) -> tuple[str, ...]:
@@ -266,25 +265,32 @@ def _config_problems(target: Target, binary: str, module: object = None) -> tupl
 
     ``module`` is the text that ``cairn.lua`` would hold, ``REMOVED`` for no module, or
     ``None`` for the config as it is. rex loads a small wrapper that runs the real
-    ``init.lua`` from the real directory, so every other module, link and sub-directory
-    is exactly what Rex sees. Only ``require("cairn")`` is redirected: Lua looks beside
-    the wrapper first, where the candidate is, and a removed module is a loader that
-    raises. The three forms give messages in one format, so they can be compared.
+    ``init.lua`` with the module search path that Rex gives it: the directory of
+    ``init.lua`` and nothing else. So every other module, link and sub-directory is what
+    Rex sees, and no file of the wrapper can stand in for one of the user's. Only
+    ``require("cairn")`` is redirected, through ``package.preload``, which Lua asks before
+    any path: to the candidate file, or to a loader that raises for a removed module.
+    A config that changes ``package.path`` itself still gets the candidate. The three
+    forms give messages in one format, so they can be compared.
     """
     home = target.config.parent
     with tempfile.TemporaryDirectory() as scratch:
-        lines = []
+        lines = [f"package.path = {_lua_string(f'{home}/?.lua;{home}/?/init.lua')}"]
         if module is REMOVED:
+            gone = _lua_string(f"module {MODULE} not found: it is removed")
             lines.append(
-                f"package.preload[{_lua_string(MODULE.removesuffix('.lua'))}] = function() "
-                f"error({_lua_string(f'module {MODULE} not found: it is removed')}, 0) end"
+                f"package.preload[{_lua_string(_MODULE_NAME)}] = function() error({gone}, 0) end"
             )
         elif isinstance(module, str):
-            (Path(scratch) / MODULE).write_text(module, encoding="utf-8")
-        beside = f";{home}/?.lua;{home}/?/init.lua"
-        lines.append(f"package.path = package.path .. {_lua_string(beside)}")
+            candidate = Path(scratch) / "candidate"
+            candidate.write_text(module, encoding="utf-8")
+            lines.append(
+                f"package.preload[{_lua_string(_MODULE_NAME)}] = function(...) "
+                f"return assert(loadfile({_lua_string(str(candidate))}))(...) end"
+            )
         lines.append(f"dofile({_lua_string(str(target.config))})")
-        wrapper = Path(scratch) / "check.lua"
+        # No .lua suffix: the wrapper is no module, whatever a path pattern says.
+        wrapper = Path(scratch) / "wrapper"
         wrapper.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return _check(binary, wrapper, target.env).problems
 

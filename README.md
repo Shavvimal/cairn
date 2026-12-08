@@ -428,7 +428,8 @@ not write is never replaced.
 
 Limits: only Claude Code reports its resume command to Rex today, so the jump to a live
 pane works for Claude Code sessions; a running Codex or Antigravity session opens a second
-tab. The place a session ran is recorded when the session ends. Details:
+tab. The place a session ran is recorded just after the session ends, by the hook worker.
+Details:
 [the reference](skills/cairn/reference/rex.md) and [the spec](docs/rex-support-spec.md).
 
 ## Configuration
