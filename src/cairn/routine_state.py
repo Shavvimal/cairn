@@ -18,6 +18,7 @@ from . import __version__, routine_plan
 from .config import CairnConfig, RoutineSpec, routine_paths
 from .health import process_identity
 from .routine_plan import ATTEMPT_CAP, RoutineError, read_json, stamp_path, write_json
+from .timeutil import now_iso
 
 SCHEMA_VERSION = 1
 # A healthy laptop sees gaps up to about one day plus its sleep: launchd fires a missed
@@ -34,12 +35,6 @@ BREAKER_FILE = "breaker.json"
 RUNNING_FILE = "running.json"
 LAST_RUN_FILE = "last-run.json"
 RESUME_FILES = (PAUSED_FILE, DISABLED_FILE, BREAKER_FILE)
-
-STATES = ("disabled", "paused", "running", "never_run", "stale", "fresh")
-
-
-def now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def parse_time(value: object) -> datetime | None:

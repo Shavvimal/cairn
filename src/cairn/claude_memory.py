@@ -26,7 +26,6 @@ import contextlib
 import io
 import json
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,12 +33,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from . import decisions, errors, withdrawals
-from .config import get_config
 from .decisions import DecisionRow
-from .frontmatter import _escape_scalar
+from .frontmatter import escape_scalar, read_prefix
 from .harnesses.claude import PROJECT_DIR_NAME_LIMIT, claude_project_dir_name, projects_root
 from .mutations import FindFile
-from .projects import project_name_from_dir, repo_name_from_dir
+from .projects import project_name_from_dir, project_root
 from .storage import atomic_write, document_lock, lock_path, locked
 
 if TYPE_CHECKING:
@@ -236,50 +234,22 @@ class MemoryDir:
     cwd: str | None
 
 
-def project_root(cwd: Path) -> Path:
-    """The project root Claude Code names the memory directory after.
-
-    The main checkout of the git repository that holds ``cwd`` (a linked worktree
-    resolves to it through ``--git-common-dir``), else the repository top level, else
-    ``cwd`` when git is absent or ``cwd`` is not in a repository.
-    """
-
-    def git(*argv: str) -> str | None:
-        try:
-            done = subprocess.run(
-                ["git", *argv],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        out = done.stdout.strip()
-        return out if done.returncode == 0 and out else None
-
-    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common is not None and Path(common).name == ".git":
-        return Path(common).parent
-    top = git("rev-parse", "--show-toplevel")
-    return Path(top) if top is not None else cwd
-
-
-def _label(encoded: str) -> str:
-    label = repo_name_from_dir(encoded).lstrip("-")
-    if not decisions.MEMORY_LABEL_RE.fullmatch(label):
+def _label(config: CairnConfig, encoded: str) -> str:
+    label = decisions.memory_label(config, encoded)
+    if label is None:
         raise MemoryImportError(
             f"cannot derive a project label from the directory name {encoded!r}"
         )
     return label
 
 
-def memory_dir_of(encoded: str, path: Path, cwd: str | None = None) -> MemoryDir:
-    return MemoryDir(path, _label(encoded), project_name_from_dir(encoded), cwd)
+def memory_dir_of(
+    config: CairnConfig, encoded: str, path: Path, cwd: str | None = None
+) -> MemoryDir:
+    return MemoryDir(path, _label(config, encoded), project_name_from_dir(config, encoded), cwd)
 
 
-def current_directory(projects: Path, cwd: Path) -> MemoryDir:
+def current_directory(config: CairnConfig, projects: Path, cwd: Path) -> MemoryDir:
     root = project_root(cwd)
     name = claude_project_dir_name(root)
     if len(name) > PROJECT_DIR_NAME_LIMIT:
@@ -299,7 +269,7 @@ def current_directory(projects: Path, cwd: Path) -> MemoryDir:
             f"no Claude memory directory at {path} for {root}; pass --memory-dir DIR",
             "MEMORY_DIR_MISSING",
         )
-    return memory_dir_of(name, path, str(root))
+    return memory_dir_of(config, name, path, str(root))
 
 
 def _is_dir(path: Path) -> bool:
@@ -324,7 +294,7 @@ def directories(args: argparse.Namespace, config: CairnConfig) -> list[MemoryDir
             raise MemoryImportError(f"no Claude memory directory at {path}", "MEMORY_DIR_MISSING")
         resolved = path.resolve()  # `.` and `../memory` name the directory too
         encoded = resolved.parent.name if resolved.name == "memory" else resolved.name
-        return [memory_dir_of(encoded, path)]
+        return [memory_dir_of(config, encoded, path)]
     if args.all_projects:
         if not projects.is_dir():
             raise MemoryImportError(
@@ -332,9 +302,11 @@ def directories(args: argparse.Namespace, config: CairnConfig) -> list[MemoryDir
                 "MEMORY_DIR_MISSING",
             )
         return [
-            memory_dir_of(p.parent.name, p) for p in sorted(projects.glob("*/memory")) if p.is_dir()
+            memory_dir_of(config, p.parent.name, p)
+            for p in sorted(projects.glob("*/memory"))
+            if p.is_dir()
         ]
-    return [current_directory(projects, Path.cwd())]
+    return [current_directory(config, projects, Path.cwd())]
 
 
 # --------------------------------------------------------------------------
@@ -453,7 +425,7 @@ def _labels_in(path: Path, labels: set[str], heading: str | None) -> frozenset[s
     its frame anchor (the whole file when it is not UTF-8); ``None`` when unreadable."""
     try:
         try:
-            text = decisions._read_prefix(path, heading)
+            text = read_prefix(path, heading)
         except UnicodeDecodeError:
             text = path.read_bytes().decode("utf-8", "replace")
     except OSError:
@@ -557,7 +529,7 @@ def _frontmatter_value(value: str) -> str:
         and not value.endswith(":")
     ):
         return value
-    return f'"{_escape_scalar(value)}"'
+    return f'"{escape_scalar(value)}"'
 
 
 def _home_relative(path: Path) -> str:
@@ -792,12 +764,6 @@ def _uncoded_failure(message: str, as_json: bool) -> int:
     return 1
 
 
-def _ledger_state(ledger: Path, *, lock: bool) -> dict[str, withdrawals.Withdrawal]:
-    if lock:
-        return withdrawals.load(ledger)
-    return withdrawals._read(ledger) if ledger.exists() else {}  # a dry run takes no lock
-
-
 def _short(ref: str) -> str:
     """``claude:<uuid>[#n]`` as ``claude:<first 8>[#n]``; ``memory:<label>[#n]`` as is."""
     document, hash_, number = ref.partition("#")
@@ -827,7 +793,7 @@ def cmd_memory_import(source: ConversationSource, args: argparse.Namespace) -> i
     as_json = bool(getattr(args, "json", False))
     quiet = bool(getattr(args, "quiet", False)) or as_json
     dry_run = bool(args.dry_run)
-    config = get_config()
+    config = source.config
     try:
         found = directories(args, config)
     except MemoryImportError as exc:
@@ -839,7 +805,7 @@ def cmd_memory_import(source: ConversationSource, args: argparse.Namespace) -> i
             return _import(source, args, config, found, as_json=as_json, quiet=quiet)
     finally:
         if dry_run:
-            source._catalog = None  # a dry run leaves the catalog cache as it was
+            source.discard_catalog()  # a dry run leaves the catalog cache as it was
 
 
 def _import(
@@ -854,7 +820,7 @@ def _import(
     dry_run = bool(args.dry_run)
     ledger = withdrawals.ledger_path(config)
     try:
-        state = _ledger_state(ledger, lock=not dry_run)
+        state = withdrawals.load(ledger, lock=not dry_run)
     except withdrawals.LedgerError as exc:
         return _uncoded_failure(str(exc), as_json)
 
@@ -1044,10 +1010,8 @@ __all__ = [
     "Memory",
     "MemoryProblem",
     "add_parser",
-    "claude_project_dir_name",
     "cmd_memory_import",
     "parse_head",
     "project_document_text",
-    "project_root",
     "read_memory",
 ]

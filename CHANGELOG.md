@@ -5,19 +5,101 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.24.0]
+
+### Added
+- `cairn recall upgrade-citations [--dry-run] [--json]` gives each stored citation with
+  an id under 8 characters the full session id, when it names exactly one session and
+  that session holds the cited frame. Only the characters of the id change: spacing,
+  escapes and line breaks of the row stay. A citation that names no session, several,
+  or a frame that the session does not hold is listed and left as it is. A row that
+  does not parse is not checked: a warning names it, and `--json` lists it under
+  `problems`.
+
+### Changed
+- `decide --source` and `supersede --source` take a session id of 8 characters or more,
+  as `cairn recall verify` does, and exit 2 for a shorter one, as for every other
+  invalid `--source`. Before, they stored `[claude:3f2a f1]`, which the verifier then
+  reported as `malformed-citation`. A row already on disk with a shorter id still reads.
+- `src/cairn/citations.py` (new) is the one definition of the citation format.
+  `verify.py` and `decisions.py` each had their own pattern (`verify.CITATION_RE`,
+  `verify.NEAR_CITATION_RE`, `decisions.CITATION_RE`), and the two disagreed on the id
+  length.
+- The rest of this release is an internal refactor: no command, message or stored
+  format changes. The Codex and Antigravity exporters share one copy of the
+  subagent-family helpers (`sources/family.py`, `frontmatter.scalar_line`,
+  `paths.collision_path`). Four import cycles that imports inside functions hid are
+  gone: `admin`, `schedule` and `routine`; `exchange` and `invoke`; `decisions` and
+  `claude_memory`; `config` and the harness adapters. `clip`, `now_iso`, `now_iso_z`
+  and `as_text` have one definition each. A name that modules shared with a leading
+  underscore has a public name in its owner (`frontmatter.escape_scalar`,
+  `frontmatter.read_prefix`, `mutations.bare_link`, `qmd.has_markdown` and six more).
+- `src/cairn/registry.py` holds one `HarnessSpec` row per agent CLI (label, adapter
+  class, host or peer, profiles, routines, budget, billing). The peer lists of the
+  config, the `--harness` choices, the caller and session patterns and `get_harness`
+  derive from the rows. The members, their order and every message are unchanged.
+  The event types of the harness adapters are defined in `harnesses/base.py`;
+  `cairn.harnesses` exports them as before.
+- A source adapter takes the config through its constructor (`CodexSource(config)`,
+  `load_source(name, config)`). No adapter module reads the config when it is imported,
+  so a module imports without a valid config and tests need no module reload. The
+  module constants for store paths (for example `sources.codex.SESSIONS_DIR`,
+  `sources.service_docs.SOURCES`) are gone. The `decide`, `supersede`, `forget` and
+  `memory import` verbs use the config of the adapter they receive.
+- Only an entry point reads the config. The project and repo functions of
+  `projects.py`, the parse functions of the Codex, Antigravity and Cursor adapters,
+  `qmd.register_context`, `digest.run_digest`, `recall.refresh` and the recall search
+  take the config as a parameter. The `qmd` functions take the binary path as a
+  required argument: the fallback to the global config had no caller. The `resume`
+  verb of a source uses the config of its adapter.
+- `import cairn` gives `__version__` only. The package root no longer re-exports ten
+  modules and `ConversationSource`: import a module by its own name
+  (`from cairn import config`, `from cairn.sources.base import ConversationSource`).
+  The hook launcher (`hooks/launch.sh`) therefore checks a candidate Python with
+  `import cairn.hooks`, so a Python that is too old for cairn is still skipped.
+- `instructions.render` raises `ValueError` for a harness that is not a host (it was a
+  `KeyError`). `ConversationSource.discard_catalog()` replaces the reset of a private
+  attribute in the dry run of `cairn claude memory import`, and it also drops the id
+  index built from the catalog.
+- `tests/test_architecture.py` (new) holds nine rules on the parsed source: no import
+  cycle, no function body written twice, no name that the package never uses, no
+  private name used outside its owner, no name imported from a module that only
+  imported it, no list of harness names outside the registry, no config read at
+  import or outside an entry point, a package root that holds the version only, and
+  no citation pattern outside `citations.py`. See CONTRIBUTING.md,
+  "Architecture rules".
+- `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
+  two checks on shipped skills (description length, and frontmatter inside the YAML
+  subset that Codex and Antigravity parse) with the subset check moved in from
+  `measure.py`.
+
+### Fixed
+- A `CODEX_HOME` or `CLAUDE_CONFIG_DIR` value that starts with `~` names the same
+  directory in every reader. `codex_home()` is now the one reader of `CODEX_HOME`. The
+  Codex adapter read the raw value, and the hook registration and the pinned
+  background environment resolved it without expanding the tilde, so a value from a
+  launchd plist or a crontab line gave a path under the working directory.
 
 ### Removed
 - The repo-local `skill-review` skill (`.agents/skills/skill-review` and its
   `.claude/skills` link), with its rubric, references and `measure.py`. The review
   skill now lives in the maintainer's personal plugin set, so one copy serves every
-  repository. Not shipped in the plugin, so no version changes.
-
-### Changed
-- `tests/test_skill_review.py` is now `tests/test_skill_frontmatter.py`. It keeps the
-  two checks on shipped skills (description length, and frontmatter inside the YAML
-  subset that Codex and Antigravity parse) with the subset check moved in from
-  `measure.py`.
+  repository. Not shipped in the plugin.
+- Code that nothing reached: `sources.claude.extract_file_operations`,
+  `Lineage.children_of_all`, `routine_state.STATES`, `sync.verify_index`,
+  `admin._log_file`, `harnesses.antigravity.grant_commands` (only its test called it),
+  `agents.codex_turn_outcome`, `decisions.mutate_table`, `decisions.render`,
+  `errors.CONTRACT`, `exchange.resolve_anchor`, `schedule.JOB_NAMES`,
+  `schedule.remove_agents`, `sources.spec_targets.spec_target_of`,
+  `sources.claude.find_jsonl`, the unused state lists in `health` and `recall_search`,
+  and four flag checks in `cairn invoke` that argparse made unreachable.
+- Names that only tests used: the `build_parser` functions of the five session
+  sources, `decisions.parse`, `decisions.CANONICAL_ROW_RE`, `errors.exit_for`,
+  `errors.PLACEHOLDERS`, `jsonl.parse_jsonl`, `verify.REASONS`,
+  `frontmatter.extract_my_notes_section` and `store.read_record`. Also unused:
+  `frontmatter.PRESERVED_FIELDS`, `paths.session_dir`,
+  `timeutil.recent_cutoff_timestamp`, `timeutil.SECONDS_PER_DAY` and
+  `instructions.SKILL_NAMES` (the registry rows hold the skill names).
 
 ## [2.23.0]
 

@@ -86,6 +86,10 @@ cairn claude supersede 3 "Keep confidence as three words until grading lands"
 
 "replace that decision" is `supersede`: find N with `cairn recall decisions --json` first.
 
+A `--source` citation is `[SOURCE:ID fN]` with a session id of 8 characters or more, the
+rule that `cairn recall verify` applies. An older row with a shorter id still reads, and
+`cairn recall upgrade-citations` rewrites it to the full id.
+
 - **Kind** (`--kind`, default `decision`): `decision` is a choice between options,
   `fact` is something observed and checkable, `commitment` is something promised
   (`--revisit-by` is its due date), `hunch` is a belief not yet checked.

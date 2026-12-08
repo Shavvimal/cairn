@@ -30,8 +30,7 @@ from pathlib import Path
 
 from . import __version__, errors, routine_plan, routine_state
 from .config import CairnConfig, RoutineSpec
-from .exchange import now_iso
-from .procs import run_capped
+from .procs import as_text, run_capped
 from .routine_plan import (
     ATTEMPT_CAP,
     DEPTH_ENV,
@@ -58,6 +57,7 @@ from .routine_plan import (
 )
 from .routine_state import SCHEMA_VERSION, STALE_SOURCE_S, parse_time
 from .storage import atomic_write, lock_path, locked
+from .timeutil import now_iso
 
 HOOK_TIMEOUT_S = 10
 PREPARE_TIMEOUT_S = 600
@@ -187,10 +187,6 @@ class RunLog:
 # ---------------------------------------------------------------------------
 
 
-def _as_text(value: str | bytes | None) -> str:
-    return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
-
-
 @dataclass
 class Child:
     code: int | None  # None after a timeout
@@ -204,7 +200,7 @@ def run_child(argv: list[str], timeout: float | None, env: dict[str, str], cwd: 
     try:
         result = run_command(argv, timeout=timeout, env=env, cwd=str(cwd))
     except subprocess.TimeoutExpired as exc:
-        return Child(None, _as_text(exc.stdout), _as_text(exc.stderr), time.monotonic() - start)
+        return Child(None, as_text(exc.stdout), as_text(exc.stderr), time.monotonic() - start)
     return Child(
         result.returncode, result.stdout or "", result.stderr or "", time.monotonic() - start
     )
@@ -421,7 +417,7 @@ class Run:
             code = "missing" if result.returncode == 127 else result.returncode
             stderr = result.stderr or ""
         except subprocess.TimeoutExpired as exc:
-            code, stderr = "timeout", _as_text(exc.stderr)
+            code, stderr = "timeout", as_text(exc.stderr)
         except Exception as exc:  # a hook must never break the run
             code, stderr = "error", f"{type(exc).__name__}: {exc}"
         seconds = round(time.monotonic() - start, 1)

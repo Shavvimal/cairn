@@ -30,6 +30,7 @@ from importlib import resources
 from pathlib import Path
 
 from .images import DEFAULT_IMAGE_MODE, IMAGE_MODES
+from .registry import BY_NAME, HARNESS_BY_NAME, HARNESSES, SOURCES
 
 CONFIG_FILENAME = "cairn.config.json"
 EXAMPLE_FILENAME = "cairn.config.example.json"
@@ -56,10 +57,13 @@ DEFAULT_CRON_SCHEDULE = "7 * * * *"
 # profile to its own exact native flags; the names here are the only valid values.
 PROFILES = ("review", "edit", "full")
 
-# Peers that accept config-defined profiles (``invoke.<peer>.profiles``), and the peers
-# a routine may run. Antigravity has neither in v1.
-PROFILE_PEERS = ("claude", "codex")
-ROUTINE_PEERS = ("claude", "codex")
+# The peers of ``cairn invoke``, and what each can do: accept config-defined profiles
+# (``invoke.<peer>.profiles``), run a routine, choose a billing route. All four lists
+# derive from the harness table in :mod:`cairn.registry`.
+INVOKE_PEERS = tuple(h.name for h in sorted(HARNESSES, key=lambda h: h.invoke_rank))
+PROFILE_PEERS = tuple(h.name for h in HARNESSES if h.profiles)
+ROUTINE_PEERS = tuple(h.name for h in HARNESSES if h.routines)
+BILLING_PEERS = tuple(h.name for h in HARNESSES if h.billing)
 
 # A profile or routine name: lower-case, digits and '-', 1 to 64 characters.
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -245,12 +249,9 @@ class InvokePolicy:
 
     def for_peer(self, peer: str) -> PeerPolicy:
         """The policy for ``peer``, failing loudly for a peer cairn cannot invoke."""
-        if peer == "codex":
-            return self.codex
-        if peer == "claude":
-            return self.claude
-        if peer == "antigravity":
-            return self.antigravity
+        if peer in INVOKE_PEERS:
+            policy: PeerPolicy = getattr(self, peer)
+            return policy
         raise ConfigError(f"No invoke policy for peer {peer!r}. Known: {', '.join(INVOKE_PEERS)}")
 
 
@@ -501,8 +502,6 @@ def _parse_collection(name: str, spec: dict) -> Collection:
     )
 
 
-INVOKE_PEERS = ("codex", "claude", "antigravity")
-BILLING_PEERS = ("antigravity",)
 _PEER_FIELDS = tuple(f.name for f in fields(PeerPolicy))
 _PEER_NULLABLE = frozenset({"model", "effort"})
 _PEER_INT_FIELDS = frozenset({"timeout_s", "idle_timeout_s", "quiet_after_s", "stall_after_s"})
@@ -729,8 +728,6 @@ SYNC_LABEL_PREFIX = "dev.cairn.sync."
 
 
 def _windowed_sources() -> tuple[str, ...]:
-    from .registry import SOURCES
-
     return tuple(sorted(s.source for s in SOURCES if s.session_type and s.windowed))
 
 
@@ -799,8 +796,6 @@ def _terminal_hook(where: str, value: object) -> tuple[str, ...] | None:
 def _routine_sources(
     where: str, value: object, collections: dict[str, Collection]
 ) -> tuple[str, ...]:
-    from .registry import BY_NAME
-
     if not isinstance(value, list):
         raise ConfigError(f"{where} must be an array of source names, got {type(value).__name__}")
     windowed = _windowed_sources()
@@ -1037,7 +1032,7 @@ def _parse_routine(
             raise ConfigError(
                 f"{where}.budget_usd_per_day must be a positive number or null, got {budget!r}"
             )
-        if peer != "claude":
+        if not HARNESS_BY_NAME[peer].budget:
             raise ConfigError(
                 f"{where}.budget_usd_per_day is Claude-only (codex reports no cost); "
                 "remove it or set it to null"

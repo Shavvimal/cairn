@@ -1873,8 +1873,9 @@ class TestStatusAndPublish(InvokeFixture):
         )
         self.assertNotIn("exchange-", recall.stdout)
         probe = (
-            "import sys; from cairn.sources.claude import ClaudeSource as S; "
-            "r = S().find_record(sys.argv[1]); print(r.path if r else None)"
+            "import sys; from cairn.config import get_config; "
+            "from cairn.sources.claude import ClaudeSource as S; "
+            "r = S(get_config()).find_record(sys.argv[1]); print(r.path if r else None)"
         )
         found = subprocess.run(
             [sys.executable, "-c", probe, sid], env=self.env, text=True, capture_output=True

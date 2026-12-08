@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib
 import json
 import os
 import re
@@ -76,8 +75,16 @@ from .config import (
     get_config,
     resolve_profile,
 )
-from .exchange import ThreadState, now_iso, write_exchange
-from .harnesses import Event, Harness, InvokeRequest, detect_harness, get_harness, is_client_error
+from .exchange import ThreadState, billing_text, write_exchange
+from .harnesses import (
+    Event,
+    Harness,
+    InvokeRequest,
+    clip,
+    detect_harness,
+    get_harness,
+    is_client_error,
+)
 from .harnesses.antigravity import (
     ANTIGRAVITY_MODES,
     COMMAND_TOOL,
@@ -98,8 +105,10 @@ from .harnesses.claude import KEYCHAIN_GUIDANCE, keychain_failure
 from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .mutations import invalid_owner_message, valid_owner
-from .registry import BY_NAME
+from .registry import BY_NAME, HOST_NAMES
+from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
+from .timeutil import now_iso
 
 # Exit codes (the contract the skills read).
 EXIT_OK = 0
@@ -157,7 +166,7 @@ DEPTH_ENV = "CAIRN_INVOKE_DEPTH"
 CALLER_ENV = "CAIRN_INVOKE_CALLER"
 
 PUBLICATION_STEPS = ("exported", "caller_exported", "linked", "exchange_written", "indexed")
-_CALLER_REF = re.compile(r"^(claude|codex):\S+$")
+_CALLER_REF = re.compile(rf"^({'|'.join(HOST_NAMES)}):\S+$")
 
 
 class UsageError(Exception):
@@ -178,11 +187,6 @@ class UsageError(Exception):
 
 def invoke_root(config: CairnConfig) -> Path:
     return config.data_root / "logs" / "invoke"
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def _nn(number: int) -> str:
@@ -247,12 +251,6 @@ def _transcript(config: CairnConfig, harness: Harness, state: ThreadState, round
         return None
 
 
-def _load_source(name: str) -> Any:
-    """A fresh source adapter, imported lazily (the modules bind config at import)."""
-    module = importlib.import_module(f"cairn.sources.{name}")
-    return getattr(module, f"{name.title()}Source")()
-
-
 def _split_ref(ref: str) -> tuple[str, str]:
     source, native = ref.split(":", 1)
     return source, native
@@ -305,7 +303,7 @@ class Replay:
     observed: list[dict] = field(default_factory=list)
 
     def add_progress(self, text: str) -> None:
-        self.progress.append(_clip(text, PROGRESS_CHARS))
+        self.progress.append(clip(text, PROGRESS_CHARS))
         if len(self.progress) > PROGRESS_CAP:
             excess = len(self.progress) - PROGRESS_CAP
             del self.progress[:excess]
@@ -315,7 +313,7 @@ class Replay:
         for event in events:
             label = event.raw_type or event.kind
             detail = event.text or event.error or event.thread_id or ""
-            self.last_event = _clip(f"{label} {detail}".strip(), 160)
+            self.last_event = clip(f"{label} {detail}".strip(), 160)
             if event.kind == "thread_started" and event.thread_id:
                 self.thread_id = event.thread_id
             elif event.kind == "message" and event.text:
@@ -335,7 +333,7 @@ class Replay:
                 self.denied.append({"tool": tool, "target": event.text or ""})
                 self.add_progress(f"denied: {tool} {event.text or ''}".rstrip())
             elif event.kind == "notice" and event.text:
-                self.notices.append(_clip(event.text, 500))
+                self.notices.append(clip(event.text, 500))
             elif event.kind == "done":
                 self.done = event
 
@@ -462,7 +460,7 @@ def _mark(round_: dict, step: str, error: str | None) -> None:
         pending.pop(step, None)
     else:
         publication.pop(step, None)
-        pending[step] = _clip(error, 1000)
+        pending[step] = clip(error, 1000)
 
 
 def _collection_of(config: CairnConfig, path: Path) -> str | None:
@@ -547,15 +545,15 @@ def _step_exported(config: CairnConfig, state: ThreadState, round_: dict) -> Non
     state.peer_session_doc = str(document)
     round_["peer_session_doc"] = str(document)
     if state.owner:
-        _set_owner(state)
+        _set_owner(config, state)
 
 
-def _set_owner(state: ThreadState) -> None:
+def _set_owner(config: CairnConfig, state: ThreadState) -> None:
     """Write the thread's owner label into the peer session document's preserved tail."""
     from .mutations import set_owner
 
     assert state.thread_id is not None and state.owner is not None
-    source = _load_source(state.peer)
+    source = load_source(state.peer, config)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             written = set_owner(source.find_file, state.thread_id, state.owner)
@@ -582,8 +580,8 @@ def _step_linked(config: CairnConfig, state: ThreadState, round_: dict) -> None:
         raise RuntimeError("no thread id was captured; nothing to link")
     caller = round_["caller_session"]
     source, native = _split_ref(caller)
-    peer_source = _load_source(state.peer)
-    caller_source = peer_source if source == state.peer else _load_source(source)
+    peer_source = load_source(state.peer, config)
+    caller_source = peer_source if source == state.peer else load_source(source, config)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             up = add_link(peer_source.find_file, state.thread_id, "parent", caller)
@@ -710,7 +708,7 @@ def publish_round(
                 _STEP_FUNCTIONS[step](config, state, round_)
         except Exception as exc:  # a publishing failure is data, never a crash
             _mark(round_, step, str(exc) or type(exc).__name__)
-            warnings.append(f"{step}: {_clip(str(exc), 500)}")
+            warnings.append(f"{step}: {clip(str(exc), 500)}")
         else:
             _mark(round_, step, None)
             for later in DOWNSTREAM[step]:
@@ -1528,14 +1526,6 @@ class Runner:
                 "another peer unless --allow-nested is passed",
                 code="INVOKE_NESTED",
             )
-        if self.peer != "claude" and getattr(args, "permission_mode", None):
-            raise UsageError("--permission-mode is Claude-only; use --profile or the peer's flag")
-        if self.peer != "codex" and getattr(args, "sandbox", None):
-            raise UsageError("--sandbox is Codex-only; use --profile or the peer's flag")
-        if self.peer != "antigravity" and getattr(args, "mode", None):
-            raise UsageError("--mode is Antigravity-only; use --profile or the peer's flag")
-        if self.peer != "antigravity" and getattr(args, "billing", None):
-            raise UsageError("--billing is Antigravity-only")
         if args.fork and not args.resume:
             raise UsageError("--fork needs --resume THREAD_ID (the thread to fork)")
         if args.fork and self.peer == "antigravity":
@@ -1829,7 +1819,7 @@ class Runner:
         source, native = _split_ref(caller)
         try:
             with contextlib.redirect_stdout(sys.stderr):
-                document = _load_source(source).find_file(native)
+                document = load_source(source, self.config).find_file(native)
         except Exception:  # a lookup is an optimisation, never a failure
             return
         if document is not None and state.caller_session == caller:
@@ -2104,7 +2094,7 @@ class Runner:
         try:
             write_exchange(self.config, self.state, describe_folder=not self.args.no_index)
         except Exception as exc:  # mid-run refresh is best effort
-            note = f"exchange refresh: {_clip(str(exc), 300)}"
+            note = f"exchange refresh: {clip(str(exc), 300)}"
             if note not in self.warnings:
                 self.warnings.append(note)
             return
@@ -2341,7 +2331,7 @@ def tail_line(event: Event) -> str | None:
     if event.kind == "denied":
         return f"DENIED {event.error or 'tool'} {text}".rstrip()
     if event.kind == "message":
-        return f"MSG {_clip(text, 200)}"
+        return f"MSG {clip(text, 200)}"
     if event.kind == "progress":
         for prefix, label in (
             ("tool failed: ", "FAILED "),
@@ -2352,7 +2342,7 @@ def tail_line(event: Event) -> str | None:
                 return label + text[len(prefix) :]
         return f"STEP {text}"
     if event.kind == "notice":
-        return f"NOTICE {_clip(text, 200)}"
+        return f"NOTICE {clip(text, 200)}"
     return None
 
 
@@ -2756,24 +2746,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def billing_text(billing: dict) -> str:
-    """One line for a round's billing record: the route asked for and what agy did."""
-    parts = [f"route={billing.get('route')}"]
-    if billing.get("project"):
-        parts.append(f"project={billing['project']}")
-    observed = billing.get("observed") or {}
-    if observed.get("auth_method"):
-        parts.append(f"auth={observed['auth_method']}")
-    if observed.get("quota_project"):
-        parts.append(f"quota_project={observed['quota_project']}")
-    problem = billing.get("problem")
-    if problem:
-        parts.append(f"PROBLEM: {problem}")
-    elif observed and billing.get("route") == "gcp":
-        parts.append("verified")
-    return " ".join(parts)
-
-
 def _summary(result: dict, run_dir: Path | None) -> str:
     lines = [
         f"{result['peer']} thread {result.get('thread_id')} round {result.get('round')}: "
@@ -2860,7 +2832,6 @@ __all__ = [
     "Observation",
     "Replay",
     "adopt",
-    "billing_text",
     "drain_publications",
     "invoke_root",
     "iter_run_dirs",

@@ -13,7 +13,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, fields
@@ -59,24 +58,7 @@ from .qmd import (
     qmd_version,
     read_embed_stamp,
 )
-from .sync import SOURCE_COLLECTIONS
-
-_CRON_TAG = "cairn sync"  # substring used to find/replace our line idempotently
-
-
-def _cairn_invocation() -> list[str]:
-    """A PATH-independent way to invoke the ``cairn`` CLI from cron.
-
-    Prefer the installed console script's absolute path; fall back to
-    ``<python> -m cairn`` (``sys.executable`` is always absolute).
-    """
-    found = shutil.which("cairn")
-    return [found] if found else [sys.executable, "-m", "cairn"]
-
-
-def _log_file() -> Path:
-    return get_config().data_root / "logs" / "context-sync.log"
-
+from .registry import HARNESS_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -345,11 +327,11 @@ _ROUTINE_SCALARS = (
 )
 _ROUTINE_ARGV_FIELDS = ("prepare", "validate", "terminal_hook")
 _ROUTINE_SET_FIELDS = (*_ROUTINE_SCALARS, "sources", *_ROUTINE_ARGV_FIELDS)
-_PROFILE_SET_FIELDS = ("base", "extra_args")
 _ROUTINE_KEY_HINT = (
     "routines.<name> '{...}', routines.<name>.<field>, routines.<name>.outputs.<key>"
 )
-_PROFILE_KEY_HINT = "invoke.<claude|codex>.profiles.<name> '{...}' or .base|extra_args"
+_PROFILE_KEY = f"invoke.<{'|'.join(PROFILE_PEERS)}>.profiles.<name>"
+_PROFILE_KEY_HINT = f"{_PROFILE_KEY} '{{...}}' or .base|extra_args"
 
 
 def _is_null(value: str) -> bool:
@@ -707,7 +689,7 @@ def _unset_dotted(data: dict, key: str) -> str:
         f"unsupported key {key!r} for unset. Use {_SCHEDULE_KEY_HINT}, {_DEEP_KEY_HINT}, "
         f"{_INDEX_KEY_HINT}, "
         "routines.<name>, routines.<name>.<optional field>, routines.<name>.outputs.<key> or "
-        "invoke.<claude|codex>.profiles.<name>"
+        f"{_PROFILE_KEY}"
     )
 
 
@@ -874,7 +856,7 @@ def build_config_parser() -> argparse.ArgumentParser:
         metavar="KEY",
         help=(
             "routines.<name> | routines.<name>.<optional field> | "
-            "routines.<name>.outputs.<key> | invoke.<claude|codex>.profiles.<name>"
+            f"routines.<name>.outputs.<key> | {_PROFILE_KEY}"
         ),
     )
     p_add = sub.add_parser(
@@ -916,50 +898,6 @@ def config_main(argv: list[str] | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _current_crontab() -> list[str]:
-    """The user's current crontab lines, or ``[]`` when they simply have no crontab.
-
-    ``crontab -l`` exits non-zero both when no crontab exists yet (benign) and on
-    real failures (crontab not installed, permission denied). We treat only the
-    well-known "no crontab" case as empty and surface anything else loudly - a
-    swallowed read error would let install clobber entries or make uninstall falsely
-    report "nothing to remove".
-    """
-    try:
-        result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    except FileNotFoundError as e:
-        raise ConfigError("`crontab` command not found; cannot manage cron entries.") from e
-    if result.returncode == 0:
-        return result.stdout.strip().split("\n") if result.stdout.strip() else []
-    if "no crontab" in result.stderr.lower():
-        return []
-    raise ConfigError(
-        f"`crontab -l` failed (exit {result.returncode}): "
-        f"{result.stderr.strip() or 'unknown error'}"
-    )
-
-
-def _write_crontab(lines: list[str]) -> None:
-    subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
-
-
-def _without_cairn_lines(lines: list[str]) -> list[str]:
-    """Drop any prior cairn/context-sync cron line so re-running is idempotent."""
-    return [ln for ln in lines if _CRON_TAG not in ln and "context_sync.py" not in ln]
-
-
-def _cron_install() -> int:
-    from . import schedule
-
-    return schedule.install(get_config())
-
-
-def _cron_uninstall() -> int:
-    from . import schedule
-
-    return schedule.uninstall()
-
-
 def build_cron_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cairn cron",
@@ -986,9 +924,9 @@ def cron_main(argv: list[str] | None = None) -> int:
     args = build_cron_parser().parse_args(argv)
     try:
         if args.action == "install":
-            return _cron_install()
+            return schedule.install(get_config())
         if args.action == "uninstall":
-            return _cron_uninstall()
+            return schedule.uninstall()
         return schedule.status(get_config(), args.json)
     except ConfigError as e:
         return errors.fail(e.code, str(e), exit=2, prefix="Error: ")
@@ -1421,7 +1359,6 @@ def _check_exporters(config: CairnConfig) -> None:
 def _check_gaps(config: CairnConfig) -> None:
     """Warn-only, read-only gap check: no heal (that is 'cairn sync')."""
     from .gaps import GAP_WINDOW_DAYS, gap_sources, refs, scan
-    from .registry import SOURCE_COLLECTIONS
 
     for source in gap_sources(config):
         label = f"gap check [{SOURCE_COLLECTIONS[source]}]"
@@ -1482,7 +1419,7 @@ def _check_recall_first(harness: str | None) -> None:
 
     if harness == "antigravity":
         return
-    for name in (harness,) if harness else ("claude", "codex"):
+    for name in (harness,) if harness else HOST_NAMES:
         label = f"recall-first [{name}]"
         home = harness_home(name)
         if not home.is_dir():
@@ -1533,7 +1470,7 @@ def build_doctor_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="path to the plugin's plugin.json (else $CLAUDE_PLUGIN_ROOT) for a drift check",
     )
-    parser.add_argument("--harness", choices=("claude", "codex", "antigravity"))
+    parser.add_argument("--harness", choices=HARNESS_NAMES)
     parser.add_argument(
         "--strict-index",
         action="store_true",

@@ -109,6 +109,7 @@ An overdue row never changes the exit code.
 cairn recall decisions --all-projects                 # every active row, oldest first
 cairn recall decisions "last week" --json             # rows whose since falls in the window
 cairn recall decisions --overdue [--as-of YYYY-MM-DD]  # active rows with revisit_by before the date
+cairn recall upgrade-citations --dry-run              # stored citations with an id under 8 characters
 ```
 
 Each session's `## Decisions` table holds claims with `kind` (decision, fact, commitment,

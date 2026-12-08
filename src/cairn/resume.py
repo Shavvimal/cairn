@@ -5,18 +5,19 @@ import json
 import os
 import shlex
 import sys
+from functools import partial
 
-from .config import ConfigError, get_config
+from .config import CairnConfig, ConfigError, get_config
 from .harnesses import get_harness
 from .store import SessionStore
 
 
-def run(args: argparse.Namespace) -> int:
+def run(args: argparse.Namespace, config: CairnConfig) -> int:
     try:
         reference = args.session_id
         if getattr(args, "source", None) and ":" not in reference:
             reference = f"{args.source}:{reference}"
-        record = SessionStore(get_config()).resolve(reference)
+        record = SessionStore(config).resolve(reference)
         if record.is_subagent:
             raise ValueError(
                 "cannot resume a subagent transcript; "
@@ -42,15 +43,17 @@ def _arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("session_id", help="source-qualified ID or unambiguous prefix")
     parser.add_argument("--fork", action="store_true")
     parser.add_argument("--launch", action="store_true", help="launch in this interactive terminal")
-    parser.set_defaults(func=run)
 
 
 def add_source_parser(
-    subparsers: argparse._SubParsersAction, common: argparse.ArgumentParser, source: str
+    subparsers: argparse._SubParsersAction,
+    common: argparse.ArgumentParser,
+    source: str,
+    config: CairnConfig,
 ) -> None:
     parser = subparsers.add_parser("resume", parents=[common], help="print a native resume command")
     _arguments(parser)
-    parser.set_defaults(source=source)
+    parser.set_defaults(func=partial(run, config=config), source=source)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,4 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    return run(build_parser().parse_args(argv))
+    args = build_parser().parse_args(argv)
+    try:
+        config = get_config()
+    except (ValueError, ConfigError, OSError) as exc:  # the errors run() reports too
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return run(args, config)

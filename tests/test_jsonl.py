@@ -10,15 +10,15 @@ from tempfile import TemporaryDirectory
 from cairn import jsonl
 
 
-class TestParseJsonl(unittest.TestCase):
+class TestIterJsonl(unittest.TestCase):
     def test_skips_blank_and_malformed_lines(self):
         with TemporaryDirectory() as d:
             p = Path(d) / "s.jsonl"
             p.write_text('{"a": 1}\n\nnot json\n{"b": 2}\n', encoding="utf-8")
-            self.assertEqual(jsonl.parse_jsonl(p), [{"a": 1}, {"b": 2}])
+            self.assertEqual([r for _, r in jsonl.iter_jsonl(p)], [{"a": 1}, {"b": 2}])
 
     def test_missing_file_is_empty(self):
-        self.assertEqual(jsonl.parse_jsonl(Path("/no/such/file.jsonl")), [])
+        self.assertEqual(list(jsonl.iter_jsonl(Path("/no/such/file.jsonl"))), [])
 
 
 class TestDiscovery(unittest.TestCase):

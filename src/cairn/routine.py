@@ -21,7 +21,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import errors, routine_plan, routine_state
+from . import errors, routine_plan, routine_state, runtime
 from .config import (
     NAME_RE,
     NAME_RULE,
@@ -63,7 +63,7 @@ def launchctl(*args: str, timeout: float | None = None) -> subprocess.CompletedP
         return subprocess.CompletedProcess(["launchctl", *args], 127, "", str(exc))
 
 
-def _domain() -> str:
+def launchd_domain() -> str:
     return f"gui/{os.getuid()}"
 
 
@@ -96,19 +96,11 @@ def _check_name(name: str) -> None:
 def environment_block(config: CairnConfig) -> dict[str, str]:
     """The background environment without pinned agent homes, plus ``XDG_STATE_HOME``
     when the installing shell sets it (the run must find the same state dir)."""
-    from .runtime import background_environment
-
-    environment = background_environment(config, pin_agent_homes=False)
+    environment = runtime.background_environment(config, pin_agent_homes=False)
     state = os.environ.get("XDG_STATE_HOME")
     if state:
         environment["XDG_STATE_HOME"] = str(Path(state).resolve())
     return environment
-
-
-def cairn_invocation() -> list[str]:
-    from .admin import _cairn_invocation
-
-    return _cairn_invocation()
 
 
 def render_plist(
@@ -137,7 +129,7 @@ def crontab_line(config: CairnConfig, spec: RoutineSpec) -> str:
     argv = [
         "/usr/bin/env",
         *[f"{key}={value}" for key, value in environment_block(config).items()],
-        *cairn_invocation(),
+        *runtime.cairn_invocation(),
         "routine",
         "run",
         spec.name,
@@ -170,12 +162,12 @@ def install(config: CairnConfig, name: str) -> int:
         print(f"warning: validate command {head!r} is not on the recorded PATH", file=sys.stderr)
 
     _state, log, plist, label = _paths(config, name)
-    text = render_plist(config, spec, environment, cairn_invocation()).decode("utf-8")
+    text = render_plist(config, spec, environment, runtime.cairn_invocation()).decode("utf-8")
     log.parent.mkdir(parents=True, exist_ok=True)
     plist.parent.mkdir(parents=True, exist_ok=True)
-    launchctl("bootout", f"{_domain()}/{label}")  # not loaded is fine: re-install replaces
+    launchctl("bootout", f"{launchd_domain()}/{label}")  # not loaded is fine: re-install replaces
     atomic_write(plist, text)
-    result = launchctl("bootstrap", _domain(), str(plist))
+    result = launchctl("bootstrap", launchd_domain(), str(plist))
     if result.returncode != 0:
         print(
             f"launchctl bootstrap failed (exit {result.returncode}): "
@@ -210,7 +202,7 @@ def uninstall(config: CairnConfig, name: str) -> int:
         print("cairn routine uninstall is launchd-only in this version", file=sys.stderr)
         return 2
     state, _log, plist, label = _paths(config, name)
-    booted = launchctl("bootout", f"{_domain()}/{label}").returncode == 0
+    booted = launchctl("bootout", f"{launchd_domain()}/{label}").returncode == 0
     present = plist.is_file()
     if present:
         plist.unlink()
@@ -227,7 +219,7 @@ def kickstart(config: CairnConfig, name: str, force_restart: bool) -> int:
         print("cairn routine kickstart is launchd-only in this version", file=sys.stderr)
         return 2
     _state, _log, _plist, label = _paths(config, name)
-    target = f"{_domain()}/{label}"
+    target = f"{launchd_domain()}/{label}"
     if launchctl("print", target).returncode != 0:
         print(f"{label} is not loaded; run 'cairn routine install {name}'", file=sys.stderr)
         return 1
@@ -286,7 +278,7 @@ def install_state(config: CairnConfig, name: str) -> str:
     if not plist.is_file():
         return "no"
     try:
-        probe = launchctl("print", f"{_domain()}/{label}", timeout=LAUNCHCTL_PROBE_S)
+        probe = launchctl("print", f"{launchd_domain()}/{label}", timeout=LAUNCHCTL_PROBE_S)
     except subprocess.TimeoutExpired:
         return "unknown"
     return "yes" if probe.returncode == 0 else "unloaded"
@@ -716,6 +708,7 @@ __all__ = [
     "install",
     "kickstart",
     "launchctl",
+    "launchd_domain",
     "main",
     "pause",
     "render_plist",

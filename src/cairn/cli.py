@@ -179,7 +179,8 @@ def _add_decision_parsers(sub, common: argparse.ArgumentParser, source: Conversa
             "--source",
             default="",
             metavar="CITE",
-            help="frame citations like '[claude:3f2a9c1e f12]', separated by spaces",
+            help="frame citations like '[claude:3f2a9c1e f12]' (an id of 8 characters or more), "
+            "separated by spaces",
         )
         parser.add_argument(
             "--force",

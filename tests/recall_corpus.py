@@ -121,9 +121,9 @@ def _sources(data_root: Path) -> dict[str, ConversationSource]:
     from cairn.sources.cursor import CursorSource
 
     result: dict[str, ConversationSource] = {
-        "claude": ClaudeSource(),
-        "codex": CodexSource(),
-        "cursor": CursorSource(),
+        "claude": ClaudeSource(config.get_config()),
+        "codex": CodexSource(config.get_config()),
+        "cursor": CursorSource(config.get_config()),
     }
     for name, source in result.items():
         source.output_dir = data_root / COLLECTIONS[name]

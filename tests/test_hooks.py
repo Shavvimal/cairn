@@ -228,7 +228,7 @@ class TestHooks(StoreFixture):
         self.assertEqual(hooks.status(config.get_config())["counts"]["completed"], 1)
 
     def test_cron_command_retains_config_and_index_environment(self):
-        from cairn import admin
+        from cairn import schedule
 
         self.fake_qmd()
         self.native("codex", "cron-recovery")
@@ -237,11 +237,11 @@ class TestHooks(StoreFixture):
         # absolute path shutil.which found, so it works under cron's minimal PATH.
         with (
             patch("cairn.routine.is_macos", return_value=False),
-            patch("cairn.admin._current_crontab", return_value=["# unrelated"]),
-            patch("cairn.admin._cairn_invocation", return_value=[sys.executable, "-m", "cairn"]),
-            patch("cairn.admin._write_crontab") as write,
+            patch("cairn.schedule._current_crontab", return_value=["# unrelated"]),
+            patch("cairn.runtime.cairn_invocation", return_value=[sys.executable, "-m", "cairn"]),
+            patch("cairn.schedule._write_crontab") as write,
         ):
-            self.assertEqual(admin._cron_install(), 0)
+            self.assertEqual(schedule.install(config.get_config()), 0)
         lines = write.call_args.args[0]
         self.assertEqual(lines[0], "# unrelated")
         self.assertTrue(lines[1].endswith("# cairn sync light"), lines[1])
@@ -609,6 +609,27 @@ class TestLauncher(StoreFixture):
         result = self.run_launcher(bin_dir)
         self.assertEqual(result.returncode, 1)
         self.assertIn("bad payload", result.stderr)
+
+    def test_skips_a_python_that_imports_only_the_package_root(self):
+        """A Python that is too old for cairn still imports the package root, which
+        holds the version only. The launcher must not start the hook with it: it
+        checks that the hook handler imports, and goes on to the next candidate."""
+        marker = self.root / "old-python-ran-the-hook"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        old_python = bin_dir / "python3"
+        old_python.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-c" ]; then\n'
+            '  [ "$2" = "import cairn" ] && exit 0\n'
+            "  exit 1\n"
+            "fi\n"
+            f"touch {marker}\n"
+            "exit 1\n"
+        )
+        old_python.chmod(0o755)
+        self.run_launcher(str(bin_dir))
+        self.assertFalse(marker.exists(), "the launcher started the hook with the old Python")
 
     def test_reports_missing_engine(self):
         result = self.run_launcher(None)

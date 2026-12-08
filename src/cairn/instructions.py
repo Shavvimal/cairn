@@ -23,7 +23,6 @@ import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +30,9 @@ from . import errors
 from .config import state_home
 from .harnesses.claude import claude_home
 from .harnesses.codex_models import codex_home
+from .registry import HARNESS_BY_NAME, HOST_NAMES
 from .storage import ConcurrentChangeError, atomic_write, lock_path, locked
+from .timeutil import now_iso_z
 
 # The block text version. It changes only when the text changes, never with a release.
 BLOCK_VERSION = 1
@@ -39,11 +40,6 @@ LEDGER_SCHEMA_VERSION = 1
 
 BEGIN_RE = re.compile(r"^<!-- cairn:recall-first:begin(?: v(\d+))? -->$")
 END_LINE = "<!-- cairn:recall-first:end -->"
-
-HARNESSES = ("claude", "codex")
-LABELS = {"claude": "Claude Code", "codex": "Codex"}
-# (recall skill, search skill) as each harness names them.
-SKILL_NAMES = {"claude": ("/cairn:recall", "/cairn:search"), "codex": ("$recall", "$search")}
 
 _BODY = (
     "## Past work: check cairn before you ask",
@@ -92,7 +88,10 @@ def begin_line(version: int = BLOCK_VERSION) -> str:
 
 def render_lines(harness: str) -> list[str]:
     """The block for ``harness`` as lines without newlines, markers included."""
-    recall, search = SKILL_NAMES[harness]
+    skills = HARNESS_BY_NAME[harness].skills
+    if skills is None:
+        raise ValueError(f"{harness} is not a host, so it has no recall-first block")
+    recall, search = skills
     body = [line.format(recall=recall, search=search, harness=harness) for line in _BODY]
     return [begin_line(), *body, END_LINE]
 
@@ -143,7 +142,7 @@ def target_path(harness: str) -> Path:
 def _require_home(harness: str, path: Path) -> None:
     home = harness_home(harness)
     if not home.is_dir():
-        label = LABELS[harness]
+        label = HARNESS_BY_NAME[harness].label
         raise InstructionsError(
             f"{home} does not exist; is {label} installed? "
             f"cairn edits {path} only inside an existing {label} home",
@@ -207,7 +206,7 @@ def _type_ok(value: Any, kind: type, nullable: bool) -> bool:
 def _record_problem(name: str, record: dict[str, Any]) -> str | None:
     """Why a ledger record cannot be used, or None. Every key the code reads is checked."""
     where = f"harnesses.{name}"
-    if name not in HARNESSES:
+    if name not in HOST_NAMES:
         return f"{where}: unknown harness"
     for key in ("path", "status"):
         if key not in record:
@@ -252,10 +251,6 @@ def _ledger_lock() -> Iterator[None]:
         except OSError as exc:
             raise InstructionsError(f"cannot take the recall-first lock: {exc}") from exc
         yield
-
-
-def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +508,7 @@ def _decline(
             "path": str(path),
             "reason": reason,
             "status": "declined",
-            "updated_at": _now(),
+            "updated_at": now_iso_z(),
         }
     )
     ledger["harnesses"][harness] = record
@@ -596,7 +591,7 @@ def _installed_record(
         "path": str(path),
         "reason": None,
         "status": "installed",
-        "updated_at": _now(),
+        "updated_at": now_iso_z(),
     }
 
 
@@ -633,7 +628,7 @@ def install(harness: str, *, force: bool = False, dry_run: bool = False) -> Resu
                 save_ledger(ledger)
                 record = ledger["harnesses"][harness]
             else:
-                record = {**record, "reason": REASON_DELETED, "updated_at": _now()}
+                record = {**record, "reason": REASON_DELETED, "updated_at": now_iso_z()}
             if not force:
                 return result(state, "skipped", _skipped(harness, record))
         if (record or {}).get("status") == "declined" and not force:
@@ -835,20 +830,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="action", required=True)
     install_p = sub.add_parser("install", help="add or upgrade the block")
-    install_p.add_argument("--harness", choices=HARNESSES, required=True)
+    install_p.add_argument("--harness", choices=HOST_NAMES, required=True)
     install_p.add_argument("--dry-run", action="store_true", help="print a diff; write nothing")
     install_p.add_argument(
         "--force", action="store_true", help="override an opt-out or a hand edit"
     )
     install_p.add_argument("--json", action="store_true")
     remove_p = sub.add_parser("remove", help="delete the block and record an opt-out")
-    remove_p.add_argument("--harness", choices=HARNESSES, required=True)
+    remove_p.add_argument("--harness", choices=HOST_NAMES, required=True)
     remove_p.add_argument("--dry-run", action="store_true", help="print a diff; write nothing")
     remove_p.add_argument("--json", action="store_true")
     show_p = sub.add_parser("show", help="print the exact block for a paste by hand")
-    show_p.add_argument("--harness", choices=HARNESSES, required=True)
+    show_p.add_argument("--harness", choices=HOST_NAMES, required=True)
     status_p = sub.add_parser("status", help="print the block state per harness")
-    status_p.add_argument("--harness", choices=HARNESSES)
+    status_p.add_argument("--harness", choices=HOST_NAMES)
     status_p.add_argument("--json", action="store_true")
     return parser
 
@@ -872,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(render(args.harness))
         return 0
     if args.action == "status":
-        harnesses = [args.harness] if args.harness else list(HARNESSES)
+        harnesses = [args.harness] if args.harness else list(HOST_NAMES)
         views = []
         for harness in harnesses:
             if args.harness is None and not harness_home(harness).is_dir():
@@ -910,7 +905,6 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "BLOCK_VERSION",
-    "SKILL_NAMES",
     "Inspection",
     "InstructionsError",
     "inspect",

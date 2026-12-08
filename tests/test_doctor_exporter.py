@@ -33,7 +33,7 @@ class TestDoctorExporter(StoreFixture):
             os.utime(path, (stamp, stamp))
 
         out = io.StringIO()
-        with mock.patch.object(admin, "_current_crontab", return_value=[]), redirect_stdout(out):
+        with mock.patch("cairn.schedule._current_crontab", return_value=[]), redirect_stdout(out):
             admin.doctor_main([])
         text = out.getvalue()
 

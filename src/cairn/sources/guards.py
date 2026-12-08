@@ -28,7 +28,6 @@ import json
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +35,7 @@ from ..jsonl import JsonlStats
 from ..schema import SessionData
 from ..storage import atomic_write, lock_path, locked
 from ..store import file_revision, messages_of
+from ..timeutil import now_iso_z
 from .spec_targets import SpecTarget
 
 ERROR = "error"
@@ -50,10 +50,6 @@ DOCUMENT_KIND = "unparseable-document"
 
 class ParserDrift(ValueError):
     """An export refused to write because the parse looks like format drift."""
-
-
-def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass
@@ -385,7 +381,7 @@ class FindingsStore:
         previous = self.findings.get(finding.key)
         if previous is not None and previous.kind == finding.kind:
             return
-        now = _now()
+        now = now_iso_z()
         finding.first_seen = previous.first_seen if previous else now
         finding.last_seen = now
         self._write(finding.key, finding)

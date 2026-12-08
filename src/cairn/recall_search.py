@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import errors
-from .config import DeepRecall, get_config
+from .config import CairnConfig, DeepRecall
 from .procs import run_capped
 from .qmd import index_status, list_collections, parse_iso, qmd_version, read_embed_stamp
 
@@ -43,18 +43,6 @@ MAX_VARIANTS = 6
 MAX_N = 20
 MAX_RESULTS = 20
 RRF_K = 60
-
-HYBRID_STATUSES = (
-    "not-needed",
-    "disabled",
-    "ran",
-    "skipped-no-vectors",
-    "skipped-stale",
-    "skipped-status-unreadable",
-    "timeout",
-    "failed",
-    "unsupported",
-)
 
 
 def _env() -> dict[str, str]:
@@ -89,9 +77,9 @@ def _score(hit: dict) -> float | None:
 class Search:
     """One ``cairn recall search`` run; ``run`` returns the exit code."""
 
-    def __init__(self, args: argparse.Namespace) -> None:
+    def __init__(self, args: argparse.Namespace, config: CairnConfig) -> None:
         self.args = args
-        self.config = get_config()
+        self.config = config
         self.deep: DeepRecall = self.config.recall.deep
         self.qmd = self.config.qmd_binary
         self.query: str = args.query
@@ -101,6 +89,8 @@ class Search:
         # file -> merged result
         self.results: dict[str, dict] = {}
         self.bm25 = {"calls": 0, "failed": 0, "documents": 0, "elapsed_s": 0.0}
+        # status is one of: not-needed, disabled, ran, skipped-no-vectors, skipped-stale,
+        # skipped-status-unreadable, timeout, failed, unsupported.
         self.hybrid: dict = {
             "status": "not-needed",
             "trigger": None,
@@ -393,9 +383,9 @@ class Search:
             print(self.hybrid["note"])
 
 
-def run(args: argparse.Namespace) -> int:
+def run(args: argparse.Namespace, config: CairnConfig) -> int:
     """Entry point for ``cairn recall search``."""
-    return Search(args).run()
+    return Search(args, config).run()
 
 
-__all__ = ["HYBRID_STATUSES", "Search", "collection_of", "parse_hits", "run"]
+__all__ = ["Search", "collection_of", "parse_hits", "run"]

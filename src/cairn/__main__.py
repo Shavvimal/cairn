@@ -69,6 +69,7 @@ recall (temporal view over shared exported sessions; topic search runs BM25, hyb
   cairn recall gaps --json                   what recall cannot see right now
   cairn recall verify FILE --digest DIR [--fix]   check a journal's [SOURCE:ID fN] citations and quotes
   cairn recall decisions [DATE] [--overdue] [--json]   ## Decisions rows across sessions
+  cairn recall upgrade-citations [--dry-run] [--json]   give stored citations with a short id the full session id
   cairn recall search "QUERY" -q "VARIANT" --json   one BM25 search per phrasing; hybrid on --deep or too few hits
 
 peer agents (one foreground round per call; run it in the background):

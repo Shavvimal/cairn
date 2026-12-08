@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cairn import admin
 from cairn.harnesses import detect_harness, get_harness
@@ -65,6 +65,29 @@ class TestHarnessDiagnostics(unittest.TestCase):
             caller, warnings = resolve_caller(None)
             self.assertIsNone(caller)
             self.assertIn("no single host session detected", warnings[0])
+
+
+class TestCodexHome(unittest.TestCase):
+    def test_every_reader_expands_a_tilde(self):
+        from cairn.harnesses import codex_registration
+        from cairn.harnesses.codex import Codex
+        from cairn.harnesses.codex_models import codex_home, models_cache_path
+        from cairn.runtime import background_environment
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            profile = home / "profile"
+            plugin = profile / "plugins/cache/cairn/cairn/1.0.0/.codex-plugin"
+            plugin.mkdir(parents=True)
+            (plugin / "plugin.json").write_text("{}")
+            (profile / "config.toml").write_text('[plugins."cairn@cairn"]\nenabled = true\n')
+            with patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": "~/profile"}):
+                self.assertEqual(codex_home(), profile)
+                self.assertEqual(models_cache_path(), profile / "models_cache.json")
+                self.assertEqual(codex_registration._home(), profile)
+                pinned = background_environment(Mock(config_path=home / "config.json"))
+                self.assertEqual(pinned["CODEX_HOME"], str(profile))
+                self.assertTrue(Codex().plugin_enabled(str(home)))
 
 
 class TestCodexTrustDoctor(unittest.TestCase):

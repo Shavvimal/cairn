@@ -15,11 +15,25 @@ from pathlib import Path
 from unittest import mock
 
 from cairn import digest, verify
+from cairn.citations import ATTEMPT, JOURNAL
 from cairn.frames import locate
-from cairn.verify import CITATION_RE, NEAR_CITATION_RE, REASONS, normalise
+from cairn.verify import normalise
 from tests.test_recall_digest import DAY, DigestFixture, document, fixture_document, msg
 
 SESSION = "3f2a9c1e-7b4d-4e2a-9c1e-000000000001"
+# Every reason that a failure of the verifier can carry.
+REASONS = (
+    "malformed-citation",
+    "session-not-in-digest",
+    "ambiguous-session",
+    "sidecar-missing",
+    "bad-ordinal",
+    "frame-not-in-digest",
+    "export-unreadable",
+    "hash-mismatch",
+    "quote-not-found",
+    "quote-uncited",
+)
 REF = f"claude:{SESSION}"
 SIDECAR = "claude-3f2a9c1e7b4d.frames.jsonl"
 F8 = "The retry test still fails on CI. Find out why and fix it."
@@ -80,42 +94,25 @@ class TestGrammar(unittest.TestCase):
     def test_grammar_matches_examples(self):
         for line, ordinal in ((VERIFIED, "11"), (BAD_ORDINAL, "42"), (NOT_FOUND, "8")):
             with self.subTest(line=line):
-                match = CITATION_RE.search(line)
+                match = JOURNAL.search(line)
                 assert match is not None
                 self.assertEqual(
                     (match["source"], match["id"], match["ordinal"]),
                     ("claude", "3f2a9c1e", ordinal),
                 )
-        self.assertIsNone(CITATION_RE.search("see [claude:3f2a9c1e f1](https://x.y/z)"))
-        self.assertIsNone(CITATION_RE.search("[claude:3f2a f12]"))
-        self.assertIsNotNone(CITATION_RE.search(f"[{REF} f0]"))
+        self.assertIsNone(JOURNAL.search("see [claude:3f2a9c1e f1](https://x.y/z)"))
+        self.assertIsNone(JOURNAL.search("[claude:3f2a f12]"))
+        self.assertIsNotNone(JOURNAL.search(f"[{REF} f0]"))
 
     def test_near_citation_shapes(self):
         for text in ("[f12]", "[claude:3f2a f12]", "[claude:3f2a9c1e f12 f13]"):
             with self.subTest(text=text):
-                self.assertIsNotNone(NEAR_CITATION_RE.search(text))
-                self.assertIsNone(CITATION_RE.search(text))
+                self.assertIsNotNone(ATTEMPT.search(text))
+                self.assertIsNone(JOURNAL.search(text))
 
     def test_normalise(self):
         text = f"  {OPEN}A{CLOSE}  b\n\tc {chr(0x2019)}d{chr(0x2018)} "
         self.assertEqual(normalise(text), "\"A\" b c 'd'")
-
-    def test_reason_vocabulary_is_fixed(self):
-        self.assertEqual(
-            REASONS,
-            (
-                "malformed-citation",
-                "session-not-in-digest",
-                "ambiguous-session",
-                "sidecar-missing",
-                "bad-ordinal",
-                "frame-not-in-digest",
-                "export-unreadable",
-                "hash-mismatch",
-                "quote-not-found",
-                "quote-uncited",
-            ),
-        )
 
 
 class TestChecks(VerifyFixture):

@@ -28,6 +28,7 @@ from unittest.mock import Mock, patch
 from cairn import cli, config, decisions
 from cairn.frontmatter import parse_frontmatter
 from cairn.schema import SessionData
+from tests.test_shared_store import table_rows
 
 
 def _write_config(root: Path, stores: dict[str, str]) -> Path:
@@ -47,12 +48,8 @@ def _write_config(root: Path, stores: dict[str, str]) -> Path:
 
 
 class _AdapterFixture(unittest.TestCase):
-    """Point CAIRN_CONFIG at a temp config and reload the adapter under test.
-
-    The source modules bind their store/output dirs at import time, so we reload the
-    module after the temp config is active and reload it back on teardown so the rest
-    of the suite keeps the real config.
-    """
+    """Point CAIRN_CONFIG at a temp config for the adapter under test. A test builds
+    the adapter with ``config.get_config()``, so it binds the temp stores."""
 
     module_name: str = ""
 
@@ -67,8 +64,7 @@ class _AdapterFixture(unittest.TestCase):
         cfg_path = _write_config(self.root, stores)
         os.environ["CAIRN_CONFIG"] = str(cfg_path)
         config.get_config.cache_clear()
-        module = importlib.import_module(self.module_name)
-        return importlib.reload(module)
+        return importlib.import_module(self.module_name)
 
     def tearDown(self):
         self._home_patch.stop()
@@ -77,9 +73,6 @@ class _AdapterFixture(unittest.TestCase):
         else:
             os.environ["CAIRN_CONFIG"] = self._prev
         config.get_config.cache_clear()
-        # Rebind the reloaded module to the restored config for later tests.
-        if self.module_name:
-            importlib.reload(importlib.import_module(self.module_name))
         self._tmp.cleanup()
 
 
@@ -126,7 +119,7 @@ class TestCodexExport(_AdapterFixture):
                 )
         path = store / "rollout-current.jsonl"
         path.write_text("\n".join(map(json.dumps, records)))
-        data = mod.parse_rollout(path)
+        data = mod.parse_rollout(config.get_config(), path)
         self.assertEqual(data["user_messages"], ["Investigate the widget bug"] * 2)
         self.assertEqual(data["message_count"], 2)
         self.assertEqual(len(data["messages"]), 2)
@@ -162,7 +155,9 @@ class TestCodexExport(_AdapterFixture):
         )
 
         mod = self._activate({"codex-sessions": str(store)})
-        exported = mod.CodexSource().export_rollouts(date_filter=None, quiet=True)
+        exported = mod.CodexSource(config.get_config()).export_rollouts(
+            date_filter=None, quiet=True
+        )
         self.assertEqual(exported, 1)
 
         outputs = list((self.root / ".context" / "codex-sessions").rglob("*.md"))
@@ -197,7 +192,7 @@ class TestClaudeProvenance(_AdapterFixture):
         return path
 
     def _export(self, mod, transcript: Path) -> Path:
-        out = mod.ClaudeSource().sync_session(
+        out = mod.ClaudeSource(config.get_config()).sync_session(
             self.session_id, str(transcript), quiet=True, project="demo"
         )
         assert out is not None
@@ -217,7 +212,7 @@ class TestClaudeProvenance(_AdapterFixture):
 
         store = self.root / "claude-store"
         mod = self._activate({"claude-code-sessions": str(store)})
-        source = mod.ClaudeSource()
+        source = mod.ClaudeSource(config.get_config())
         out = self._export(mod, self._write(store, "Investigate the widget bug"))
         self.assertTrue(mutations.add_comment(source.find_file, self.session_id, "keep me"))
         self.assertTrue(
@@ -277,7 +272,9 @@ class TestCodexProvenance(_AdapterFixture):
             "\n".join(json.dumps(r) for r in rollout) + "\n", encoding="utf-8"
         )
         mod = self._activate({"codex-sessions": str(store)})
-        self.assertEqual(mod.CodexSource().export_rollouts(date_filter=None, quiet=True), 1)
+        self.assertEqual(
+            mod.CodexSource(config.get_config()).export_rollouts(date_filter=None, quiet=True), 1
+        )
         (output,) = (self.root / ".context" / "codex-sessions").rglob("*.md")
         lines = output.read_text(encoding="utf-8").split("\n")
         self.assertEqual(lines[lines.index("status: active") - 1], "provenance: agent")
@@ -321,7 +318,9 @@ class TestCursorExport(_AdapterFixture):
 
         mod = self._activate({"cursor-sessions": str(store)})
         self.addCleanup(conn.close)
-        exported = mod.CursorSource().export_composers(conn, date_filter_ms=None, quiet=True)
+        exported = mod.CursorSource(config.get_config()).export_composers(
+            conn, date_filter_ms=None, quiet=True
+        )
         self.assertEqual(exported, 1)
 
         outputs = list((self.root / ".context" / "cursor-sessions").rglob("*.md"))
@@ -360,7 +359,9 @@ class TestCursorExport(_AdapterFixture):
         conn.commit()
 
         mod = self._activate({"cursor-sessions": str(store)})
-        exported = mod.CursorSource().export_composers(conn, date_filter_ms=None, quiet=True)
+        exported = mod.CursorSource(config.get_config()).export_composers(
+            conn, date_filter_ms=None, quiet=True
+        )
         self.assertEqual(exported, 1)
 
         outputs = list((self.root / ".context" / "cursor-sessions").rglob("*.md"))
@@ -377,7 +378,7 @@ class TestGranolaExport(_AdapterFixture):
     def test_export_is_imported(self):
         mod = self._activate({"granola-sessions": str(self.root / "granola")})
         data: SessionData = {"meeting_id": "m1", "date": "2026-07-01", "title": "Meeting"}
-        path = mod.GranolaSource().export_one("m1", data, None)
+        path = mod.GranolaSource(config.get_config()).export_one("m1", data, None)
         assert path is not None
         lines = path.read_text(encoding="utf-8").split("\n")
         self.assertEqual(lines[lines.index("status: raw") - 1], "provenance: imported")
@@ -389,9 +390,9 @@ class TestGranolaExport(_AdapterFixture):
         mod = self._activate({"granola-sessions": str(self.root / "granola")})
         store = self.root / "granola"
         store.mkdir(parents=True, exist_ok=True)
-        self.assertIn("sign out/in to the Granola app", mod.token_unavailable_reason())
+        self.assertIn("sign out/in to the Granola app", mod.token_unavailable_reason(store))
         (store / "stored-accounts.json.enc").write_bytes(b"\x00" * 40)
-        reason = mod.token_unavailable_reason()
+        reason = mod.token_unavailable_reason(store)
         self.assertIn("com.granola.app.dek", reason)
         self.assertIn("cairn config set granola-sessions.enabled false", reason)
         self.assertNotIn("sign out/in", reason)
@@ -400,7 +401,7 @@ class TestGranolaExport(_AdapterFixture):
         mod = self._activate({"granola-sessions": str(self.root / "granola")})
         for field in ("notes_markdown", "summary_markdown"):
             with self.subTest(field=field):
-                source = mod.GranolaSource()
+                source = mod.GranolaSource(config.get_config())
                 data: SessionData = {
                     "meeting_id": field,
                     "date": "2026-07-01",
@@ -430,7 +431,7 @@ class TestGranolaExport(_AdapterFixture):
 
     def test_decide_by_command_and_reexport_keep_the_table(self):
         mod = self._activate({"granola-sessions": str(self.root / "granola")})
-        source = mod.GranolaSource()
+        source = mod.GranolaSource(config.get_config())
         data: SessionData = {
             "meeting_id": "m-0001",
             "date": "2026-07-01",
@@ -450,7 +451,7 @@ class TestGranolaExport(_AdapterFixture):
         self.assertEqual((code, err.getvalue()), (0, ""))
         self.assertEqual(json.loads(out.getvalue())["row"]["ref"], "granola:m-0001#1")
         written = path.read_bytes()
-        rows = decisions.parse(written.decode("utf-8"), conversation_heading=None)
+        rows = table_rows(written.decode("utf-8"), conversation_heading=None)
         self.assertEqual([(r.number, r.claim) for r in rows], [(1, "Hire")])
         self.assertEqual(source.export_one("m-0001", data, path), path)
         # Everything after the front matter (which holds the export time) is unchanged.
@@ -558,7 +559,7 @@ class TestGranolaHelpers(unittest.TestCase):
         # Regression: the old cmd_context printed its status line twice. It now routes
         # through the shared register_descriptions with exactly one entry, no dup.
         with patch("cairn.sources.granola.qmd.register_descriptions", return_value=0) as reg:
-            rc = self.granola.GranolaSource().cmd_context(argparse.Namespace())
+            rc = self.granola.GranolaSource(config.get_config()).cmd_context(argparse.Namespace())
         self.assertEqual(rc, 0)
         reg.assert_called_once()
         descriptions = reg.call_args.args[0]
@@ -572,7 +573,7 @@ class TestGranolaHelpers(unittest.TestCase):
             patch("urllib.request.urlopen", side_effect=err),
             self.assertRaises(self.granola.GranolaAuthError),
         ):
-            self.granola.api_post("/v2/get-documents", {}, "tok")
+            self.granola.api_post("/v2/get-documents", {}, "tok", self.granola.DEFAULT_API_BASE)
 
     def test_transcript_degrades_on_auth_error(self):
         # Transcript is optional enrichment - an auth failure here must not propagate.
@@ -581,17 +582,19 @@ class TestGranolaHelpers(unittest.TestCase):
             "_fetch_transcript_segments",
             side_effect=self.granola.GranolaAuthError("x"),
         ):
-            self.assertEqual(self.granola.fetch_transcript("tok", "d1"), [])
+            base = self.granola.DEFAULT_API_BASE
+            self.assertEqual(self.granola.fetch_transcript("tok", "d1", base), [])
 
     def test_run_export_fails_early_when_cryptography_missing(self):
-        fake_enc = Mock()
-        fake_enc.exists.return_value = True
+        source = self.granola.GranolaSource(config.get_config())
         with (
-            patch.object(self.granola, "ENC_ACCOUNTS_PATH", fake_enc),
+            TemporaryDirectory() as store,
             patch.object(self.granola, "_cryptography_available", return_value=False),
             patch.object(self.granola, "get_auth_token") as get_tok,
         ):
-            rc = self.granola.GranolaSource().run_export(argparse.Namespace(all=True, quiet=True))
+            source.store = Path(store)  # a store that holds an encrypted token file
+            (source.store / self.granola.ENC_ACCOUNTS_NAME).write_bytes(b"")
+            rc = source.run_export(argparse.Namespace(all=True, quiet=True))
         self.assertEqual(rc, 1)  # non-zero -> cairn sync logs it FAILED
         get_tok.assert_not_called()  # bailed before even attempting auth (early)
 
@@ -606,7 +609,9 @@ class TestGranolaHelpers(unittest.TestCase):
                 side_effect=self.granola.GranolaAuthError("401 Unauthorized"),
             ),
         ):
-            rc = self.granola.GranolaSource().run_export(argparse.Namespace(all=True, quiet=True))
+            rc = self.granola.GranolaSource(config.get_config()).run_export(
+                argparse.Namespace(all=True, quiet=True)
+            )
         self.assertEqual(rc, 1)
 
 
@@ -751,14 +756,18 @@ class TestAntigravityExport(_AdapterFixture):
         self.transcript(AGY_CONVERSATION)
         mod = self.activate()
         # First export before agy names the conversation: the prompt is the title.
-        self.assertEqual(mod.AntigravitySource().export_conversations(quiet=True), 1)
+        self.assertEqual(
+            mod.AntigravitySource(config.get_config()).export_conversations(quiet=True), 1
+        )
         docs = self.documents()
         self.assertEqual(
             parse_frontmatter(docs[0].read_text())["title"],
             "help me find out if Antigravity is using my GCP credits",
         )
         self.row(AGY_CONVERSATION)
-        self.assertEqual(mod.AntigravitySource().export_conversations(quiet=True), 1)
+        self.assertEqual(
+            mod.AntigravitySource(config.get_config()).export_conversations(quiet=True), 1
+        )
         self.assertEqual(len(docs), 1)
         text = docs[0].read_text(encoding="utf-8")
         fm = parse_frontmatter(text)
@@ -797,11 +806,15 @@ class TestAntigravityExport(_AdapterFixture):
         self.assertIn("You are billed through Vertex AI on project p.", text)
         self.assertIn("[media image/png](/w/shot.png)", text)
         # Re-export is a no-op until the native snapshot changes.
-        self.assertEqual(mod.AntigravitySource().export_conversations(quiet=True), 0)
+        self.assertEqual(
+            mod.AntigravitySource(config.get_config()).export_conversations(quiet=True), 0
+        )
         # A later index change re-renders, but a title that is no longer the prompt is
         # treated as the user's and preserved.
         self.row(AGY_CONVERSATION, title="Renamed by agy", last="2026-10-23 09:50:00+00:00")
-        self.assertEqual(mod.AntigravitySource().export_conversations(quiet=True), 1)
+        self.assertEqual(
+            mod.AntigravitySource(config.get_config()).export_conversations(quiet=True), 1
+        )
         self.assertEqual(
             parse_frontmatter(docs[0].read_text())["title"], "Checking GCP Credits Usage"
         )
@@ -810,7 +823,7 @@ class TestAntigravityExport(_AdapterFixture):
         self.transcript("bbbbbbbb-0000-4000-8000-000000000001", compact_only=True)
         (self.store / "brain" / "cccccccc-0000-4000-8000-000000000002").mkdir()  # no transcript
         mod = self.activate()
-        source = mod.AntigravitySource()
+        source = mod.AntigravitySource(config.get_config())
         self.assertEqual(source.export_conversations(quiet=True), 1)
         docs = self.documents()
         self.assertEqual(len(docs), 1)
@@ -833,17 +846,23 @@ class TestAntigravityExport(_AdapterFixture):
         mod = self.activate()
         cutoff = datetime(2026, 6, 1, tzinfo=UTC).timestamp()
         self.assertEqual(
-            mod.AntigravitySource().export_conversations(date_filter=cutoff, quiet=True), 0
+            mod.AntigravitySource(config.get_config()).export_conversations(
+                date_filter=cutoff, quiet=True
+            ),
+            0,
         )
         self.assertEqual(
-            mod.AntigravitySource().export_conversations(date_filter=None, quiet=True), 1
+            mod.AntigravitySource(config.get_config()).export_conversations(
+                date_filter=None, quiet=True
+            ),
+            1,
         )
 
     def test_export_target_prefers_the_full_sibling_and_checks_identity(self):
         compact = self.transcript(AGY_CONVERSATION).with_name("transcript.jsonl")
         self.row(AGY_CONVERSATION)
         mod = self.activate()
-        source = mod.AntigravitySource()
+        source = mod.AntigravitySource(config.get_config())
         document = source.export_target(AGY_CONVERSATION, str(compact))
         self.assertTrue(document.is_file())
         self.assertEqual(source.export_target(AGY_CONVERSATION, None), document)
@@ -859,7 +878,9 @@ class TestAntigravityExport(_AdapterFixture):
         self.transcript(child, steps=AGY_STEPS[:2])
         self.row(child, title="Worker: billing check", parent=AGY_CONVERSATION, depth=1)
         mod = self.activate()
-        self.assertEqual(mod.AntigravitySource().export_conversations(quiet=True), 2)
+        self.assertEqual(
+            mod.AntigravitySource(config.get_config()).export_conversations(quiet=True), 2
+        )
         docs = self.documents()
         parent_doc = next(d for d in docs if d.name.endswith(f"{AGY_CONVERSATION[:8]}.md"))
         child_doc = next(d for d in docs if d.name == f"agent-{child[:8]}.md")
@@ -874,7 +895,7 @@ class TestAntigravityExport(_AdapterFixture):
             f"[Worker: billing check](./{parent_doc.stem}/agent-{child[:8]}.md)", parent_text
         )
         # A targeted export of the child refreshes the whole family.
-        source = mod.AntigravitySource()
+        source = mod.AntigravitySource(config.get_config())
         self.assertEqual(source.export_target(child, None), child_doc)
 
 

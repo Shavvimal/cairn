@@ -49,7 +49,7 @@ class TestDoctorIndex(StoreFixture):
     def doctor(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
         with (
-            mock.patch.object(admin, "_current_crontab", return_value=list(self.crontab)),
+            mock.patch("cairn.schedule._current_crontab", return_value=list(self.crontab)),
             redirect_stdout(out),
         ):
             code = admin.doctor_main(list(args))

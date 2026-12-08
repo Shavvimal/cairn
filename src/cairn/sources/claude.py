@@ -29,10 +29,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from .. import cli
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..frontmatter import (
     FrontmatterParseError,
-    _escape_scalar,
+    escape_scalar,
     head_close,
     head_open,
     parse_frontmatter,
@@ -67,27 +67,9 @@ from .base import ConversationSource
 from .guards import ParserDrift
 from .spec_targets import SPEC_TARGETS
 
-COLLECTION = "claude-code-sessions"
-_config = get_config()
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-PROJECTS_BASE = _config.collection(COLLECTION).require_store()
-# Which images the export saves beside each document: off, pasted or all.
-IMAGE_MODE = _config.collection(COLLECTION).images
-
-
 # =============================================================================
 # Discovery
 # =============================================================================
-
-
-def _get_all_session_files() -> list[Path]:
-    """All non-empty JSONL session files under this source's configured store."""
-    return iter_session_files(PROJECTS_BASE)
-
-
-def find_jsonl(session_id: str) -> Path | None:
-    """Find a JSONL file for a session_id across all project dirs."""
-    return find_session_jsonl(PROJECTS_BASE, session_id)
 
 
 def _in_subagent_layout(jsonl_path: Path) -> bool:
@@ -100,19 +82,16 @@ def _in_subagent_layout(jsonl_path: Path) -> bool:
     return True
 
 
-def _project_for_jsonl(jsonl_path: Path) -> tuple[str, str]:
+def _project_for_jsonl(config: CairnConfig, jsonl_path: Path) -> tuple[str, str]:
     """(project_group, repo_name) for a JSONL file based on its parent dir."""
     encoded = jsonl_path.parent.name
-    return project_name_from_dir(encoded), repo_name_from_dir(encoded)
+    return project_name_from_dir(config, encoded), repo_name_from_dir(config, encoded)
 
 
 # =============================================================================
 # Parsing
 # =============================================================================
 
-# Shared JSONL parsing lives in cairn.jsonl (reused by cairn.recall). Keep the
-# private name as a thin alias so the export body below reads unchanged.
-_tool_result_text = tool_result_text
 
 # Child transcripts carry bulky request-replay records (a third of the largest
 # file) that the extractor never reads; skip them before JSON decoding.
@@ -146,14 +125,6 @@ class _FileOps:
 
     def result(self) -> dict:
         return {"created": self.created, "modified": list(self.modified - set(self.created))}
-
-
-def extract_file_operations(records: Iterable[dict]) -> dict:
-    """Extract files created and modified from toolUseResult records."""
-    ops = _FileOps()
-    for record in records:
-        ops.add(record)
-    return ops.result()
 
 
 def _content_text(content: object) -> str:
@@ -343,7 +314,7 @@ def extract_session_data(
                             {
                                 "role": "tool",
                                 "timestamp": timestamp,
-                                "text": _tool_result_text(item.get("content"), tool_image),
+                                "text": tool_result_text(item.get("content"), tool_image),
                             }
                         )
                 joined = _with_images(
@@ -541,20 +512,20 @@ def _link_index(refs: list[SubagentRef], parent_doc: Path) -> None:
         ref["path"] = f"./{parent_doc.stem}/agent-{ref['agent_id']}.md"
 
 
-def _image_revision() -> str:
+def _image_revision(mode: str) -> str:
     """The image mode as a part of a revision, so a changed mode re-renders a document.
 
     Empty for ``off``: with images off, a revision is the one cairn wrote before it
     saved images, and no document re-renders.
     """
-    return "" if IMAGE_MODE == "off" else f"images={IMAGE_MODE}"
+    return "" if mode == "off" else f"images={mode}"
 
 
-def _new_image_set() -> ImageSet | None:
-    return None if IMAGE_MODE == "off" else ImageSet(IMAGE_MODE)
+def _new_image_set(mode: str) -> ImageSet | None:
+    return None if mode == "off" else ImageSet(mode)
 
 
-def parent_revision(jsonl: Path, index: list[SubagentRef]) -> str:
+def parent_revision(jsonl: Path, index: list[SubagentRef], image_mode: str) -> str:
     """The parent's native revision: its transcript plus the index it renders.
 
     Every field of every row is hashed through one normalised form (the exact refs
@@ -565,17 +536,17 @@ def parent_revision(jsonl: Path, index: list[SubagentRef]) -> str:
     rows = sorted(
         (json.dumps(dict(ref), sort_keys=True) for ref in index),
     )
-    payload = file_revision(jsonl) + json.dumps(rows) + _image_revision()
+    payload = file_revision(jsonl) + json.dumps(rows) + _image_revision(image_mode)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def child_revision(agent_jsonl: Path) -> str:
+def child_revision(agent_jsonl: Path, image_mode: str) -> str:
     """A child's native revision: its transcript plus its meta, when one exists."""
     payload = file_revision(agent_jsonl)
     meta = subagent_meta_path(agent_jsonl)
     if meta.exists():
         payload += file_revision(meta)
-    payload += _image_revision()
+    payload += _image_revision(image_mode)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -604,7 +575,7 @@ def _index_lines(refs: list[SubagentRef]) -> list[str]:
 
 
 def _quoted(key: str, value: str) -> str:
-    return f'{key}: "{_escape_scalar(_one_line(value))}"'
+    return f'{key}: "{escape_scalar(_one_line(value))}"'
 
 
 def _one_line(value: str) -> str:
@@ -621,7 +592,6 @@ class ClaudeSource(ConversationSource):
     name = "claude-sessions"
     version = "2.0.0"
     spec_target = SPEC_TARGETS["claude"]
-    output_dir = OUTPUT_DIR
     session_type = "claude-session"
     subagent_type = "claude-subagent"
     collection = "claude-code-sessions"
@@ -629,6 +599,11 @@ class ClaudeSource(ConversationSource):
     session_env_var = "CLAUDE_CODE_SESSION_ID"
     id_field = "session_id"
     preserved_note = "syncs"
+
+    @property
+    def image_mode(self) -> str:
+        """Which images the export saves beside each document: off, pasted or all."""
+        return self.config.collection(self.collection).images
 
     def find_file(self, session_id: str) -> Path | None:
         """A session document, or for ``memory:<label>`` the project decisions document
@@ -640,7 +615,7 @@ class ClaudeSource(ConversationSource):
         if label != session_id:
             if not decisions.MEMORY_LABEL_RE.fullmatch(label):
                 return None
-            path = decisions.memory_document(get_config(), label)
+            path = decisions.memory_document(self.config, label)
             return path if path.is_file() else None
         return super().find_file(session_id)
 
@@ -771,7 +746,9 @@ class ClaudeSource(ConversationSource):
         if session_id.startswith("agent-"):
             return self.sync_subagent_by_id(session_id[len("agent-") :], transcript_path, quiet)
 
-        jsonl_path = Path(transcript_path) if transcript_path else find_jsonl(session_id)
+        jsonl_path = (
+            Path(transcript_path) if transcript_path else find_session_jsonl(self.store, session_id)
+        )
         if not jsonl_path:
             return None
 
@@ -784,20 +761,22 @@ class ClaudeSource(ConversationSource):
         # Link the rows before hashing when the document exists, so the revision
         # covers the exact index that renders.
         index = subagent_index(iter_subagent_files(jsonl_path), existing_file)
-        revision = parent_revision(jsonl_path, index)
+        revision = parent_revision(jsonl_path, index, self.image_mode)
         if is_current(record, revision):
             return existing_file
 
         repo = None
         if not project:
-            project, repo = _project_for_jsonl(jsonl_path)
+            project, repo = _project_for_jsonl(self.config, jsonl_path)
         else:
-            repo = repo_name_from_dir(jsonl_path.parent.name)
+            repo = repo_name_from_dir(self.config, jsonl_path.parent.name)
 
-        repo_subdir = repo_subdir_from_name(project, repo) if project and repo else None
+        repo_subdir = (
+            repo_subdir_from_name(self.config, project, repo) if project and repo else None
+        )
 
         stats = JsonlStats()
-        images = _new_image_set()
+        images = _new_image_set(self.image_mode)
         data = extract_session_data(_records(jsonl_path, stats=stats), images=images)
         if not self.guard_parse(session_id, jsonl_path, stats, data):
             raise self.refusal(session_id)
@@ -816,7 +795,7 @@ class ClaudeSource(ConversationSource):
         # The stored revision must hash the index exactly as written (links
         # included), or the next run would see a different revision and re-render.
         _link_index(index, planned)
-        data["source_revision"] = parent_revision(jsonl_path, index)
+        data["source_revision"] = parent_revision(jsonl_path, index, self.image_mode)
         # Images first: a document must never link a file that is not there. A
         # collision moves the document to another name in the same folder, so the
         # links hold.
@@ -827,7 +806,7 @@ class ClaudeSource(ConversationSource):
             # export_one moved the document off a colliding path: relink the index
             # to the folder beside the file that was actually written.
             _link_index(index, output_file)
-            data["source_revision"] = parent_revision(jsonl_path, index)
+            data["source_revision"] = parent_revision(jsonl_path, index, self.image_mode)
             output_file = self.export_one(session_id, cast(SessionData, data), output_file)
         if output_file is None:
             return None
@@ -879,13 +858,13 @@ class ClaudeSource(ConversationSource):
         agent_id = _agent_id_of(child)
         child_id = f"agent-{agent_id}"
         planned = subagent_path(session_dir_of(parent_doc), agent_id)
-        revision = child_revision(child)
+        revision = child_revision(child, self.image_mode)
         if is_current(self.record_at(planned), revision):
             return planned, False
 
         meta = read_subagent_meta(child)
         stats = JsonlStats()
-        images = _new_image_set()
+        images = _new_image_set(self.image_mode)
         data = extract_session_data(
             _records(child, _CHILD_SKIP_PREFIXES, stats), sidechain=True, images=images
         )
@@ -940,11 +919,15 @@ class ClaudeSource(ConversationSource):
         parent_doc = self.sync_session(session_id, transcript_path, quiet=quiet)
         if parent_doc is None:
             return None, 0, []
-        jsonl_path = Path(transcript_path) if transcript_path else find_jsonl(session_id)
+        jsonl_path = (
+            Path(transcript_path) if transcript_path else find_session_jsonl(self.store, session_id)
+        )
         if jsonl_path is None:
             return parent_doc, 0, []
-        project, repo = _project_for_jsonl(jsonl_path)
-        repo_subdir = repo_subdir_from_name(project, repo) if project and repo else None
+        project, repo = _project_for_jsonl(self.config, jsonl_path)
+        repo_subdir = (
+            repo_subdir_from_name(self.config, project, repo) if project and repo else None
+        )
         exported, errors = self.sync_children(
             jsonl_path, session_id, parent_doc, project, repo, repo_subdir, quiet
         )
@@ -960,7 +943,7 @@ class ClaudeSource(ConversationSource):
                 raise ValueError(f"transcript {child} is not agent-{agent_id}.jsonl")
             parent_jsonl = subagent_parent_jsonl(child)
         else:
-            found = find_subagent_jsonl(PROJECTS_BASE, agent_id)
+            found = find_subagent_jsonl(self.store, agent_id)
             if found is None:
                 return None
             child, parent_jsonl = found
@@ -972,8 +955,10 @@ class ClaudeSource(ConversationSource):
         parent_doc = self.sync_session(parent_id, str(parent_jsonl), quiet=True)
         if parent_doc is None:
             raise ValueError(f"parent session {parent_id} could not be exported")
-        project, repo = _project_for_jsonl(parent_jsonl)
-        repo_subdir = repo_subdir_from_name(project, repo) if project and repo else None
+        project, repo = _project_for_jsonl(self.config, parent_jsonl)
+        repo_subdir = (
+            repo_subdir_from_name(self.config, project, repo) if project and repo else None
+        )
         path, _written = self._sync_child(
             child, parent_id, parent_doc, project, repo, repo_subdir, quiet
         )
@@ -1003,18 +988,18 @@ class ClaudeSource(ConversationSource):
         parser.add_argument("file", nargs="?", help="export one specific session file")
 
     def run_export(self, args: argparse.Namespace) -> int:
-        if not args.file and not PROJECTS_BASE.is_dir():
-            print(f"Error: Sessions dir not found: {PROJECTS_BASE}", file=sys.stderr)
+        if not args.file and not self.store.is_dir():
+            print(f"Error: Sessions dir not found: {self.store}", file=sys.stderr)
             return 1
         if args.file:
             sessions = [Path(args.file)]
         elif args.all:
-            sessions = _get_all_session_files()
+            sessions = iter_session_files(self.store)
             print(f"Found {len(sessions)} total sessions")
         else:
             # A background subagent can finish long after its parent went quiet.
             cutoff = args.since
-            sessions = [f for f in _get_all_session_files() if newest_mtime(f) >= cutoff]
+            sessions = [f for f in iter_session_files(self.store) if newest_mtime(f) >= cutoff]
             print(f"Found {len(sessions)} sessions in the selected window")
 
         failed = False
@@ -1145,14 +1130,9 @@ class ClaudeSource(ConversationSource):
         os.execvp("claude", cmd)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """The ``cairn claude`` parser, built without running a command."""
-    return cli.build_parser(ClaudeSource(), prog="cairn claude")
-
-
 def main() -> None:
     """Console entry point - drive the Claude source through the shared CLI."""
-    cli.run(ClaudeSource())
+    cli.run(ClaudeSource(get_config()))
 
 
 if __name__ == "__main__":

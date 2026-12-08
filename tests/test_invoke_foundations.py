@@ -33,10 +33,10 @@ from cairn.harnesses.antigravity import (
     billing_env,
     billing_problem,
     billing_problems,
+    command_rules,
     command_segments,
     command_verdict,
     default_deny_rules,
-    grant_commands,
     grant_rules,
     is_denial,
     needs_shell_rules,
@@ -1215,7 +1215,7 @@ class TestAntigravityPermissions(unittest.TestCase):
             path = Path(tmp) / "store" / "settings.json"
             self.assertEqual(permission_rules(path), ([], []))
             self.assertFalse(shell_rules_present([]))
-            added = grant_commands(path, READ_ONLY_COMMANDS)
+            added = grant_rules(path, command_rules(READ_ONLY_COMMANDS), [])["added_allow"]
             self.assertEqual(len(added), len(READ_ONLY_COMMANDS))
             allow, deny = permission_rules(path)
             self.assertIn("command(rg)", allow)
@@ -1230,8 +1230,11 @@ class TestAntigravityPermissions(unittest.TestCase):
             data["permissions"]["deny"] = ["command(git push)", "read_file(.env)"]
             data["permissions"]["allow"].insert(0, "command(poetry run pytest)")
             path.write_text(json.dumps(data))
-            self.assertEqual(grant_commands(path, READ_ONLY_COMMANDS), [])
-            added = grant_commands(path, READ_ONLY_COMMANDS + TEST_COMMANDS)
+            again = grant_rules(path, command_rules(READ_ONLY_COMMANDS), [])
+            self.assertEqual(again["added_allow"], [])
+            added = grant_rules(path, command_rules(READ_ONLY_COMMANDS + TEST_COMMANDS), [])[
+                "added_allow"
+            ]
             self.assertEqual(added, [f"command({c})" for c in TEST_COMMANDS])
             data = json.loads(path.read_text())
             self.assertEqual(data["gcp"], {"project": "p"})

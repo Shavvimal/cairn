@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import sys
@@ -41,33 +40,24 @@ from typing import Any, cast
 from urllib.parse import unquote
 
 from .. import cli
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..frontmatter import (
-    FrontmatterParseError,
-    _escape_scalar,
     head_close,
     head_open,
-    read_frontmatter_head,
     resolve_title,
+    scalar_line,
     title_line,
 )
 from ..harnesses.antigravity import conversation_transcript, transcript_conversation_id
 from ..jsonl import JsonlStats, iter_jsonl
-from ..paths import session_dir_of, subagent_path
 from ..projects import project_from_folder_path, repo_label
-from ..schema import SessionData, SubagentRef
+from ..schema import SessionData
 from ..store import file_revision, is_current
 from ..timeutil import today_str
 from .base import ConversationSource
+from .family import depth, parent_revision, plan_targets, subagent_index, subagent_ref
 from .guards import DRIFT_KINDS, ERROR
 from .spec_targets import SPEC_TARGETS
-
-COLLECTION = "antigravity-sessions"
-_config = get_config()
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-STORE = _config.collection(COLLECTION).require_store()
-BRAIN_DIR = STORE / "brain"
-SUMMARIES_DB = STORE / "conversation_summaries.db"
 
 RUN_STATUS_PREFIX = "CASCADE_RUN_STATUS_"
 TITLE_CHARS = 80
@@ -140,7 +130,7 @@ def _run_status(value: object) -> str | None:
     return text[len(RUN_STATUS_PREFIX) :] if text.startswith(RUN_STATUS_PREFIX) else text
 
 
-def read_summaries(path: Path = SUMMARIES_DB) -> dict[str, Summary]:
+def read_summaries(path: Path) -> dict[str, Summary]:
     """Every conversation agy indexes, by id. A missing or unreadable index is a
     warning, not a failure: the transcripts alone still export."""
     if not path.is_file():
@@ -370,7 +360,7 @@ def _workspace_path(uris: tuple[str, ...]) -> str | None:
     return None
 
 
-def finish(data: dict, summary: Summary | None) -> dict:
+def finish(config: CairnConfig, data: dict, summary: Summary | None) -> dict:
     """Derived fields: date, cwd/project/repo, title, status and lineage."""
     if not data["date"]:
         if data["first_timestamp"]:
@@ -384,7 +374,7 @@ def finish(data: dict, summary: Summary | None) -> dict:
     data["cwd"] = _workspace_path(summary.workspace_uris) if summary else None
     project, repo_subdir = (None, None)
     if data["cwd"]:
-        project, repo_subdir = project_from_folder_path(data["cwd"])
+        project, repo_subdir = project_from_folder_path(config, data["cwd"])
     data["project"] = project
     data["repo_subdir"] = repo_subdir
     data["repo"] = repo_label(project, repo_subdir)
@@ -419,18 +409,8 @@ def _revision(transcript: Path, summary: Summary | None) -> str:
 # Rendering helpers
 # =============================================================================
 
-_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9._-]+")
 
-
-def _scalar_line(key: str, value: object) -> str:
-    """``key: value``, double-quoted unless the value is a plain token."""
-    text = str(value)
-    if _PLAIN_SCALAR.fullmatch(text):
-        return f"{key}: {text}"
-    return f'{key}: "{_escape_scalar(text.replace(chr(10), " "))}"'
-
-
-def artifact_lines(conversation_id: str, brain_dir: Path = BRAIN_DIR) -> list[str]:
+def artifact_lines(conversation_id: str, brain_dir: Path) -> list[str]:
     """``## Artifacts``: the user-facing documents agy wrote for this conversation
     (``brain/<id>/*.md`` with their ``.metadata.json`` summary)."""
     folder = brain_dir / conversation_id
@@ -452,48 +432,6 @@ def artifact_lines(conversation_id: str, brain_dir: Path = BRAIN_DIR) -> list[st
     return ["## Artifacts", "", *rows, ""] if rows else []
 
 
-def _subagent_ref(child_id: str, child: dict, child_doc: Path, parent_doc: Path) -> SubagentRef:
-    rel = Path(os.path.relpath(child_doc, parent_doc.parent)).as_posix()
-    return {
-        "agent_id": child_id,
-        "title": child.get("title") or "Untitled Session",
-        "agent_type": child.get("agent_name"),
-        "finished": bool(child.get("finished")),
-        "path": rel,
-    }
-
-
-def _parent_revision(file_rev: str, refs: list[SubagentRef]) -> str:
-    rows = sorted(
-        (
-            ref["agent_id"],
-            ref.get("title"),
-            ref.get("agent_type"),
-            ref.get("finished"),
-            ref.get("path"),
-        )
-        for ref in refs
-    )
-    return hashlib.sha256(f"{file_rev}|{rows!r}".encode()).hexdigest()
-
-
-def _subagent_index(refs: list[SubagentRef]) -> list[str]:
-    if not refs:
-        return []
-    lines = ["## Subagents", ""]
-    for ref in refs:
-        title = ref.get("title", "").replace("[", "\\[").replace("]", "\\]")
-        rel = ref.get("path", "")
-        link = rel if rel.startswith("../") else f"./{rel}"
-        parts = [f"`{ref['agent_id']}`"]
-        if ref.get("agent_type"):
-            parts.append(str(ref["agent_type"]))
-        parts.append("finished" if ref.get("finished") else "running")
-        lines.append(f"- [{title}]({link}) - {', '.join(parts)}")
-    lines.append("")
-    return lines
-
-
 # =============================================================================
 # Source adapter
 # =============================================================================
@@ -503,10 +441,9 @@ class AntigravitySource(ConversationSource):
     name = "antigravity-sessions"
     version = "2.0.0"
     spec_target = SPEC_TARGETS["antigravity"]
-    output_dir = OUTPUT_DIR
     session_type = "antigravity-session"
     subagent_type = "antigravity-subagent"
-    collection = COLLECTION
+    collection = "antigravity-sessions"
     list_default = "not-done"
     id_field = "session_id"
     preserved_note = "exports"
@@ -528,9 +465,9 @@ class AntigravitySource(ConversationSource):
         if data.get("repo"):
             head.append(f"repo: {data['repo']}")
         if data.get("run_status"):
-            head.append(_scalar_line("run_status", data["run_status"]))
+            head.append(scalar_line("run_status", data["run_status"]))
         if data.get("agent_name"):
-            head.append(_scalar_line("agent", data["agent_name"]))
+            head.append(scalar_line("agent", data["agent_name"]))
         usage = data.get("usage") or {}
         if any(usage.values()):
             head.append(
@@ -542,7 +479,7 @@ class AntigravitySource(ConversationSource):
         if data.get("errors"):
             head.append(f"step_errors: {data['errors']}")
         if child:
-            head.append(_scalar_line("parent_session_id", data["parent_session_id"]))
+            head.append(scalar_line("parent_session_id", data["parent_session_id"]))
             if data.get("spawn_depth") is not None:
                 head.append(f"spawn_depth: {data['spawn_depth']}")
         title = resolve_title(data, existing_fm)
@@ -554,24 +491,32 @@ class AntigravitySource(ConversationSource):
         head.append(title_line(title))
         head.extend(head_close(data.get("last_timestamp"), data["message_count"]))
 
-        body_extra = _subagent_index(data.get("subagents") or [])
-        body_extra += artifact_lines(data["session_id"])
+        body_extra = subagent_index(data.get("subagents") or [])
+        body_extra += artifact_lines(data["session_id"], self.brain_dir)
         default_status = "done" if child and data.get("finished") else None
         return self.assemble(
             head, body_extra, title, existing_fm, my_notes, data["messages"], default_status
         )
 
     # ---- discovery ----
-    @staticmethod
-    def conversations() -> dict[str, Path]:
+    @property
+    def brain_dir(self) -> Path:
+        """Where agy keeps one folder per conversation."""
+        return self.store / "brain"
+
+    @property
+    def summaries_db(self) -> Path:
+        return self.store / "conversation_summaries.db"
+
+    def conversations(self) -> dict[str, Path]:
         """``conversation_id -> transcript`` for every brain dir that has one."""
-        if not BRAIN_DIR.is_dir():
+        if not self.brain_dir.is_dir():
             return {}
         found = {}
-        for folder in sorted(BRAIN_DIR.iterdir()):
+        for folder in sorted(self.brain_dir.iterdir()):
             if folder.is_symlink() or not folder.is_dir():
                 continue
-            transcript = conversation_transcript(STORE, folder.name)
+            transcript = conversation_transcript(self.store, folder.name)
             if transcript is not None:
                 found[folder.name] = transcript
         return found
@@ -594,7 +539,9 @@ class AntigravitySource(ConversationSource):
             stats = JsonlStats()
             try:
                 revision = _revision(transcript, summary)
-                data = finish(parse_transcript(transcript, conversation_id, stats), summary)
+                data = finish(
+                    self.config, parse_transcript(transcript, conversation_id, stats), summary
+                )
             except (OSError, ValueError, UnicodeDecodeError) as exc:
                 print(f"Error parsing {transcript}: {exc}", file=sys.stderr)
                 failed.append(conversation_id)
@@ -618,56 +565,6 @@ class AntigravitySource(ConversationSource):
             parsed[conversation_id] = data
         return parsed, failed
 
-    @staticmethod
-    def _depth(conversation_id: str, parsed: dict[str, dict]) -> int:
-        seen = {conversation_id}
-        depth = 0
-        parent = parsed[conversation_id].get("parent_session_id")
-        while parent and parent in parsed and parent not in seen:
-            seen.add(parent)
-            depth += 1
-            parent = parsed[parent].get("parent_session_id")
-        return depth
-
-    def _safe_target(self, session_id: str, planned: Path, claimed: dict[Path, str]) -> Path:
-        holder = claimed.get(planned)
-        if holder is None and planned.exists():
-            try:
-                holder = read_frontmatter_head(planned).get(self.id_field)
-            except FrontmatterParseError:
-                holder = session_id  # export_one refuses it and records the finding
-        if holder is not None and holder != session_id:
-            digest = hashlib.sha256(session_id.encode()).hexdigest()[:16]
-            planned = planned.with_stem(planned.stem + "-" + digest)
-        return planned
-
-    def _plan_targets(self, parsed: dict[str, dict], order: list[str]) -> dict[str, Path]:
-        """Document path per conversation: an existing record's path, else the child
-        folder of the parent's document, else the canonical path."""
-        targets: dict[str, Path] = {}
-        claimed: dict[Path, str] = {}
-        for sid in order:
-            data = parsed[sid]
-            record = self.find_record(sid)
-            if record is not None:
-                targets[sid] = record.path
-                claimed[record.path] = sid
-                continue
-            parent = data.get("parent_session_id")
-            parent_doc = targets.get(parent) if parent else None
-            if parent and parent_doc is None:
-                parent_record = self.find_record(parent)
-                parent_doc = parent_record.path if parent_record else None
-            if parent_doc is not None:
-                planned = subagent_path(session_dir_of(parent_doc), self.short_id(sid))
-            else:
-                planned = self.output_path(
-                    sid, data["date"], data.get("project"), data.get("repo_subdir")
-                )
-            targets[sid] = self._safe_target(sid, planned, claimed)
-            claimed[targets[sid]] = sid
-        return targets
-
     def export_conversations(
         self,
         date_filter: float | None = None,
@@ -675,15 +572,15 @@ class AntigravitySource(ConversationSource):
         parsed: dict[str, dict] | None = None,
     ) -> int:
         if parsed is None:
-            parsed, _failed = self._parse(self.conversations(), read_summaries())
+            parsed, _failed = self._parse(self.conversations(), read_summaries(self.summaries_db))
         children: dict[str, list[str]] = {}
         for sid, data in parsed.items():
             parent = data.get("parent_session_id")
             if parent and parent != sid:
                 children.setdefault(parent, []).append(sid)
         # Parents before children, so a child lands in its parent's folder.
-        order = sorted(parsed, key=lambda sid: (self._depth(sid, parsed), sid))
-        targets = self._plan_targets(parsed, order)
+        order = sorted(parsed, key=lambda sid: (depth(sid, parsed), sid))
+        targets = plan_targets(self, parsed, order)
 
         exported = 0
         for sid in order:
@@ -694,9 +591,18 @@ class AntigravitySource(ConversationSource):
                 continue
             if kids:
                 data = dict(data)
-                refs = [_subagent_ref(kid, parsed[kid], targets[kid], targets[sid]) for kid in kids]
+                refs = [
+                    subagent_ref(
+                        kid,
+                        parsed[kid],
+                        targets[kid],
+                        targets[sid],
+                        agent_type=parsed[kid].get("agent_name"),
+                    )
+                    for kid in kids
+                ]
                 data["subagents"] = refs
-                data["source_revision"] = _parent_revision(data["source_revision"], refs)
+                data["source_revision"] = parent_revision(data["source_revision"], refs)
             if is_current(self.find_record(sid), data["source_revision"]):
                 continue
             payload = {key: value for key, value in data.items() if key != "_mtime"}
@@ -731,7 +637,7 @@ class AntigravitySource(ConversationSource):
         return family
 
     def export_target(self, session_id: str, transcript_path: str | None) -> Path:
-        transcript = conversation_transcript(STORE, session_id)
+        transcript = conversation_transcript(self.store, session_id)
         given = Path(transcript_path) if transcript_path else None
         if given is not None:
             if transcript_conversation_id(given) != session_id:
@@ -745,7 +651,7 @@ class AntigravitySource(ConversationSource):
                 transcript = given
         if transcript is None:
             raise ValueError(f"Antigravity transcript unavailable for {session_id}")
-        summaries = read_summaries()
+        summaries = read_summaries(self.summaries_db)
         transcripts = {
             sid: path
             for sid, path in self.conversations().items()
@@ -775,15 +681,15 @@ class AntigravitySource(ConversationSource):
     ) -> None:
         from ..resume import add_source_parser
 
-        add_source_parser(subparsers, common, "antigravity")
+        add_source_parser(subparsers, common, "antigravity", self.config)
 
     def run_export(self, args: argparse.Namespace) -> int:
-        if not STORE.is_dir():
-            print(f"Error: Antigravity app-data dir not found: {STORE}", file=sys.stderr)
+        if not self.store.is_dir():
+            print(f"Error: Antigravity app-data dir not found: {self.store}", file=sys.stderr)
             return 1
-        if not BRAIN_DIR.is_dir():
+        if not self.brain_dir.is_dir():
             # agy creates brain/ with the first conversation; until then there is nothing.
-            print(f"No conversations yet ({BRAIN_DIR} does not exist)")
+            print(f"No conversations yet ({self.brain_dir} does not exist)")
             return 0
         date_filter = None if args.all else args.since
         print(
@@ -791,23 +697,19 @@ class AntigravitySource(ConversationSource):
             if args.all
             else "Exporting conversations in the selected window..."
         )
-        parsed, failed = self._parse(self.conversations(), read_summaries(), date_filter)
+        summaries = read_summaries(self.summaries_db)
+        parsed, failed = self._parse(self.conversations(), summaries, date_filter)
         exported = self.export_conversations(date_filter, quiet=args.quiet, parsed=parsed)
-        print(f"\nExported {exported} conversations to {OUTPUT_DIR}")
+        print(f"\nExported {exported} conversations to {self.output_dir}")
         if failed:
             print(f"Error: {len(failed)} transcript(s) failed to parse", file=sys.stderr)
             return 1
         return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """The ``cairn antigravity`` parser, built without running a command."""
-    return cli.build_parser(AntigravitySource(), prog="cairn antigravity")
-
-
 def main() -> None:
     """Console entry point - drive the Antigravity source through the shared CLI."""
-    cli.run(AntigravitySource())
+    cli.run(AntigravitySource(get_config()))
 
 
 if __name__ == "__main__":

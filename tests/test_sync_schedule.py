@@ -73,9 +73,9 @@ class ScheduleFixture(StoreFixture):
         with (
             patch("cairn.routine.launchctl", self.launchctl),
             patch("cairn.routine.is_macos", return_value=macos),
-            patch("cairn.admin._current_crontab", side_effect=lambda: list(self.crontab)),
-            patch("cairn.admin._write_crontab", side_effect=self._write),
-            patch("cairn.admin._cairn_invocation", return_value=["/opt/cairn"]),
+            patch("cairn.schedule._current_crontab", side_effect=lambda: list(self.crontab)),
+            patch("cairn.schedule._write_crontab", side_effect=self._write),
+            patch("cairn.runtime.cairn_invocation", return_value=["/opt/cairn"]),
             redirect_stdout(out),
             redirect_stderr(err),
         ):
@@ -228,13 +228,13 @@ class TestCronBackend(ScheduleFixture):
 
     def test_crontab_read_failure_stops_install_with_a_code(self):
         with patch(
-            "cairn.admin._current_crontab",
+            "cairn.schedule._current_crontab",
             side_effect=ConfigError("`crontab -l` failed (exit 1): denied"),
         ):
             out, err = io.StringIO(), io.StringIO()
             with (
                 patch("cairn.routine.is_macos", return_value=False),
-                patch("cairn.admin._write_crontab", side_effect=self._write),
+                patch("cairn.schedule._write_crontab", side_effect=self._write),
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -367,7 +367,7 @@ class TestLaunchdBackend(ScheduleFixture):
         with (
             patch("cairn.routine.launchctl", self.launchctl),
             patch("cairn.routine.is_macos", return_value=True),
-            patch("cairn.admin._current_crontab", return_value=[]),
+            patch("cairn.schedule._current_crontab", return_value=[]),
             redirect_stdout(out_),
             redirect_stderr(err_),
         ):

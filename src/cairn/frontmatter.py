@@ -22,19 +22,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-# Fields preserved across re-syncs so manual edits survive: the tail fields are
-# re-emitted by preserved_tail(); ``title`` is preserved separately via
-# resolve_title() in each adapter's head. (Informational - not used as control flow.)
-PRESERVED_FIELDS = {
-    "comments",
-    "projects",
-    "status",
-    "tags",
-    "rating",
-    "title",
-    "links",
-    "owner",
-}
 PRESERVED_SECTION = "## My Notes"
 # The decisions table: preserved like My Notes, but only directly after it.
 DECISIONS_SECTION = "## Decisions"
@@ -42,7 +29,11 @@ DECISIONS_SECTION = "## Decisions"
 Span = tuple[int, int]
 
 _DOCUMENT_RE = re.compile(r"\A(---\n)(.*?)(\n---\n)(.*)\Z", re.DOTALL)
-_TAIL_KEYS = ("status:", "tags:", "rating:", "comments:", "projects:", "links:", "owner:")
+# The fields of the preserved tail of a head, in the order preserved_tail() writes them.
+# They survive a re-sync, so manual edits stay. ``title`` is preserved apart from them,
+# through resolve_title() in each adapter's head.
+TAIL_FIELDS = ("status", "tags", "rating", "comments", "projects", "links", "owner")
+_TAIL_KEYS = tuple(f"{name}:" for name in TAIL_FIELDS)
 
 
 class FrontmatterParseError(ValueError):
@@ -55,7 +46,7 @@ class FrontmatterParseError(ValueError):
     """
 
 
-def _escape_scalar(value: str) -> str:
+def escape_scalar(value: str) -> str:
     r"""Escape ``"`` as ``\"`` for a double-quoted frontmatter scalar.
 
     Quote-only (backslashes are left as-is) so it is the exact inverse of
@@ -67,7 +58,7 @@ def _escape_scalar(value: str) -> str:
 
 
 def _unescape_scalar(value: str) -> str:
-    r"""Reverse :func:`_escape_scalar` - collapse ``\"`` back to ``"``."""
+    r"""Reverse :func:`escape_scalar` - collapse ``\"`` back to ``"``."""
     return value.replace('\\"', '"')
 
 
@@ -190,10 +181,14 @@ def read_frontmatter_head(path: Path, limit: int = MAX_FRONTMATTER_BYTES) -> dic
     return parse_frontmatter("".join(parts))
 
 
-def extract_my_notes_section(
+def extract_annotations(
     content: str, *, conversation_heading: str | None = "## Conversation"
 ) -> str | None:
-    """Extract the '## My Notes' section from existing content.
+    """The preserved annotation block: My Notes, then ``## Decisions`` when it follows.
+
+    Each part is right-stripped and the two are joined by one blank line, so a
+    document rendered from this value (through :func:`notes_block`) gives the same
+    value again. Without a Decisions section the result is My Notes alone.
 
     A ``## `` heading inside a fenced code block does not end the section. A fence
     left open to the end of the file is treated as plain text instead: otherwise
@@ -203,21 +198,6 @@ def extract_my_notes_section(
     Chat sources stop before their conversation so transcript text cannot become
     annotations. Meetings pass ``None``: their native notes and summaries precede
     My Notes and may legitimately contain any heading, including Conversation.
-    """
-    lines = content.splitlines()
-    notes, _decisions = scan_annotations(lines, conversation_heading=conversation_heading)
-    return _section_text(lines, notes)
-
-
-def extract_annotations(
-    content: str, *, conversation_heading: str | None = "## Conversation"
-) -> str | None:
-    """The preserved annotation block: My Notes, then ``## Decisions`` when it follows.
-
-    Each part is right-stripped and the two are joined by one blank line, so a
-    document rendered from this value (through :func:`notes_block`) gives the same
-    value again. Without a Decisions section the result equals
-    :func:`extract_my_notes_section`.
     """
     lines = content.splitlines()
     notes, decisions = scan_annotations(lines, conversation_heading=conversation_heading)
@@ -243,7 +223,7 @@ def scan_annotations(
     never captured. It runs to the next ``## `` line outside a fence, or to the end.
     Each scan falls back to a scan without fences when a fence is left open.
     """
-    bare = [_bare_line(line) for line in lines]
+    bare = [bare_line(line) for line in lines]
     notes = _scan_my_notes(bare, track_fences=True, conversation_heading=conversation_heading)
     if notes == "unclosed":
         notes = _scan_my_notes(bare, track_fences=False, conversation_heading=conversation_heading)
@@ -260,12 +240,12 @@ def scan_annotations(
 
 
 _TURN_MARKER = "<!-- cairn:turn "
-_LINE_BREAKS = "\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+LINE_BREAKS = "\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 
 
-def _bare_line(line: str) -> str:
+def bare_line(line: str) -> str:
     """``line`` without the line break that ``splitlines(keepends=True)`` kept."""
-    return line.rstrip(_LINE_BREAKS)
+    return line.rstrip(LINE_BREAKS)
 
 
 def _fence_token(line: str) -> str | None:
@@ -336,6 +316,42 @@ def _turn_follows(lines: list[str], index: int) -> bool:
     return len(following) == 2 and following[0] == "" and following[1].startswith(_TURN_MARKER)
 
 
+def read_prefix(path: Path, heading: str | None) -> str:
+    """The text before the frame anchor, read line by line.
+
+    The anchor is the first ``heading`` line outside a fence that is followed by a
+    blank line and a turn marker, or that ends the file: the rule of
+    :func:`cairn.frames.locate`. The whole file when ``heading`` is ``None`` or no
+    anchor is found.
+    """
+    parts: list[str] = []
+    fence: str | None = None
+    anchor = -1  # index in ``parts`` of a candidate heading line
+    with path.open(encoding="utf-8", newline="") as handle:
+        for line in handle:
+            if anchor >= 0:
+                seen = len(parts) - anchor  # lines read since the heading
+                if seen == 1 and line == "\n":
+                    parts.append(line)
+                    continue
+                if seen == 2 and line.startswith(_TURN_MARKER):
+                    return "".join(parts[:anchor])
+                anchor = -1
+            bare = bare_line(line)
+            token = _fence_token(bare)
+            if token:
+                if fence is None:
+                    fence = token
+                elif token[0] == fence[0] and len(token) >= len(fence):
+                    fence = None
+            elif fence is None and heading is not None and line == heading + "\n":
+                anchor = len(parts)
+            parts.append(line)
+    if anchor >= 0 and len(parts) - anchor == 1:
+        return "".join(parts[:anchor])  # the heading ends the file
+    return "".join(parts)
+
+
 def resolve_title(
     data: Mapping[str, Any], existing_fm: dict | None, fallback: str | None = None
 ) -> str:
@@ -354,7 +370,19 @@ def title_line(title: str) -> str:
     spaces: a title is one frontmatter line, whatever the source put in it.
     """
     flat = " ".join(title.split())  # any line break or whitespace run becomes one space
-    return f'title: "{_escape_scalar(flat)}"'
+    return f'title: "{escape_scalar(flat)}"'
+
+
+_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def scalar_line(key: str, value: object, *, always_quote: bool = False) -> str:
+    """``key: value`` for a head field: double-quoted unless the value is a plain token
+    (and ``always_quote`` is false). A line break in the value becomes a space."""
+    text = str(value)
+    if not always_quote and _PLAIN_SCALAR.fullmatch(text):
+        return f"{key}: {text}"
+    return f'{key}: "{escape_scalar(text.replace(chr(10), " "))}"'
 
 
 def head_open(session_type: str, date: str, id_field: str, id_value: str) -> list[str]:
@@ -384,7 +412,7 @@ def _list_item(value: object) -> str:
     """A block-list item as written: bare, unless it starts with a quote, in which case
     it is quoted and escaped so that :func:`parse_frontmatter` reads it back unchanged."""
     text = str(value)
-    return f'"{_escape_scalar(text)}"' if text.startswith('"') else text
+    return f'"{escape_scalar(text)}"' if text.startswith('"') else text
 
 
 def preserved_tail(existing_fm: dict | None, default_status: str = "active") -> list[str]:
@@ -487,18 +515,22 @@ def notes_block(my_notes: str | None, preserved_note: str = "syncs") -> list[str
 
 __all__ = [
     "DECISIONS_SECTION",
-    "PRESERVED_FIELDS",
+    "LINE_BREAKS",
     "PRESERVED_SECTION",
+    "TAIL_FIELDS",
     "FrontmatterParseError",
+    "bare_line",
+    "escape_scalar",
     "extract_annotations",
-    "extract_my_notes_section",
     "head_close",
     "head_open",
     "notes_block",
     "parse_frontmatter",
     "preserved_tail",
+    "read_prefix",
     "resolve_title",
     "rewrite_preserved_tail",
+    "scalar_line",
     "scan_annotations",
     "title_line",
 ]

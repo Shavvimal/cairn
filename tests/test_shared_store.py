@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from cairn import config, decisions, recall, routine
-from cairn.frontmatter import extract_my_notes_section, parse_frontmatter
+from cairn.frontmatter import extract_annotations, parse_frontmatter
 from cairn.harnesses import get_harness
 from cairn.store import SCHEMA_VERSION, SessionStore, bounded_content
 
@@ -45,6 +45,21 @@ def _no_launchctl(*args, timeout=None):
     return subprocess.CompletedProcess(
         ["launchctl", *args], 113, "", "launchctl is disabled under the test fixture"
     )
+
+
+def table_rows(text: str, *, conversation_heading: str | None = "## Conversation") -> list:
+    """The rows of a document's Decisions section, ``[]`` when it has none. A table
+    problem fails the test that reads it."""
+    from cairn.decisions import parse_table
+    from cairn.frontmatter import scan_annotations
+
+    lines = text.splitlines(keepends=True)
+    _notes, section = scan_annotations(lines, conversation_heading=conversation_heading)
+    if section is None:
+        return []
+    rows, problems = parse_table(lines, section)
+    assert not problems, problems
+    return rows
 
 
 class StoreFixture(unittest.TestCase):
@@ -414,13 +429,13 @@ class TestSharedStore(StoreFixture):
 
     def test_notes_fences_and_unknown_activity_are_not_invented(self):
         notes = "## My Notes\n```md\n## Conversation\n```\nKeep this"
-        self.assertEqual(extract_my_notes_section(notes + "\n## Conversation\ntext"), notes)
-        self.assertIsNone(extract_my_notes_section("## Conversation\n## My Notes\nforged"))
+        self.assertEqual(extract_annotations(notes + "\n## Conversation\ntext"), notes)
+        self.assertIsNone(extract_annotations("## Conversation\n## My Notes\nforged"))
         # An unclosed fence must not swallow the conversation (and so duplicate it
         # on every export): fall back to ending the section at the next heading.
         unclosed = "## My Notes\n```python\nprint(1)"
         body = "\n## Conversation\n<!-- cairn:turn 5 -->\n### User\nhi\n"
-        self.assertEqual(extract_my_notes_section(unclosed + body), unclosed)
+        self.assertEqual(extract_annotations(unclosed + body), unclosed)
         path = self.codex / "rollout-no-time.jsonl"
         path.write_text(json.dumps({"type": "session_meta", "payload": {"id": "no-time"}}))
         self.run_cli("codex", "export", "--all")
@@ -429,13 +444,15 @@ class TestSharedStore(StoreFixture):
         self.assertEqual(json.loads(out), [])
 
     def test_meetings_remain_visible_with_unknown_message_counts(self):
-        from cairn.store import read_record
+        from cairn.store import record_from_frontmatter
 
         path = self.root / "meeting.md"
         path.write_text(
             "---\ntype: granola-meeting\nmeeting_id: meeting\ndate: 2026-03-28\n---\nNotes"
         )
-        record = read_record(path, "granola", "meeting_id", "granola-meeting")
+        record = record_from_frontmatter(
+            path, parse_frontmatter(path.read_text()), "granola", "meeting_id", "granola-meeting"
+        )
         self.assertIsNotNone(record)
         assert record is not None
         self.assertIsNone(record.user_messages)
@@ -553,7 +570,7 @@ class TestSharedStore(StoreFixture):
             _, err = process.communicate(timeout=10)
             self.assertEqual(process.returncode, 0, err)
         text = self.records()[0].path.read_text()
-        rows = decisions.parse(text)
+        rows = table_rows(text)
         self.assertEqual([r.number for r in rows], list(range(1, 9)))
         self.assertEqual(sorted(r.claim for r in rows), [f"claim-{n}" for n in range(8)])
         self.assertIn("native revision 7", text)

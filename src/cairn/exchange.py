@@ -28,12 +28,11 @@ import sys
 import time
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, field, fields
-from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import CairnConfig
 from .frontmatter import (
-    _TAIL_KEYS,
+    TAIL_FIELDS,
     FrontmatterParseError,
     extract_annotations,
     head_close,
@@ -47,17 +46,12 @@ from .frontmatter import (
 )
 from .paths import exchange_path, session_dir_of
 from .storage import atomic_write, document_lock, locked
+from .timeutil import now_iso
 
 EXCHANGE_TYPE = "agent-exchange"
 ROUNDS_HEADING = "## Rounds"
 _FORBIDDEN_HEAD_KEYS = ("source", "native_id")
-_TAIL_NAMES = tuple(key.rstrip(":") for key in _TAIL_KEYS)
 TITLE_PROMPT_CHARS = 60
-
-
-def now_iso() -> str:
-    """The current UTC time as an ISO-8601 string with second precision."""
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------------------
@@ -183,13 +177,6 @@ def _anchor(state: ThreadState) -> tuple[Path, str | None, bool] | None:
     return None
 
 
-def resolve_anchor(config: CairnConfig, state: ThreadState) -> Path | None:
-    """The folder the exchange document lives in: the recorded anchor, else the
-    caller session's folder, else the peer session's folder, else ``None``."""
-    found = _anchor(state)
-    return found[0] if found else None
-
-
 def document_owner(path: Path) -> str | None:
     """The ``thread_id`` of an existing exchange document (``""`` when it has none),
     or ``None`` when no file is there. An unparseable file raises ``ValueError``."""
@@ -246,7 +233,7 @@ def validate_head(lines: list[str]) -> None:
         key = line.split(":", 1)[0].strip()
         if key in _FORBIDDEN_HEAD_KEYS:
             raise ValueError(f"exchange head must not carry {key!r}")
-        if key.startswith(_TAIL_NAMES):
+        if key.startswith(TAIL_FIELDS):
             raise ValueError(f"exchange head key {key!r} collides with a preserved-tail key")
 
 
@@ -259,6 +246,24 @@ def _title_from(state: ThreadState) -> str:
     first = state.rounds[0].get("prompt", "") if state.rounds else ""
     words = " ".join(str(first).split())
     return f"{state.peer} round 1: {words[:TITLE_PROMPT_CHARS]}".rstrip()
+
+
+def billing_text(billing: dict) -> str:
+    """One line for a round's billing record: the route asked for and what agy did."""
+    parts = [f"route={billing.get('route')}"]
+    if billing.get("project"):
+        parts.append(f"project={billing['project']}")
+    observed = billing.get("observed") or {}
+    if observed.get("auth_method"):
+        parts.append(f"auth={observed['auth_method']}")
+    if observed.get("quota_project"):
+        parts.append(f"quota_project={observed['quota_project']}")
+    problem = billing.get("problem")
+    if problem:
+        parts.append(f"PROBLEM: {problem}")
+    elif observed and billing.get("route") == "gcp":
+        parts.append("verified")
+    return " ".join(parts)
 
 
 def _usage_text(usage: object) -> str:
@@ -295,8 +300,6 @@ def _round_lines(round_: dict) -> list[str]:
     ]
     billing = round_.get("billing")
     if isinstance(billing, dict):
-        from .invoke import billing_text
-
         lines.append(f"- billing: {billing_text(billing)}")
     files = round_.get("files_written")
     if isinstance(files, list):
@@ -460,13 +463,12 @@ __all__ = [
     "EXCHANGE_TYPE",
     "ROUNDS_HEADING",
     "ThreadState",
+    "billing_text",
     "document_owner",
     "exchange_destination",
     "exchange_document_path",
-    "now_iso",
     "peer_short_id",
     "render_exchange",
-    "resolve_anchor",
     "validate_head",
     "write_exchange",
 ]

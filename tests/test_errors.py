@@ -18,6 +18,16 @@ from unittest import mock
 from cairn import __main__ as dispatcher
 from cairn import config, errors, instructions, invoke
 
+# The only placeholders a verify argv of the registry may hold.
+PLACEHOLDERS = ("name", "thread_id", "peer", "harness")
+
+
+def exit_for(code: str, command: str | None = None) -> int:
+    """The exit the registry records for ``code`` (from ``command``, when it differs)."""
+    row = errors.entry(code)
+    return row.exit_by_command.get(command, row.exit) if command else row.exit
+
+
 REPO = Path(__file__).resolve().parents[1]
 DOC = REPO / "docs" / "error-codes.md"
 CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
@@ -108,7 +118,7 @@ class TestRegistry(unittest.TestCase):
         for row in errors.REGISTRY.values():
             for part in row.verify or ():
                 for name in re.findall(r"\{([a-z_]+)\}", part):
-                    self.assertIn(name, errors.PLACEHOLDERS, row.code)
+                    self.assertIn(name, PLACEHOLDERS, row.code)
 
     def test_verify_parses(self):
         """Each verify argv, placeholders filled, is accepted by the real parser."""
@@ -157,10 +167,10 @@ class TestRegistry(unittest.TestCase):
                 self.assertIsNone(code)
                 continue
             assert code is not None
-            self.assertEqual(errors.exit_for(code), exit_code, status)
-        self.assertEqual(errors.exit_for("INVOKE_BUSY"), invoke.EXIT_BUSY)
-        self.assertEqual(errors.exit_for("INVOKE_FAILED"), invoke.EXIT_FATAL)
-        self.assertEqual(errors.exit_for("INVOKE_USAGE"), invoke.EXIT_USAGE)
+            self.assertEqual(exit_for(code), exit_code, status)
+        self.assertEqual(exit_for("INVOKE_BUSY"), invoke.EXIT_BUSY)
+        self.assertEqual(exit_for("INVOKE_FAILED"), invoke.EXIT_FATAL)
+        self.assertEqual(exit_for("INVOKE_USAGE"), invoke.EXIT_USAGE)
         # Adoption decides these two terminal outcomes; EXIT_BY_OUTCOME has no row for them.
         for status in ("failed", "aborted", "unknown"):
             self.assertEqual(errors.outcome_code(status), "INVOKE_FAILED", status)
@@ -236,9 +246,9 @@ class TestHelpers(unittest.TestCase):
 
     def test_exit_by_command(self):
         for code in ("CONFIG_UNKNOWN_KEY", "CONFIG_INVALID", "CONFIG_NOT_FOUND"):
-            self.assertEqual(errors.exit_for(code, "routine"), 2)
-            self.assertEqual(errors.exit_for(code, "recall"), 1)
-            self.assertEqual(errors.exit_for(code), 1)
+            self.assertEqual(exit_for(code, "routine"), 2)
+            self.assertEqual(exit_for(code, "recall"), 1)
+            self.assertEqual(exit_for(code), 1)
 
     def test_finding_suffix(self):
         self.assertEqual(errors.finding("QMD_MISSING"), " [QMD_MISSING]")
@@ -394,7 +404,7 @@ class TestInvokeSite(unittest.TestCase):
         with (
             mock.patch.object(invoke, "get_config", return_value=cfg),
             mock.patch.object(
-                invoke, "Runner", side_effect=invoke.UsageError("--permission-mode is Claude-only")
+                invoke, "Runner", side_effect=invoke.UsageError("--fork needs --resume THREAD_ID")
             ),
         ):
             code, out, _ = self.run_invoke(["codex", "--json", "--prompt", "x"])

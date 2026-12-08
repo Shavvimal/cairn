@@ -23,6 +23,12 @@ class ProcessCleanupError(RuntimeError):
     """The child's process-group leader was not reaped within the bound after SIGKILL."""
 
 
+def as_text(value: str | bytes | None) -> str:
+    """The output of a child as text. Partial output from ``TimeoutExpired`` is bytes
+    even in text mode, and can be missing."""
+    return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
+
+
 def _signal_group(pgid: int, sig: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, sig)
@@ -40,13 +46,6 @@ def kill_group(process: subprocess.Popen[str], grace_s: float = KILL_GRACE_S) ->
     _signal_group(process.pid, signal.SIGKILL)
     with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(grace_s)
-
-
-def _text(value: str | bytes | None) -> str:
-    """Partial output from ``TimeoutExpired`` is bytes even in text mode."""
-    if isinstance(value, bytes):
-        return value.decode(errors="replace")
-    return value or ""
 
 
 def finish(process: subprocess.Popen[str], grace_s: float = KILL_GRACE_S) -> None:
@@ -100,7 +99,7 @@ def run_capped(
     try:
         out, err = process.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired as first:
-        out, err = _text(first.stdout), _text(first.stderr)
+        out, err = as_text(first.stdout), as_text(first.stderr)
         kill_group(process)
         # A descendant that escaped the group (setsid) can keep the pipes open, so
         # the final read is bounded too. Its exception carries everything read so
@@ -108,7 +107,7 @@ def run_capped(
         try:
             out, err = process.communicate(timeout=KILL_GRACE_S)
         except subprocess.TimeoutExpired as second:
-            out, err = _text(second.stdout) or out, _text(second.stderr) or err
+            out, err = as_text(second.stdout) or out, as_text(second.stderr) or err
         except (ValueError, OSError):
             pass
         finish(process)
@@ -122,4 +121,4 @@ def run_capped(
     return subprocess.CompletedProcess(list(command), process.returncode, out, err)
 
 
-__all__ = ["KILL_GRACE_S", "ProcessCleanupError", "finish", "kill_group", "run_capped"]
+__all__ = ["KILL_GRACE_S", "ProcessCleanupError", "as_text", "finish", "kill_group", "run_capped"]

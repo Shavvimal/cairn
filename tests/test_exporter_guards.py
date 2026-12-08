@@ -61,8 +61,8 @@ def _stats(**types: int) -> JsonlStats:
 class GuardFixture(StoreFixture):
     def source(self, name: str = "codex"):
         """An in-process source bound to this fixture's config (module reload)."""
-        module = importlib.reload(importlib.import_module(f"cairn.sources.{name}"))
-        return getattr(module, f"{name.title()}Source")()
+        module = importlib.import_module(f"cairn.sources.{name}")
+        return getattr(module, f"{name.title()}Source")(config.get_config())
 
     def output_dir(self, collection: str = "codex-sessions") -> Path:
         return config.get_config().output_dir(collection)
@@ -273,7 +273,9 @@ class TestAdapterGuards(GuardFixture):
         )
         self.source("codex")  # rebinds the module to this fixture's store
         mod = importlib.import_module("cairn.sources.codex")
-        self.assertIsNone(mod.parse_rollout(path))  # still replaying, written just now
+        self.assertIsNone(
+            mod.parse_rollout(config.get_config(), path)
+        )  # still replaying, written just now
         result = self.run_cli("codex", "export", "--all", check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("parser drift", result.stderr)

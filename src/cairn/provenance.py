@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import frontmatter as fm_mod
 from .digest_condense import INVOKE_PREAMBLE
-from .mutations import _bare_link
+from .mutations import bare_link
 from .registry import SOURCES
 from .schema import Message, SessionData
 from .store import messages_of
@@ -89,7 +89,7 @@ def derive(fm: dict, source: str) -> str:
     if owner_of(fm):
         return "agent"
     links = fm.get("links")
-    entries = [_bare_link(item) for item in links] if isinstance(links, list) else []
+    entries = [bare_link(item) for item in links] if isinstance(links, list) else []
     if any(entry.startswith("parent ") for entry in entries):
         return "agent"
     return "tool"

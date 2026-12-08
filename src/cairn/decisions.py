@@ -18,7 +18,7 @@ other marker exactly as written and classifies such a row as ``struck``. Readers
 struck rows by default, and also an unstruck row whose claim the withdrawal ledger
 (:mod:`cairn.withdrawals`) lists as withdrawn.
 
-Writes go through :func:`mutate_table`: under the document lock it parses the table,
+Writes go through :func:`apply`: under the document lock it parses the table,
 applies an edit to the rows, rewrites only the lines of changed rows, inserts new rows
 after the last one, and leaves every other byte of the file as it was. The bytes from
 the conversation anchor to the end of the file never change, so frame offsets and
@@ -34,25 +34,27 @@ import os
 import re
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
-from . import errors, withdrawals
-from .config import get_config
+from . import errors, frames, withdrawals
+from .citations import MIN_ID, STORED, is_input
 from .frontmatter import (
-    _LINE_BREAKS,
     DECISIONS_SECTION,
+    LINE_BREAKS,
     FrontmatterParseError,
-    _bare_line,
-    _fence_token,
+    bare_line,
     parse_frontmatter,
+    read_prefix,
     scan_annotations,
 )
+from .harnesses.claude import claude_project_dir_name
 from .mutations import FindFile, locate
-from .storage import atomic_write, document_lock, locked
+from .projects import project_root, repo_name_from_dir
+from .storage import ConcurrentChangeError, atomic_write, document_lock, locked
 
 if TYPE_CHECKING:
     from .config import CairnConfig
@@ -67,15 +69,6 @@ HEADING: Final = DECISIONS_SECTION
 HEADER: Final = "| # | claim | kind | confidence | since | revisit_by | source |"
 SEPARATOR: Final = "|---|-------|------|------------|-------|------------|--------|"
 SEPARATOR_RE: Final = re.compile(r"^\|(?:\s*:?-+:?\s*\|){7}$")
-CANONICAL_ROW_RE: Final = re.compile(
-    r"^\| (?P<n>[1-9][0-9]{0,8})"
-    r" \| (?P<claim>(?:[^|\\]|\\.)+)"
-    r" \| (?P<kind>decision|fact|commitment|hunch)"
-    r" \| (?P<confidence>high|medium|low)"
-    r" \| (?P<since>[0-9]{4}-[0-9]{2}-[0-9]{2})"
-    r" \| (?P<revisit_by>[0-9]{4}-[0-9]{2}-[0-9]{2})?"
-    r" \| (?P<source>(?:[^|\\]|\\.)*) \|$"
-)
 CELL_RE: Final = re.compile(r"\s*((?:[^|\\]|\\.)*?)\s*\|")
 # The struck claim is any text without ``~~``; it may start or end with one ``~``
 # (``Store files in ~`` renders as ``~~Store files in ~~~``, a claim of exactly ``~``
@@ -91,12 +84,9 @@ WITHDRAWN_RE: Final = re.compile(
 SOURCE_RE: Final = re.compile(
     r"^(?:supersedes #(?P<supersedes>[1-9][0-9]{0,8})(?![0-9]))?\s*(?P<rest>.*)$"
 )
-# A frame citation, ``[<source>:<shortid> f<N>]`` with N a 0-based frame ordinal. The
-# one definition of this grammar in the decisions code; every check below uses it.
-CITATION_RE: Final = re.compile(
-    r"\[(?:claude|codex|antigravity|cursor|granola):[A-Za-z0-9][A-Za-z0-9._-]* f(?:0|[1-9][0-9]*)\]"
-)
-_CITATIONS_RE: Final = re.compile(rf"^{CITATION_RE.pattern}(?: {CITATION_RE.pattern})*$")
+# The source cell holds frame citations, ``[<source>:<id> f<N>]``. Their format is in
+# :mod:`cairn.citations`: ``decide --source`` checks its input with ``is_input``, and a
+# row on disk is read with ``STORED``.
 # The source cell of a row that ``cairn claude memory import`` wrote:
 # ``memory:<label>/<stem>``. Only the importer writes it; ``decide --source`` keeps its
 # frame-citation rule, so a typed marker is refused there. It is not a citation.
@@ -113,8 +103,7 @@ _DATE_RE: Final = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _NUMBER_RE: Final = re.compile(r"^[1-9][0-9]{0,8}$")
 MAX_ROW_NUMBER: Final = 999_999_999
 # Every character str.splitlines() breaks a line at; a claim turns each into a space.
-_LINE_BREAKS_RE: Final = re.compile(f"[{re.escape(_LINE_BREAKS)}]")
-_TURN_PREFIX: Final = "<!-- cairn:turn "
+_LINE_BREAKS_RE: Final = re.compile(f"[{re.escape(LINE_BREAKS)}]")
 
 KINDS: Final = ("decision", "fact", "commitment", "hunch")
 CONFIDENCES: Final = ("high", "medium", "low")
@@ -205,7 +194,7 @@ class DecisionRow:
 
     @property
     def citations(self) -> list[str]:
-        return CITATION_RE.findall(self.source)
+        return [match[0] for match in STORED.finditer(self.source)]
 
     @property
     def memory(self) -> str | None:
@@ -260,27 +249,29 @@ def render_row(row: DecisionRow) -> str:
     return "| " + " | ".join(row.cells()) + " |"
 
 
-def render(rows: list[DecisionRow]) -> list[str]:
-    """The canonical table: header, separator and one line per row (no heading)."""
-    return [HEADER, SEPARATOR, *(render_row(row) for row in rows)]
-
-
 # --------------------------------------------------------------------------
 # Parsing
 # --------------------------------------------------------------------------
 
 
-def _cells(text: str) -> list[str] | None:
+def _cell_spans(text: str) -> list[tuple[int, int]] | None:
+    """The span of each cell's text in one stripped table line, or ``None`` when the
+    line is not a table row."""
     if len(text) < 2 or not text.startswith("|") or not text.endswith("|"):
         return None
-    cells, pos = [], 1
+    spans, pos = [], 1
     while pos < len(text):
         match = CELL_RE.match(text, pos)
         if match is None:
             return None
-        cells.append(match[1])
+        spans.append(match.span(1))
         pos = match.end()
-    return cells
+    return spans
+
+
+def _cells(text: str) -> list[str] | None:
+    spans = _cell_spans(text)
+    return None if spans is None else [text[start:end] for start, end in spans]
 
 
 def _real_date(value: str) -> bool:
@@ -352,7 +343,7 @@ def parse_table(lines: list[str], span: tuple[int, int]) -> tuple[list[DecisionR
     numbered: set[int] = set()
     expect = "header"
     for index in range(start + 1, end):
-        text = _bare_line(lines[index]).strip()
+        text = bare_line(lines[index]).strip()
         if not text:
             continue
         number = index + 1
@@ -394,22 +385,6 @@ def parse_table(lines: list[str], span: tuple[int, int]) -> tuple[list[DecisionR
     return kept, problems
 
 
-def parse(text: str, *, conversation_heading: str | None = _CONVERSATION) -> list[DecisionRow]:
-    """The rows of a document's Decisions section; ``[]`` when it has none.
-
-    Raises :class:`TableProblem` for the first problem, so a caller never acts on a
-    table it read only in part.
-    """
-    lines = text.splitlines(keepends=True)
-    _notes, section = scan_annotations(lines, conversation_heading=conversation_heading)
-    if section is None:
-        return []
-    rows, problems = parse_table(lines, section)
-    if problems:
-        raise TableProblem(problems[0].line, problems[0].reason)
-    return rows
-
-
 # --------------------------------------------------------------------------
 # Writing
 # --------------------------------------------------------------------------
@@ -418,7 +393,7 @@ Edit = Callable[[list[DecisionRow]], list[DecisionRow]]
 
 
 def _ending(line: str) -> str:
-    return line[len(_bare_line(line)) :]
+    return line[len(bare_line(line)) :]
 
 
 def rewrite(
@@ -462,14 +437,14 @@ def rewrite(
         return "".join(lines), new_rows
     if section is not None:
         start, end = section
-        last = max(i for i in range(start, end) if _bare_line(lines[i]).strip())
+        last = max(i for i in range(start, end) if bare_line(lines[i]).strip())
         if not _ending(lines[last]):
             lines[last] += newline
         lines[last + 1 : last + 1] = added
         return "".join(lines), new_rows
     start, end = notes
     position = end
-    while position > start + 1 and not _bare_line(lines[position - 1]).strip():
+    while position > start + 1 and not bare_line(lines[position - 1]).strip():
         position -= 1
     if not _ending(lines[position - 1]):
         lines[position - 1] += newline
@@ -561,31 +536,6 @@ def _identity(text: str, id_field: str, session_id: str) -> tuple[str, str | Non
     return str(native_id), fm.get("title") or None, fm.get("project") or None
 
 
-def mutate_table(
-    find_file: FindFile,
-    session_id: str,
-    edit: Edit,
-    *,
-    source: str,
-    conversation_heading: str | None = _CONVERSATION,
-    id_field: str = "session_id",
-    on_read: Callable[[str], None] | None = None,
-) -> bool:
-    """:func:`apply`, reduced to whether the write happened."""
-    return (
-        apply(
-            find_file,
-            session_id,
-            edit,
-            source=source,
-            conversation_heading=conversation_heading,
-            id_field=id_field,
-            on_read=on_read,
-        )
-        is not None
-    )
-
-
 # --------------------------------------------------------------------------
 # The decide and supersede verbs
 # --------------------------------------------------------------------------
@@ -622,11 +572,11 @@ def revisit_error(value: str, since: date) -> str | None:
 
 
 def citations_error(value: str) -> str | None:
-    if not value or _CITATIONS_RE.match(value):
+    if not value or is_input(value):
         return None
     return (
-        "--source must be frame citations like [claude:3f2a9c1e f12], "
-        f"separated by spaces, got '{value}'"
+        "--source must be frame citations like [claude:3f2a9c1e f12], with an id of at "
+        f"least {MIN_ID} characters, separated by spaces, got '{value}'"
     )
 
 
@@ -671,7 +621,7 @@ def cmd_decide(source: ConversationSource, session_id: str, args: argparse.Names
     owed: list[withdrawals.Unwithdrawal] = []
     hold = ExitStack()
     guarded = bool(withdrawals.normalise_claim(claim))  # no fingerprint for "!!!"
-    config = get_config() if guarded else None
+    config = source.config if guarded else None
 
     def check(number: int) -> None:
         if config is None:
@@ -803,7 +753,7 @@ def cmd_forget(source: ConversationSource, session_id: str, args: argparse.Names
     """
     number: int = args.number
     reason: str = args.reason
-    config = get_config()
+    config = source.config
     ledger = withdrawals.ledger_path(config)
     native: list[str] = []
     outcome: dict = {}
@@ -900,45 +850,9 @@ def cmd_forget(source: ConversationSource, session_id: str, args: argparse.Names
 # --------------------------------------------------------------------------
 
 
-def _read_prefix(path: Path, heading: str | None) -> str:
-    """The text before the frame anchor, read line by line.
-
-    The anchor is the first ``heading`` line outside a fence that is followed by a
-    blank line and a turn marker, or that ends the file: the rule of
-    :func:`cairn.frames.locate`. The whole file when ``heading`` is ``None`` or no
-    anchor is found.
-    """
-    parts: list[str] = []
-    fence: str | None = None
-    anchor = -1  # index in ``parts`` of a candidate heading line
-    with path.open(encoding="utf-8", newline="") as handle:
-        for line in handle:
-            if anchor >= 0:
-                seen = len(parts) - anchor  # lines read since the heading
-                if seen == 1 and line == "\n":
-                    parts.append(line)
-                    continue
-                if seen == 2 and line.startswith(_TURN_PREFIX):
-                    return "".join(parts[:anchor])
-                anchor = -1
-            bare = _bare_line(line)
-            token = _fence_token(bare)
-            if token:
-                if fence is None:
-                    fence = token
-                elif token[0] == fence[0] and len(token) >= len(fence):
-                    fence = None
-            elif fence is None and heading is not None and line == heading + "\n":
-                anchor = len(parts)
-            parts.append(line)
-    if anchor >= 0 and len(parts) - anchor == 1:
-        return "".join(parts[:anchor])  # the heading ends the file
-    return "".join(parts)
-
-
 def read_table(path: Path, heading: str | None) -> tuple[list[DecisionRow], list[Problem]]:
     """The rows of the document at ``path``, read only up to its frame anchor."""
-    lines = _read_prefix(path, heading).splitlines(keepends=True)
+    lines = read_prefix(path, heading).splitlines(keepends=True)
     _notes, section = scan_annotations(lines, conversation_heading=heading)
     if section is None:
         return [], []
@@ -1153,18 +1067,36 @@ def add_recall_parser(sub: argparse._SubParsersAction, session_sources: list[str
         help=f"only these sources; '{MEMORY_SOURCE}' is the project decisions documents",
     )
     cmd.add_argument("--json", action="store_true")
+    upgrade = sub.add_parser(
+        "upgrade-citations",
+        help=f"give stored citations with an id under {MIN_ID} characters the full session id",
+        description=(
+            f"A ## Decisions row written before decide --source required {MIN_ID} characters "
+            "can cite a session by a shorter id. This rewrites each such citation to the "
+            "full session id when it names exactly one session of the store and that "
+            "session holds the cited frame. Only the characters of the id change. A "
+            "citation that names no session, several, or a frame that the session does "
+            "not hold is listed and left as it is. A row that does not parse is not "
+            "checked: a warning names it (--json: problems). Exit 0, or 1 when a document "
+            "that holds an upgradable citation could not be upgraded; --dry-run exits the same."
+        ),
+    )
+    upgrade.add_argument("--dry-run", action="store_true", help="list the changes; write nothing")
+    upgrade.add_argument("--json", action="store_true")
 
 
-def _memory_here(cwd: str) -> tuple[Path, str | None]:
+def memory_label(config: CairnConfig, encoded: str) -> str | None:
+    """The label of the project decisions document for a Claude project directory
+    name, or ``None`` when the name gives no valid label."""
+    label = repo_name_from_dir(config, encoded).lstrip("-")
+    return label if MEMORY_LABEL_RE.fullmatch(label) else None
+
+
+def _memory_here(config: CairnConfig, cwd: str) -> tuple[Path, str | None]:
     """The git main checkout of ``cwd`` and the memory label `memory import` derives
     for it (``None`` when no label can be derived)."""
-    from .claude_memory import MemoryImportError, _label, claude_project_dir_name, project_root
-
     root = project_root(Path(cwd)).resolve()
-    try:
-        return root, _label(claude_project_dir_name(root))
-    except MemoryImportError:
-        return root, None
+    return root, memory_label(config, claude_project_dir_name(root))
 
 
 def _memory_match(
@@ -1195,7 +1127,7 @@ def run_recall(args: argparse.Namespace, store: SessionStore) -> int:
     project = args.project or (None if args.all_projects else os.getcwd())
     if project:
         memory = any(r.source == MEMORY_SOURCE for r in records)
-        here = _memory_here(project) if memory and not args.project else None
+        here = _memory_here(store.config, project) if memory and not args.project else None
         records = [
             r
             for r in records
@@ -1239,9 +1171,293 @@ def run_recall(args: argparse.Namespace, store: SessionStore) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------
+# Upgrade of stored citations
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CitationUpgrade:
+    """One stored citation whose id is under ``MIN_ID`` characters. ``new`` is the text
+    that replaces it, or ``None`` with the ``reason`` it stays as it is."""
+
+    record: SessionRecord
+    number: int
+    old: str
+    new: str | None
+    reason: str = ""
+
+
+class Outcome(NamedTuple):
+    """What the upgrade does with one short citation of a row."""
+
+    number: int  # the row
+    old: str  # the citation as the reader shows it
+    new: str | None  # its text with the full id, or None when it stays
+    reason: str = ""  # why it stays
+
+
+# (source, short id, frame number) -> the one session that the citation names.
+# A ValueError says why there is none: no session, several, or no such frame.
+Cited = Callable[[str, str, str], "SessionRecord"]
+
+
+def _decoded_cell(raw: str) -> tuple[str, list[int]]:
+    """The text that :func:``unescape_cell`` gives for a raw cell, and for each of its
+    characters the index in ``raw`` just after that character."""
+    text: list[str] = []
+    ends: list[int] = []
+    index = 0
+    while index < len(raw):
+        if raw[index] == "\\" and index + 1 < len(raw):
+            index += 1  # the backslash of an escape is not in the text
+        text.append(raw[index])
+        index += 1
+        ends.append(index)
+    return "".join(text), ends
+
+
+def _with_full_ids(raw: str, number: int, cited: Cited) -> tuple[str, list[Outcome]]:
+    """The raw source cell of row ``number`` with each short id that names exactly one
+    session made full, and the outcome of each short citation.
+
+    A citation is found in the unescaped text, as :attr:``DecisionRow.citations`` finds
+    it, so one that is written with an escape (``\\[claude:3f2a f1\\]``) is not missed.
+    The session id starts with the short id, so the change is an insert of the rest of
+    the id after its last character, and every escape in the cell stays.
+
+    The full id, not a longer start of it: a start that names one session today can
+    name two when the store grows, and the full id cannot."""
+    text, ends = _decoded_cell(raw)
+    outcomes: list[Outcome] = []
+    inserts: list[tuple[int, str]] = []
+    for match in STORED.finditer(text):
+        source, short = match["source"], match["id"]
+        if len(short) >= MIN_ID:
+            continue
+        old, new, reason = match[0], None, ""
+        try:
+            session = cited(source, short, match["ordinal"])
+        except ValueError as exc:
+            reason = str(exc)
+        else:
+            rest = session.session_id[len(short) :]
+            end = match.end("id") - match.start()
+            new = old[:end] + rest + old[end:]
+            fits = session.source == source and session.session_id.startswith(short)
+            if fits and is_input(new):
+                inserts.append((ends[match.end("id") - 1], rest))
+            else:  # a native id that is too short, or that the format cannot hold
+                new, reason = None, f"the id of {session.reference} cannot be cited"
+        outcomes.append(Outcome(number, old, new, reason))
+    for position, rest in reversed(inserts):
+        raw = raw[:position] + rest + raw[position:]
+    return raw, outcomes
+
+
+def plan_citation_upgrade(
+    text: str, heading: str | None, cited: Cited
+) -> tuple[str, list[Outcome], list[Problem]]:
+    """What the upgrade does to one document: the new text, the outcome of each short
+    citation, and the problems of the table. It reads and writes nothing.
+
+    Only the characters of an id change. The spacing of a row written by hand, its
+    escapes, a strike and its line break (or the lack of one at the end of the file)
+    stay as they are, because the row is not rendered again. With a table problem the
+    text comes back unchanged: no writer touches a table that does not parse.
+    """
+    lines = text.splitlines(keepends=True)
+    _notes, section = scan_annotations(lines, conversation_heading=heading)
+    if section is None:
+        return text, [], []
+    rows, problems = parse_table(lines, section)
+    outcomes: list[Outcome] = []
+    for row in rows:
+        line = lines[row.line - 1]
+        table = bare_line(line).strip()  # the text that parse_row read
+        spans = _cell_spans(table)
+        if spans is None or len(spans) != 7:  # parse_row took this line, so it is a row
+            raise DecisionError(f"row #{row.number} does not hold seven cells")
+        offset = line.index(table)
+        start, end = (offset + position for position in spans[6])
+        cell, found = _with_full_ids(line[start:end], row.number, cited)
+        outcomes.extend(found)
+        lines[row.line - 1] = line[:start] + cell + line[end:]
+    if problems or all(outcome.new is None for outcome in outcomes):
+        return text, outcomes, problems
+    return "".join(lines), outcomes, problems
+
+
+class _CitedSessions:
+    """The :data:``Cited`` of a store. A short id is made full only when it names one
+    session and that session holds the cited frame: a short id whose own session is
+    gone can match one other session by chance, and the frame number tells them apart
+    when that session is shorter.
+
+    The frame count of a session is kept until :meth:``forget``, so one pass over one
+    document reads each cited session once. The upgrade calls it before each pass: a
+    count from an earlier document must not refuse a citation, and a count from before
+    the lock must not decide a write."""
+
+    def __init__(self, store: SessionStore, sessions: list[SessionRecord]) -> None:
+        self._store = store
+        self._sessions = sessions
+        self._frame_counts: dict[Path, int] = {}
+
+    def forget(self) -> None:
+        self._frame_counts.clear()
+
+    def __call__(self, source: str, short: str, ordinal: str) -> SessionRecord:
+        session = self._store.resolve(f"{source}:{short}", self._sessions)  # none, several
+        if session.path not in self._frame_counts:
+            try:
+                _anchor, found = frames.locate(frames.read_text(session.path))
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ValueError(f"cannot read {session.reference}: {exc}") from exc
+            except ValueError as exc:  # a legacy or a corrupt export has no frames
+                raise ValueError(f"{session.reference} has no frames to cite: {exc}") from exc
+            self._frame_counts[session.path] = len(found)
+        count = self._frame_counts[session.path]
+        # A frame number is text here. One with more digits than the count is past it,
+        # and int() refuses a number of several thousand digits.
+        if len(ordinal) > len(str(count)) or int(ordinal) >= count:
+            shown = ordinal if len(ordinal) <= 12 else f"{ordinal[:12]}..."
+            raise ValueError(f"{session.reference} has no frame {shown}")
+        return session
+
+
+def _upgrade_document(
+    record: SessionRecord, cited: _CitedSessions, *, write: bool
+) -> tuple[list[Outcome], list[Problem]]:
+    """The outcomes for one document, and the problems of its table. Raises when the
+    document holds an upgradable citation and cannot be upgraded: :class:``TableProblem``
+    for a table that does not parse, ``OSError`` or ``UnicodeDecodeError`` for a file that
+    cannot be read, and :class:``~cairn.storage.ConcurrentChangeError`` for one that
+    changed during the write.
+
+    A problem comes back when no row that parses holds an upgradable citation. The table
+    reader leaves out a row that does not parse, so a short citation in it is in no
+    outcome: the caller names the problem, or the store would look clean.
+
+    The first read is the prefix that the table reader reads, without a lock: most
+    documents hold no short citation. A document that needs a write is read again
+    whole, under its lock in a real run, and the outcomes come from that second read,
+    with the frame counts read again after the lock is taken. So the report names what
+    was written, and a dry run fails on the documents that a real run cannot read or
+    parse. Only the write itself can still fail later.
+    """
+    heading = _HEADINGS.get(record.source, _CONVERSATION)
+    path = record.path
+    cited.forget()  # a count from an earlier document can be old: the session can grow
+    _text, outcomes, problems = plan_citation_upgrade(read_prefix(path, heading), heading, cited)
+    if all(outcome.new is None for outcome in outcomes):
+        return outcomes, problems
+    with locked(document_lock(path)) if write else nullcontext():
+        cited.forget()  # a count from before the lock must not decide this write
+        # Keep CRLF and every other byte exactly: frame lengths count them.
+        with path.open(encoding="utf-8", newline="") as handle:
+            text = handle.read()
+        new_text, outcomes, problems = plan_citation_upgrade(text, heading, cited)
+        if problems and any(outcome.new is not None for outcome in outcomes):
+            raise TableProblem(problems[0].line, problems[0].reason)
+        if write and new_text != text:
+            atomic_write(path, new_text, check_unchanged=True, expected=text.encode("utf-8"))
+    return outcomes, problems
+
+
+def upgrade_citations(
+    store: SessionStore, *, write: bool
+) -> tuple[list[CitationUpgrade], dict[Path, str], list[tuple[Path, Problem]]]:
+    """Give each stored citation with an id under ``MIN_ID`` characters the full session id.
+
+    A row written before ``decide --source`` required ``MIN_ID`` characters can hold a
+    shorter id, which ``cairn recall verify`` calls malformed. Such a citation changes
+    only when it names exactly one session of the store and that session holds the
+    cited frame, and only the characters of the id change
+    (:func:``plan_citation_upgrade``). A citation that does not is reported and left:
+    :data:``cairn.citations.STORED`` still reads it.
+
+    ``write=False`` reads and reports only. Returns the outcome of each short citation
+    of the documents that could be upgraded, for each document that holds an
+    upgradable citation and could not be, the reason, and each table problem of the
+    other documents: a row that does not parse was not checked for a short citation.
+    It prints nothing itself. The store can warn about a document that it skips (one
+    that is not UTF-8, for example): such a document is no record, so it is in no part
+    of the result.
+    """
+    sessions = store.records(persist=write)
+    cited = _CitedSessions(store, sessions)
+    found: list[CitationUpgrade] = []
+    failed: dict[Path, str] = {}
+    unread: list[tuple[Path, Problem]] = []
+    for record in [*sessions, *memory_records(store.config)]:
+        try:
+            outcomes, problems = _upgrade_document(record, cited, write=write)
+        except TableProblem as exc:
+            failed[record.path] = f"cannot parse ## Decisions: {exc}"
+        except ConcurrentChangeError:
+            failed[record.path] = "the file changed during the write"
+        except (OSError, UnicodeDecodeError) as exc:
+            failed[record.path] = str(exc)
+        else:
+            found.extend(CitationUpgrade(record, *outcome) for outcome in outcomes)
+            unread.extend((record.path, problem) for problem in problems)
+    return found, failed, unread
+
+
+def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
+    """``cairn recall upgrade-citations``: list each short citation and its outcome."""
+    found, failed, unread = upgrade_citations(store, write=not args.dry_run)
+    changed = [upgrade for upgrade in found if upgrade.new is not None]
+    left = [upgrade for upgrade in found if upgrade.new is None]
+    for path, reason in failed.items():
+        print(f"Error: {path}: {reason}", file=sys.stderr)
+    for path, problem in unread:  # the line of ``recall decisions``, and what it means here
+        print(
+            f"Warning: {path}: line {problem.line}: {problem.reason} "
+            "(not checked for short citations)",
+            file=sys.stderr,
+        )
+
+    def entry(upgrade: CitationUpgrade) -> dict:
+        return {
+            "ref": f"{upgrade.record.reference}#{upgrade.number}",
+            "path": str(upgrade.record.path),
+            "old": upgrade.old,
+            "new": upgrade.new,
+            "reason": upgrade.reason or None,
+        }
+
+    if args.json:
+        data = {
+            "dry_run": bool(args.dry_run),
+            "min_id": MIN_ID,
+            "upgraded": [entry(upgrade) for upgrade in changed],
+            "left": [entry(upgrade) for upgrade in left],
+            "failed": [{"path": str(path), "reason": reason} for path, reason in failed.items()],
+            "problems": [
+                {"path": str(path), "line": problem.line, "reason": problem.reason}
+                for path, problem in unread
+            ],
+        }
+        print(json.dumps(data, indent=2))
+        return 1 if failed else 0
+    for upgrade in found:
+        ref = f"{shown_ref(upgrade.record.source, upgrade.record.session_id)}#{upgrade.number}"
+        if upgrade.new is None:
+            print(f"{ref}  {upgrade.old}  left: {upgrade.reason}")
+        else:
+            print(f"{ref}  {upgrade.old} -> {upgrade.new}")
+    documents = len({upgrade.record.path for upgrade in changed})
+    verb = "to upgrade" if args.dry_run else "upgraded"
+    print(
+        f"{len(changed)} citations {verb} in {documents} documents, "
+        f"{len(left)} left as they are, {len(failed)} documents failed"
+    )
+    return 1 if failed else 0
+
+
 __all__ = [
-    "CANONICAL_ROW_RE",
-    "CITATION_RE",
     "CONFIDENCES",
     "HEADER",
     "HEADING",
@@ -1265,14 +1481,12 @@ __all__ = [
     "full_ref",
     "memory_directory",
     "memory_document",
+    "memory_label",
     "memory_records",
-    "mutate_table",
     "overdue_rows",
-    "parse",
     "parse_row",
     "parse_table",
     "read_table",
-    "render",
     "render_row",
     "rewrite",
     "row_json",

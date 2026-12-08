@@ -9,7 +9,8 @@ the same catalog. They resolve the project from different inputs:
   via :func:`project_from_folder_path`.
 
 The catalog (project groups, repo descriptions) and the machine-specific path
-prefixes are configuration, not code - they come from :mod:`cairn.config`.
+prefixes are configuration, not code: each function takes the
+:class:`cairn.config.CairnConfig` that it reads them from.
 :func:`repo_subdir_from_name` maps a grouped repo name to its catalog subfolder
 and is identical for every source.
 """
@@ -17,10 +18,43 @@ and is identical for every source.
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from .config import get_config
+if TYPE_CHECKING:
+    from .config import CairnConfig
+
+
+def project_root(cwd: Path) -> Path:
+    """The project root Claude Code names the memory directory after.
+
+    The main checkout of the git repository that holds ``cwd`` (a linked worktree
+    resolves to it through ``--git-common-dir``), else the repository top level, else
+    ``cwd`` when git is absent or ``cwd`` is not in a repository.
+    """
+
+    def git(*argv: str) -> str | None:
+        try:
+            done = subprocess.run(
+                ["git", *argv],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = done.stdout.strip()
+        return out if done.returncode == 0 and out else None
+
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is not None and Path(common).name == ".git":
+        return Path(common).parent
+    top = git("rev-parse", "--show-toplevel")
+    return Path(top) if top is not None else cwd
 
 
 def _strip_prefix(name: str, prefixes: tuple[str, ...]) -> str:
@@ -31,7 +65,7 @@ def _strip_prefix(name: str, prefixes: tuple[str, ...]) -> str:
     return name
 
 
-def repo_subdir_from_name(project_group: str, repo_name: str) -> str | None:
+def repo_subdir_from_name(config: CairnConfig, project_group: str, repo_name: str) -> str | None:
     """Derive the repo subdirectory from a repo name within a project group.
 
     Strips known group prefixes (and their ``-worktrees-`` variants), then matches
@@ -42,12 +76,11 @@ def repo_subdir_from_name(project_group: str, repo_name: str) -> str | None:
          'superset-worktrees-daemons-you-eng-1088-foo' → 'daemons'
          'context' → None (no catalog entry)
     """
-    cfg = get_config()
-    catalog = cfg.repo_catalog.get(project_group)
+    catalog = config.repo_catalog.get(project_group)
     if not catalog:
         return None
 
-    group_names = [p for p in cfg.project_groups if cfg.project_groups[p] == project_group]
+    group_names = [p for p in config.project_groups if config.project_groups[p] == project_group]
     prefixes = tuple(
         sorted(
             [f"{p}-" for p in group_names] + [f"{p}-worktrees-" for p in group_names],
@@ -63,16 +96,16 @@ def repo_subdir_from_name(project_group: str, repo_name: str) -> str | None:
     return None
 
 
-def repo_name_from_dir(encoded_dir: str) -> str:
+def repo_name_from_dir(config: CairnConfig, encoded_dir: str) -> str:
     """Derive the ungrouped repo/dir name from an encoded project dir name.
 
     e.g. '-Users-you-Code-your-product-api' -> 'your-product-api'
          '-Users-you--superset-worktrees-api-ci' -> 'superset-worktrees-api-ci'
     """
-    return _strip_prefix(encoded_dir, get_config().home_slug_prefixes) or encoded_dir
+    return _strip_prefix(encoded_dir, config.home_slug_prefixes) or encoded_dir
 
 
-def project_name_from_dir(encoded_dir: str) -> str:
+def project_name_from_dir(config: CairnConfig, encoded_dir: str) -> str:
     """Derive a human-readable project folder name from an encoded project dir name.
 
     Groups worktrees under their root project using the configured project groups.
@@ -82,15 +115,16 @@ def project_name_from_dir(encoded_dir: str) -> str:
          '-Users-you--superset-worktrees-api-ci' -> 'your-product'
          '-Users-you-Code-context' -> 'context'
     """
-    cfg = get_config()
-    name = _strip_prefix(encoded_dir, cfg.home_slug_prefixes)
-    for prefix in sorted(cfg.project_groups, key=len, reverse=True):
+    name = _strip_prefix(encoded_dir, config.home_slug_prefixes)
+    for prefix in sorted(config.project_groups, key=len, reverse=True):
         if name.startswith(prefix):
-            return cfg.project_groups[prefix]
+            return config.project_groups[prefix]
     return name or encoded_dir
 
 
-def project_from_folder_path(folder_path: str) -> tuple[str | None, str | None]:
+def project_from_folder_path(
+    config: CairnConfig, folder_path: str
+) -> tuple[str | None, str | None]:
     """Derive (project_group, repo_subdir) from a real folder path.
 
     e.g. '~/Code/your-product/api' → ('your-product', 'api')
@@ -98,24 +132,23 @@ def project_from_folder_path(folder_path: str) -> tuple[str | None, str | None]:
          '~/Code/your-product/worktrees/api/branch' → ('your-product', 'api')
          '~/.superset/worktrees/api/branch' → ('your-product', 'api')
     """
-    cfg = get_config()
 
     # Superset terminal worktrees live outside Code/ under a flat layout:
     # <superset_prefix>/<repo>/<branch...>. Which project they belong to is
     # config-driven (not hardcoded): the conventional project_groups key
     # "superset-worktrees" names the group. Absent that mapping we don't guess.
-    superset_prefix = f"{cfg.superset_prefix}/"
+    superset_prefix = f"{config.superset_prefix}/"
     if folder_path.startswith(superset_prefix):
-        group = cfg.project_groups.get("superset-worktrees")
+        group = config.project_groups.get("superset-worktrees")
         if group is None:
             return None, None
         relative = folder_path[len(superset_prefix) :].rstrip("/").split("/")
-        catalog = cfg.repo_catalog.get(group)
+        catalog = config.repo_catalog.get(group)
         if catalog and relative and relative[0] in catalog:
             return group, relative[0]
         return group, None
 
-    code_prefix = f"{cfg.code_prefix}/"
+    code_prefix = f"{config.code_prefix}/"
     if not folder_path.startswith(code_prefix):
         return None, None
 
@@ -125,8 +158,8 @@ def project_from_folder_path(folder_path: str) -> tuple[str | None, str | None]:
     if not parts:
         return None, None
 
-    project_group = cfg.project_groups.get(parts[0], parts[0])
-    catalog = cfg.repo_catalog.get(project_group)
+    project_group = config.project_groups.get(parts[0], parts[0])
+    catalog = config.repo_catalog.get(project_group)
     if not catalog:
         return project_group, None
 
@@ -141,7 +174,9 @@ def project_from_folder_path(folder_path: str) -> tuple[str | None, str | None]:
     return project_group, None
 
 
-def project_from_file_uris(file_uris: list[str]) -> tuple[str | None, str | None]:
+def project_from_file_uris(
+    config: CairnConfig, file_uris: list[str]
+) -> tuple[str | None, str | None]:
     """Fallback: extract project from file URIs by finding their common path."""
     paths = []
     for uri in file_uris:
@@ -154,7 +189,7 @@ def project_from_file_uris(file_uris: list[str]) -> tuple[str | None, str | None
         return None, None
 
     common = str(Path(paths[0]).parent) if len(paths) == 1 else os.path.commonpath(paths)
-    return project_from_folder_path(common)
+    return project_from_folder_path(config, common)
 
 
 def repo_label(project: str | None, repo_subdir: str | None) -> str | None:
@@ -170,6 +205,7 @@ __all__ = [
     "project_from_file_uris",
     "project_from_folder_path",
     "project_name_from_dir",
+    "project_root",
     "repo_label",
     "repo_name_from_dir",
     "repo_subdir_from_name",

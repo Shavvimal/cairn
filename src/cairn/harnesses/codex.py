@@ -7,8 +7,13 @@ import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import Event, InvokeRequest, SessionEvent, decode_event
-from .codex_models import check_codex_invocation, load_codex_model_catalog, models_cache_path
+from .base import Event, InvokeRequest, SessionEvent, clip, decode_event
+from .codex_models import (
+    check_codex_invocation,
+    codex_home,
+    load_codex_model_catalog,
+    models_cache_path,
+)
 
 # Shared profile -> Codex sandbox mode. Every run also gets approval_policy="never",
 # so no approval prompt can stall a headless run.
@@ -35,11 +40,6 @@ PROFILE_FORBIDDEN_KEYS = frozenset(
     }
 )
 _PROGRESS_ITEMS = ("mcp_tool_call", "web_search", "collab_tool_call")
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def _sandbox_mode(profile: str, native: tuple[str, ...]) -> str:
@@ -123,7 +123,7 @@ def _codex_item_events(event_type: str, item: dict) -> list[Event]:
             return [Event("notice", text=str(item.get("message") or ""), raw_type=raw)]
         return []
     if item_type == "command_execution":
-        command = _clip(str(item.get("command") or ""), 200)
+        command = clip(str(item.get("command") or ""), 200)
         if event_type == "item.started":
             return [Event("progress", text=f"run: {command}", raw_type=raw)]
         if completed:
@@ -140,7 +140,7 @@ def _codex_item_events(event_type: str, item: dict) -> list[Event]:
             for change in changes
             if isinstance(change, dict)
         ]
-        return [Event("progress", text=f"edit: {_clip(', '.join(parts), 200)}", raw_type=raw)]
+        return [Event("progress", text=f"edit: {clip(', '.join(parts), 200)}", raw_type=raw)]
     if item_type == "todo_list":
         if event_type not in ("item.updated", "item.completed"):
             return []
@@ -156,7 +156,7 @@ def _codex_item_events(event_type: str, item: dict) -> list[Event]:
         return [
             Event(
                 "progress",
-                text=f"thinking: {_clip(str(item.get('text') or ''), 200)}",
+                text=f"thinking: {clip(str(item.get('text') or ''), 200)}",
                 raw_type=raw,
             )
         ]
@@ -167,7 +167,7 @@ def _codex_item_events(event_type: str, item: dict) -> list[Event]:
         server = item.get("server")
         if server:
             detail = f"{server}.{detail}"
-        return [Event("progress", text=f"{item_type}: {_clip(str(detail), 200)}", raw_type=raw)]
+        return [Event("progress", text=f"{item_type}: {clip(str(detail), 200)}", raw_type=raw)]
     return []
 
 
@@ -276,9 +276,9 @@ class Codex:
         try:
             data = json.loads(line)
         except ValueError:
-            return [Event("notice", text=f"non-JSON stdout: {_clip(line, 500)}")]
+            return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         if not isinstance(data, dict):
-            return [Event("notice", text=f"non-JSON stdout: {_clip(line, 500)}")]
+            return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         event_type = str(data.get("type") or "")
         if event_type == "thread.started":
             return [Event("thread_started", thread_id=data.get("thread_id"), raw_type=event_type)]
@@ -330,7 +330,7 @@ class Codex:
 
     def plugin_enabled(self, cwd: str) -> bool:
         """Conservative guard for our user-level fallback after disable/removal."""
-        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        home = codex_home()
         enabled = False
         layers = [
             home / "config.toml",

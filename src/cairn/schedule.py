@@ -9,7 +9,8 @@ and ``ionice``. ``cron.backend: "cron"`` keeps cron on macOS, where the priority
 prefix is ``taskpolicy -b``.
 
 Every ``launchctl`` call goes through :func:`cairn.routine.launchctl` and every
-crontab read or write through :mod:`cairn.admin`, which the tests replace. The
+crontab read or write through :func:`_current_crontab` and :func:`_write_crontab`;
+the tests replace all three. The
 reader :func:`inspect` serves ``cairn cron status`` and the doctor's ``sync
 schedule`` group.
 """
@@ -24,12 +25,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import routine
+from . import routine, runtime
 from .config import SYNC_LABEL_PREFIX, CairnConfig, ConfigError
 from .qmd import read_embed_stamp, read_owed
 from .storage import atomic_write
 
-JOB_NAMES = ("light", "nightly")
 LAUNCHD_HINT = "set cron.backend to \"cron\", or use a schedule of the form 'M * * * *'"
 _MODE_FLAGS = {"--hook": "hook", "--light": "light", "--nightly": "nightly", "--cron": "cron"}
 
@@ -120,10 +120,6 @@ def describe_schedule(expr: str) -> str:
     return expr
 
 
-def log_file(config: CairnConfig) -> Path:
-    return config.data_root / "logs" / "context-sync.log"
-
-
 def plist_path(job: Job) -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{job.label}.plist"
 
@@ -141,7 +137,7 @@ def render_plist(
     config: CairnConfig, job: Job, environment: dict[str, str], invocation: list[str]
 ) -> bytes:
     """The LaunchAgent plist for ``job`` (``plistlib`` escapes the XML)."""
-    log = str(log_file(config))
+    log = str(runtime.sync_log(config))
     payload: dict[str, object] = {
         "EnvironmentVariables": environment,
         "Label": job.label,
@@ -188,7 +184,7 @@ def crontab_line(
         "sync",
         f"--{job.mode}",
     ]
-    command = f"{shlex.join(argv)} >> {shlex.quote(str(log_file(config)))} 2>&1"
+    command = f"{shlex.join(argv)} >> {shlex.quote(str(runtime.sync_log(config)))} 2>&1"
     # Cron interprets percent signs even inside shell quotes. A stable comment
     # identifies our entry even when the executable itself needs shell quoting.
     command = command.replace("%", r"\%")
@@ -226,12 +222,8 @@ def _line_schedule(line: str) -> str:
     return " ".join(line.split()[:5])
 
 
-def _domain() -> str:
-    return routine._domain()
-
-
 def _bootout(label: str) -> bool:
-    return routine.launchctl("bootout", f"{_domain()}/{label}").returncode == 0
+    return routine.launchctl("bootout", f"{routine.launchd_domain()}/{label}").returncode == 0
 
 
 def _unload(label: str) -> tuple[bool, bool]:
@@ -264,21 +256,54 @@ def _loaded(label: str) -> bool | None:
     """Whether launchd knows ``label``; ``None`` when the probe did not answer."""
     try:
         probe = routine.launchctl(
-            "print", f"{_domain()}/{label}", timeout=routine.LAUNCHCTL_PROBE_S
+            "print", f"{routine.launchd_domain()}/{label}", timeout=routine.LAUNCHCTL_PROBE_S
         )
     except subprocess.TimeoutExpired:
         return None
     return probe.returncode == 0
 
 
+_CRON_TAG = "cairn sync"  # substring used to find/replace our line idempotently
+
+
+def _current_crontab() -> list[str]:
+    """The user's current crontab lines, or ``[]`` when they simply have no crontab.
+
+    ``crontab -l`` exits non-zero both when no crontab exists yet (benign) and on
+    real failures (crontab not installed, permission denied). We treat only the
+    well-known "no crontab" case as empty and surface anything else loudly - a
+    swallowed read error would let install clobber entries or make uninstall falsely
+    report "nothing to remove".
+    """
+    try:
+        result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    except FileNotFoundError as e:
+        raise ConfigError("`crontab` command not found; cannot manage cron entries.") from e
+    if result.returncode == 0:
+        return result.stdout.strip().split("\n") if result.stdout.strip() else []
+    if "no crontab" in result.stderr.lower():
+        return []
+    raise ConfigError(
+        f"`crontab -l` failed (exit {result.returncode}): "
+        f"{result.stderr.strip() or 'unknown error'}"
+    )
+
+
+def _write_crontab(lines: list[str]) -> None:
+    subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
+
+
+def _without_cairn_lines(lines: list[str]) -> list[str]:
+    """Drop any prior cairn/context-sync cron line so re-running is idempotent."""
+    return [ln for ln in lines if _CRON_TAG not in ln and "context_sync.py" not in ln]
+
+
 def _remove_crontab_lines(current: list[str]) -> list[str]:
     """Write the crontab without cairn lines; return the removed lines."""
-    from . import admin
-
-    remaining = admin._without_cairn_lines(current)
+    remaining = _without_cairn_lines(current)
     removed = [line for line in current if line not in remaining]
     if removed:
-        admin._write_crontab(remaining)
+        _write_crontab(remaining)
     return removed
 
 
@@ -289,14 +314,12 @@ def _legacy_note(removed: list[str], config: CairnConfig) -> None:
 
 def install(config: CairnConfig) -> int:
     """Install the configured jobs for the chosen backend; remove what it does not use."""
-    from . import admin
-
     chosen = backend(config)
     wanted = jobs(config)
     environment = routine.environment_block(config)
-    invocation = routine.cairn_invocation()
-    current = admin._current_crontab()  # a read failure stops install before any write
-    log = log_file(config)
+    invocation = runtime.cairn_invocation()
+    current = _current_crontab()  # a read failure stops install before any write
+    log = runtime.sync_log(config)
     log.parent.mkdir(parents=True, exist_ok=True)
     if chosen == "launchd":
         rendered = {job: render_plist(config, job, environment, invocation) for job in wanted}
@@ -311,7 +334,7 @@ def install(config: CairnConfig) -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             _bootout(job.label)  # not loaded is fine: re-install replaces
             atomic_write(path, rendered[job].decode("utf-8"))
-            result = routine.launchctl("bootstrap", _domain(), str(path))
+            result = routine.launchctl("bootstrap", routine.launchd_domain(), str(path))
             if result.returncode != 0:
                 print(
                     f"launchctl bootstrap failed (exit {result.returncode}): "
@@ -324,9 +347,9 @@ def install(config: CairnConfig) -> int:
 
     prefix = priority_prefix(config)
     lines = [crontab_line(config, job, environment, invocation, prefix) for job in wanted]
-    remaining = admin._without_cairn_lines(current)
+    remaining = _without_cairn_lines(current)
     removed = [line for line in current if line not in remaining]
-    admin._write_crontab([*remaining, *lines])
+    _write_crontab([*remaining, *lines])
     _legacy_note(removed, config)
     if routine.is_macos():
         for stale in _plists():
@@ -342,7 +365,7 @@ def _describe(config: CairnConfig, job: Job) -> str:
     when = describe_schedule(job.schedule)
     if job.name == "nightly":
         return f"{when}, {priority}, on battery: {config.schedule.embed_on_battery}"
-    return f"{when}, {priority}, log {log_file(config)}"
+    return f"{when}, {priority}, log {runtime.sync_log(config)}"
 
 
 def uninstall() -> int:
@@ -350,9 +373,7 @@ def uninstall() -> int:
 
     Needs no config: a job must be removable when the config is missing or invalid.
     """
-    from . import admin
-
-    removed = _remove_crontab_lines(admin._current_crontab())
+    removed = _remove_crontab_lines(_current_crontab())
     found = bool(removed)
     failed = False
     for line in removed:
@@ -367,18 +388,11 @@ def uninstall() -> int:
     return 1 if failed else 0
 
 
-def remove_agents() -> bool:
-    """Boot out and delete every ``dev.cairn.sync.*`` plist; False when one stays loaded."""
-    return all(_remove_agent(path) for path in _plists())
-
-
 def inspect(config: CairnConfig) -> dict:
     """What is installed against what the config wants (read-only; see ``cron status``)."""
-    from . import admin
-
     chosen = backend(config)
     wanted = jobs(config)
-    crontab = [ln for ln in admin._current_crontab() if admin._CRON_TAG in ln]
+    crontab = [ln for ln in _current_crontab() if _CRON_TAG in ln]
     report: dict = {
         "backend": chosen,
         "jobs": [],
@@ -513,7 +527,6 @@ def status(config: CairnConfig, as_json: bool) -> int:
 
 
 __all__ = [
-    "JOB_NAMES",
     "Job",
     "backend",
     "calendar_intervals",
@@ -523,7 +536,6 @@ __all__ = [
     "install",
     "jobs",
     "priority_prefix",
-    "remove_agents",
     "render_plist",
     "status",
     "uninstall",

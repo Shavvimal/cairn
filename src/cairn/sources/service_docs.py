@@ -17,18 +17,13 @@ import sys
 from pathlib import Path
 
 from .. import __version__
-from ..config import get_config
+from ..config import CairnConfig, get_config
 from ..qmd import register_descriptions
 
-# Configuration comes from cairn.config (data, not code).
+# Configuration comes from cairn.config (data, not code): each command takes the config,
+# and the collection's service_sources map a service name to its docs directory
+# (mirrored into <output dir>/<name>/).
 COLLECTION = "service-docs"
-_config = get_config()
-_collection_config = _config.collection(COLLECTION)
-OUTPUT_DIR = _config.output_dir(COLLECTION)
-
-# Source mapping: service name → docs directory (mirrored into OUTPUT_DIR/<name>/).
-SOURCES = {src.name: src.path for src in _collection_config.service_sources}
-SERVICE_DESCRIPTIONS = {src.name: src.description for src in _collection_config.service_sources}
 
 
 # =============================================================================
@@ -36,12 +31,14 @@ SERVICE_DESCRIPTIONS = {src.name: src.description for src in _collection_config.
 # =============================================================================
 
 
-def sync_service(name: str, source_dir: Path, quiet: bool = False) -> tuple[int, int, int]:
+def sync_service(
+    output_dir: Path, name: str, source_dir: Path, quiet: bool = False
+) -> tuple[int, int, int]:
     """Sync markdown files from a source directory into service-docs/{name}/.
 
     Returns (copied, unchanged, removed) counts.
     """
-    dest_dir = OUTPUT_DIR / name
+    dest_dir = output_dir / name
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     if not source_dir.is_dir():
@@ -110,40 +107,44 @@ def sync_service(name: str, source_dir: Path, quiet: bool = False) -> tuple[int,
 # =============================================================================
 
 
-def cmd_export(args):
+def cmd_export(config: CairnConfig, args: argparse.Namespace) -> int:
     """Export command - copy docs from all configured sources into the collection."""
-    if args.clean and OUTPUT_DIR.exists():
-        shutil.rmtree(OUTPUT_DIR)
-        OUTPUT_DIR.mkdir(parents=True)
+    collection = config.collection(COLLECTION)  # before the clean: no collection, no delete
+    output_dir = config.output_dir(COLLECTION)
+    if args.clean and output_dir.exists():
+        shutil.rmtree(output_dir)
+        output_dir.mkdir(parents=True)
         print("Cleaned service-docs/")
 
     total_copied = 0
     total_unchanged = 0
-    total_removed = 0
 
-    for name, source_dir in SOURCES.items():
-        print(f"\n  [{name}] {source_dir}")
-        copied, unchanged, removed = sync_service(name, source_dir, quiet=args.quiet)
+    for source in collection.service_sources:
+        print(f"\n  [{source.name}] {source.path}")
+        copied, unchanged, removed = sync_service(
+            output_dir, source.name, source.path, quiet=args.quiet
+        )
         total_copied += copied
         total_unchanged += unchanged
-        total_removed += removed
         if not args.quiet:
             print(f"    {copied} copied, {unchanged} unchanged, {removed} removed")
 
     print(
-        f"\nSynced {total_copied + total_unchanged} files ({total_copied} new/updated) to {OUTPUT_DIR}"
+        f"\nSynced {total_copied + total_unchanged} files ({total_copied} new/updated) to {output_dir}"
     )
     return 0
 
 
-def cmd_list(args):
+def cmd_list(config: CairnConfig, args: argparse.Namespace) -> int:
     """List command - show synced documentation files."""
-    if not OUTPUT_DIR.exists():
+    collection = config.collection(COLLECTION)
+    output_dir = config.output_dir(COLLECTION)
+    if not output_dir.exists():
         print("No service docs synced yet. Run: cairn service-docs export")
         return 0
 
-    for name in sorted(SOURCES.keys()):
-        service_dir = OUTPUT_DIR / name
+    for name in sorted(source.name for source in collection.service_sources):
+        service_dir = output_dir / name
         if not service_dir.exists():
             continue
         files = sorted(service_dir.rglob("*.md"))
@@ -155,23 +156,24 @@ def cmd_list(args):
         if len(files) > 10:
             print(f"    ... and {len(files) - 10} more")
 
-    total = sum(1 for _ in OUTPUT_DIR.rglob("*.md"))
+    total = sum(1 for _ in output_dir.rglob("*.md"))
     print(f"\n  Total: {total} files")
     return 0
 
 
-def cmd_context(args: argparse.Namespace) -> int:
+def cmd_context(config: CairnConfig, args: argparse.Namespace) -> int:
     """Context command - register QMD context descriptions for service docs.
 
     Returns 0 only if every registration succeeded, 1 otherwise.
     """
     descriptions = {}
-    collection_desc = _collection_config.extra.get("description")
+    collection = config.collection(COLLECTION)
+    collection_desc = collection.extra.get("description")
     if collection_desc:
         descriptions[f"qmd://{COLLECTION}"] = collection_desc
-    for name, desc in SERVICE_DESCRIPTIONS.items():
-        descriptions[f"qmd://{COLLECTION}/{name}"] = desc
-    return register_descriptions(descriptions, _config.qmd_binary)
+    for source in collection.service_sources:
+        descriptions[f"qmd://{COLLECTION}/{source.name}"] = source.description
+    return register_descriptions(descriptions, config.qmd_binary)
 
 
 # =============================================================================
@@ -205,8 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None):
+    # The config and the collection are checked before the arguments, as every source
+    # checks its store: a broken config fails first, whatever the command line holds.
+    config = get_config()
+    config.collection(COLLECTION)
     args = build_parser().parse_args(argv)
-    sys.exit(args.func(args))
+    sys.exit(args.func(config, args))
 
 
 if __name__ == "__main__":

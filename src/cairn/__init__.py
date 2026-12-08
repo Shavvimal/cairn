@@ -4,37 +4,13 @@ One normalized schema, one decoupled renderer, per-source adapters, and a shared
 CLI. Each source under :mod:`cairn.sources` subclasses
 :class:`cairn.sources.base.ConversationSource` and is driven through
 :func:`cairn.cli.run`; the ``cairn`` console command dispatches to them.
+
+The package root holds the version and nothing else: import a module by its own
+name (``from cairn import config``, ``from cairn.sources.base import ConversationSource``).
 """
 
 from __future__ import annotations
 
-__version__ = "2.23.0"
+__version__ = "2.24.0"
 
-from . import (
-    cli,
-    frontmatter,
-    listing,
-    mutations,
-    paths,
-    projects,
-    qmd,
-    rendering,
-    schema,
-    timeutil,
-)
-from .sources.base import ConversationSource
-
-__all__ = [
-    "ConversationSource",
-    "__version__",
-    "cli",
-    "frontmatter",
-    "listing",
-    "mutations",
-    "paths",
-    "projects",
-    "qmd",
-    "rendering",
-    "schema",
-    "timeutil",
-]
+__all__ = ["__version__"]

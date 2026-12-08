@@ -1,17 +1,13 @@
 """Shared time helpers for the source skills.
 
-Centralises the few time literals that were otherwise copy-pasted across every
-skill's export loop (the "recent" cutoff window and today's date stamp), so the
-values have one named home instead of recurring as bare literals.
+One home for the time parsing and the timestamp forms that the sources, recall and
+the records share, so each form is written once.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
-
-# The "--today"/"recent" lookback window. One day, expressed in seconds.
-SECONDS_PER_DAY: int = 86_400
 
 _SINCE_DURATION = re.compile(r"(\d+)([dw])")
 
@@ -134,6 +130,25 @@ def parse_iso(value: str | None) -> datetime | None:
         return None
 
 
+def parse_iso_utc(value: object) -> datetime | None:
+    """:func:`parse_iso` for a value of any type, converted to UTC. ``None`` when the
+    value is not a string that holds an ISO timestamp."""
+    result = parse_iso(value) if isinstance(value, str) else None
+    return result.astimezone(UTC) if result else None
+
+
+def now_iso() -> str:
+    """The current UTC time as an ISO-8601 string with second precision and a
+    ``+00:00`` offset: the form of the invoke and routine records."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def now_iso_z() -> str:
+    """The current UTC time as ``YYYY-MM-DDTHH:MM:SSZ``: the form of the index
+    stamps, the instruction ledger and the exporter findings."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def today_str() -> str:
     """Today's date as ``YYYY-MM-DD`` (local time).
 
@@ -142,16 +157,12 @@ def today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def recent_cutoff_timestamp() -> float:
-    """UTC Unix timestamp marking the start of the ``--today`` lookback window."""
-    return datetime.now(UTC).timestamp() - SECONDS_PER_DAY
-
-
 __all__ = [
-    "SECONDS_PER_DAY",
+    "now_iso",
+    "now_iso_z",
     "parse_date_range",
     "parse_iso",
+    "parse_iso_utc",
     "parse_since",
-    "recent_cutoff_timestamp",
     "today_str",
 ]

@@ -7,7 +7,7 @@ import io
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
-from cairn import cli, export_receipt
+from cairn import cli, config, export_receipt
 from cairn.sources.base import ConversationSource
 from cairn.sources.claude import ClaudeSource
 from cairn.sources.codex import CodexSource
@@ -34,11 +34,11 @@ class TestExportReceipt(StoreFixture):
             redirect_stderr(err),
             self.assertRaises(SystemExit) as caught,
         ):
-            cli.run(CodexSource(), ["export", "--all", "-q"])
+            cli.run(CodexSource(config.get_config()), ["export", "--all", "-q"])
         return int(caught.exception.code or 0), err.getvalue()
 
     def test_receipt_written_after_export_ok_and_failed(self):
-        out = CodexSource().output_dir
+        out = CodexSource(config.get_config()).output_dir
         path = export_receipt.receipt_path("codex", out)
         self.assertEqual(path.parent, self.root / "state" / "cairn" / "exports")
         self.assertRegex(path.name, r"^codex-[0-9a-f]{16}\.json$")
@@ -58,7 +58,7 @@ class TestExportReceipt(StoreFixture):
         self.assertEqual(second["last_ok_at"], first["last_ok_at"])  # moves only on exit 0
 
     def test_noop_sync_and_targeted_export_write_no_receipt(self):
-        source = ClaudeSource()
+        source = ClaudeSource(config.get_config())
         # A hook payload with no session id: sync exits 0 and exports nothing.
         self.assertEqual(self.run_source(source, ["sync", "-q"], stdin="{}"), 0)
         with patch.object(ClaudeSource, "run_export", return_value=0):
@@ -83,7 +83,7 @@ class TestExportReceipt(StoreFixture):
         self.assertIsNone(export_receipt.read("codex", there))
 
     def test_export_with_an_error_finding_keeps_last_ok_at(self):
-        source = CodexSource()
+        source = CodexSource(config.get_config())
         self.assertEqual(self.export(0), (0, ""))
         first = export_receipt.read("codex", source.output_dir)
         assert first is not None
@@ -111,4 +111,4 @@ class TestExportReceipt(StoreFixture):
         code, err = self.export(0)
         self.assertEqual(code, 0)
         self.assertIn("warning: could not write the export receipt for codex: ", err)
-        self.assertIsNone(export_receipt.read("codex", CodexSource().output_dir))
+        self.assertIsNone(export_receipt.read("codex", CodexSource(config.get_config()).output_dir))

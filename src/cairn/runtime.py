@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 from pathlib import Path
 
 from .config import CairnConfig
+from .harnesses.claude import claude_home
+from .harnesses.codex_models import codex_home
 
 
 def _qmd_locations() -> tuple[Path, Path]:
@@ -27,6 +31,21 @@ def qmd_resources() -> tuple[Path, Path]:
     return (config_dir / "index.yml").resolve(), database.resolve()
 
 
+def cairn_invocation() -> list[str]:
+    """A PATH-independent way to invoke the ``cairn`` CLI from cron or launchd.
+
+    Prefer the installed console script's absolute path; fall back to
+    ``<python> -m cairn`` (``sys.executable`` is always absolute).
+    """
+    found = shutil.which("cairn")
+    return [found] if found else [sys.executable, "-m", "cairn"]
+
+
+def sync_log(config: CairnConfig) -> Path:
+    """The sync log path (under the configured ``data_root``)."""
+    return config.data_root / "logs" / "context-sync.log"
+
+
 def background_environment(config: CairnConfig, *, pin_agent_homes: bool = False) -> dict[str, str]:
     """Pin effective defaults as well as overrides, independent of the host's env.
 
@@ -40,17 +59,17 @@ def background_environment(config: CairnConfig, *, pin_agent_homes: bool = False
     ``Not logged in``. So no caller pins them by default.
     """
     config_dir, database = _qmd_locations()
-    paths: dict[str, Path | None] = {
-        "XDG_CONFIG_HOME": Path.home() / ".config",
-        "XDG_CACHE_HOME": Path.home() / ".cache",
-        "CODEX_HOME": Path.home() / ".codex" if pin_agent_homes else None,
-        "CLAUDE_CONFIG_DIR": Path.home() / ".claude" if pin_agent_homes else None,
+    # Each agent home comes from its one reader (which expands a leading tilde), so the
+    # pinned value names the directory that the adapters use.
+    homes: dict[str, Path | None] = {
+        "XDG_CONFIG_HOME": Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"),
+        "XDG_CACHE_HOME": Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"),
+        "CODEX_HOME": codex_home() if pin_agent_homes or os.environ.get("CODEX_HOME") else None,
+        "CLAUDE_CONFIG_DIR": (
+            claude_home() if pin_agent_homes or os.environ.get("CLAUDE_CONFIG_DIR") else None
+        ),
     }
-    resolved: dict[str, str] = {}
-    for key, default in paths.items():
-        chosen = os.environ.get(key) or default
-        if chosen:
-            resolved[key] = str(Path(chosen).resolve())
+    resolved = {key: str(path.resolve()) for key, path in homes.items() if path is not None}
     return {
         "CAIRN_CONFIG": str(config.config_path.resolve()),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),

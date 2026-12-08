@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import decisions, errors, withdrawals
 from . import provenance as provenance_mod
-from .config import get_config
+from .config import CairnConfig
 from .digest_condense import (
     Condenser,
     parse_parts,
@@ -49,8 +49,8 @@ from .frames import (
     utc_iso,
 )
 from .frames import sha1_8 as frame_sha1_8
-from .frontmatter import _escape_scalar
-from .mutations import _LINK_REF, ROUTINE_OWNER_PREFIX, _bare_link
+from .frontmatter import escape_scalar
+from .mutations import LINK_REF, ROUTINE_OWNER_PREFIX, bare_link
 from .recall_gaps import coverage_note
 from .storage import atomic_write
 from .store import SessionRecord
@@ -59,7 +59,7 @@ from .timeutil import parse_date_range
 DIGEST_SOURCES = ("claude", "codex", "antigravity", "cursor")
 DEFAULT_MAX_CHARS = 40000
 OUT_MARKER = ".cairn-digest"
-_DIGEST_FILE = re.compile(r"^[a-z-]+-[A-Za-z0-9]+(\.frames\.jsonl|\.md)$")
+DIGEST_FILE = re.compile(r"^[a-z-]+-[A-Za-z0-9]+(\.frames\.jsonl|\.md)$")
 _ARTIFACT_PATH = re.compile(r"^- `(.+)`$")
 _ARTIFACT_LINK = re.compile(r"^- \[[^\]]*\]\((.+)\)$")
 
@@ -117,7 +117,7 @@ def lineage(record: SessionRecord, frames: list[Frame]) -> Lineage:
     if record.is_subagent:
         return Lineage("subagent", f"{record.source}:{record.parent_id}")
     links = record.metadata.get("links")
-    entries = [_bare_link(item) for item in links] if isinstance(links, list) else []
+    entries = [bare_link(item) for item in links] if isinstance(links, list) else []
     parents = [e.split(" ", 1)[1].strip() for e in entries if e.startswith("parent ")]
     if parents:
         if len(parents) > 1:
@@ -130,7 +130,7 @@ def lineage(record: SessionRecord, frames: list[Frame]) -> Lineage:
     if first is None or (match := preamble_match(first.body)) is None:
         return Lineage("primary", None)
     caller = match["caller"]
-    if caller and match["caller_source"] == match["ref_source"] and _LINK_REF.match(caller):
+    if caller and match["caller_source"] == match["ref_source"] and LINK_REF.match(caller):
         return Lineage("peer", caller)
     return Lineage("primary", None, orphan_peer=True, owner=match["owner"])
 
@@ -269,7 +269,7 @@ def _scalar(value: object) -> str:
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
-    return '"' + _escape_scalar(str(value).replace("\r", " ").replace("\n", " ")) + '"'
+    return '"' + escape_scalar(str(value).replace("\r", " ").replace("\n", " ")) + '"'
 
 
 def front_matter(fields: list[tuple[str, object]]) -> str:
@@ -391,7 +391,7 @@ def write(out: Path, digests: list[Digest]) -> None:
     check_out(out)
     out.mkdir(parents=True, exist_ok=True)
     for path in sorted(out.iterdir()):
-        if path.is_file() and _DIGEST_FILE.match(path.name):
+        if path.is_file() and DIGEST_FILE.match(path.name):
             path.unlink()
     atomic_write(out / OUT_MARKER, "cairn recall digest output; files here are replaced.\n")
     for digest in digests:
@@ -434,6 +434,7 @@ def _session_owner(record: SessionRecord) -> str | None:
 
 
 def run_digest(
+    config: CairnConfig,
     args: argparse.Namespace,
     records: list[SessionRecord],
     window: tuple[datetime, datetime],
@@ -535,7 +536,7 @@ def run_digest(
         digests = [d for d in digests if d.row["provenance"] in args.provenance]
     # A withdrawn claim is never listed: the rows depend on the documents and the
     # withdrawal ledger only, so the output stays deterministic.
-    ledger = withdrawals.ledger_path(get_config())
+    ledger = withdrawals.ledger_path(config)
     overdue = decisions.overdue_rows(scanned, end.date(), withdrawals.load(ledger))
     digests.sort(key=lambda d: (d.first_ts, d.record.reference))
     _stems(digests)
@@ -652,4 +653,12 @@ def run_frame(args: argparse.Namespace, record: SessionRecord) -> int:
     return 0
 
 
-__all__ = ["DIGEST_SOURCES", "build", "check_out", "one_day", "run_digest", "run_frame"]
+__all__ = [
+    "DIGEST_FILE",
+    "DIGEST_SOURCES",
+    "build",
+    "check_out",
+    "one_day",
+    "run_digest",
+    "run_frame",
+]

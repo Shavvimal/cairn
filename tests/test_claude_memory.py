@@ -24,6 +24,7 @@ from unittest import mock
 from cairn import claude_memory, cli, config, decisions, recall, withdrawals
 from cairn.claude_memory import Memory, MemoryProblem, read_memory
 from cairn.harnesses.claude import claude_project_dir_name
+from cairn.projects import project_root
 from tests.test_decisions import SID, DecisionsFixture, doc
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "claude_memory"
@@ -83,8 +84,8 @@ class MemoryFixture(DecisionsFixture):
 
     def run_import(self, *argv: str, memory_dir: bool = True) -> tuple[int, str, str]:
         extra = ["--memory-dir", str(self.memory)] if memory_dir else []
-        module = importlib.reload(importlib.import_module("cairn.sources.claude"))
-        source = module.ClaudeSource()
+        module = importlib.import_module("cairn.sources.claude")
+        source = module.ClaudeSource(config.get_config())
         args = cli.build_parser(source).parse_args(["memory", "import", *extra, *argv])
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -248,9 +249,9 @@ class TestCurrentProject(MemoryFixture):
         linked = self.root / "repo" / "linked"
         run("worktree", "add", "-q", str(linked))
         (linked / "sub").mkdir()
-        resolved = claude_memory.project_root(linked / "sub")
+        resolved = project_root(linked / "sub")
         self.assertEqual(resolved.resolve(), main.resolve())
-        self.assertEqual(claude_memory.project_root(self.root).resolve(), self.root.resolve())
+        self.assertEqual(project_root(self.root).resolve(), self.root.resolve())
         target = self.projects / claude_project_dir_name(resolved) / "memory"
         shutil.copytree(FIXTURES, target)
         self.chdir(linked / "sub")
@@ -650,9 +651,7 @@ class TestImportSafety(MemoryFixture):
         main = self.root / "repo" / "example-app"
         (main / "sub").mkdir(parents=True)
         subprocess.run(["git", "init", "-q"], cwd=main, check=True)
-        target = (
-            self.projects / claude_project_dir_name(claude_memory.project_root(main)) / "memory"
-        )
+        target = self.projects / claude_project_dir_name(project_root(main)) / "memory"
         shutil.copytree(FIXTURES, target)
         self.chdir(main / "sub")
         self.assertEqual(self.run_import(memory_dir=False)[0], 0)
@@ -682,7 +681,7 @@ class TestSecondReview(MemoryFixture):
         main = self.root / "repo" / "example-app"
         main.mkdir(parents=True)
         subprocess.run(["git", "init", "-q"], cwd=main, check=True)
-        encoded = claude_project_dir_name(claude_memory.project_root(main))
+        encoded = claude_project_dir_name(project_root(main))
         shutil.copytree(FIXTURES, self.projects / encoded / "memory")
         code, text, _ = self.run_import("--all-projects", "--json", memory_dir=False)
         self.assertEqual(code, 0, text)
@@ -692,7 +691,7 @@ class TestSecondReview(MemoryFixture):
             code = recall.main(["decisions", "--source", "memory", "--json"])
         self.assertEqual(code, 0, err.getvalue())
         refs = {r["ref"].split("#")[0] for r in json.loads(out.getvalue())["decisions"]}
-        label = claude_memory._label(encoded)
+        label = claude_memory._label(config.get_config(), encoded)
         self.assertEqual(refs, {f"memory:{label}"})
 
     def test_origin_that_is_not_a_full_session_id_goes_to_the_project_doc(self):
@@ -774,10 +773,15 @@ class TestSecondReview(MemoryFixture):
                 row=9,
                 reason="hallucination",
             )
-        with mock.patch.object(
-            claude_memory, "_ledger_state", return_value={}
-        ):  # planned before the withdrawals were seen
+        real_load = withdrawals.load
+        planned: list[dict] = [{}]  # the import plans before the withdrawals are seen
+
+        def load(path, **kwargs):
+            return planned.pop() if planned else real_load(path, **kwargs)
+
+        with mock.patch.object(withdrawals, "load", side_effect=load):
             code, data, _ = self.run_json()
+        self.assertEqual(planned, [])
         self.assertEqual((code, data["added"], data["skipped_withdrawn"]), (0, 1, 2))
         self.assertFalse(self.project_doc.exists())
 

@@ -34,8 +34,9 @@ from pathlib import Path
 from .config import CairnConfig, ConfigError, get_config
 from .harnesses import detect_harness, get_harness
 from .health import Thresholds, activity_of, parse_iso
+from .registry import HARNESS_NAMES
 
-_SESSION_REF = re.compile(r"^(claude|codex|antigravity):\S+$")
+_SESSION_REF = re.compile(rf"^({'|'.join(HARNESS_NAMES)}):\S+$")
 _TASK_ID = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
 _TASK_STATUS = re.compile(r"<status>\s*([A-Za-z_-]+)\s*</status>")
 _TAIL_BYTES = 256 * 1024
@@ -321,12 +322,6 @@ def codex_turn_state(rollout: Path) -> str:
     return latest
 
 
-def codex_turn_outcome(rollout: Path) -> str | None:
-    """The terminal outcome of a fragment's latest own turn, else ``None``."""
-    state = codex_turn_state(rollout)
-    return state if state in TERMINAL else None
-
-
 def classify_codex_child(
     fragments: list[tuple[str, dict | None]], age_s: float, thresholds: Thresholds
 ) -> tuple[str, str, float | None, str | None]:
@@ -374,7 +369,7 @@ def codex_rows(config: CairnConfig, thread_id: str) -> list[Row]:
         fragments: list[tuple[str, dict | None]] = []
         for path in paths:
             with contextlib.redirect_stdout(sys.stderr):
-                data = parse_rollout(path)
+                data = parse_rollout(config, path)
             fragments.append((codex_turn_state(path), data))
         newest = paths[-1]
         age = max(0.0, now - newest.stat().st_mtime)
@@ -623,7 +618,6 @@ __all__ = [
     "Row",
     "classify_claude_child",
     "classify_codex_child",
-    "codex_turn_outcome",
     "codex_turn_state",
     "collect",
     "main",

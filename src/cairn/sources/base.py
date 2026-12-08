@@ -24,13 +24,14 @@ import os
 import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import frontmatter as fm_mod
 from .. import listing, mutations, provenance, qmd
 from ..catalog import Catalog, load_catalog
 from ..jsonl import JsonlStats
-from ..paths import get_output_path
-from ..registry import SOURCES
+from ..paths import collision_path, get_output_path
+from ..registry import HOST_NAMES, SOURCES
 from ..rendering import render_conversation, strip_lone_surrogates
 from ..schema import Message, SessionData
 from ..storage import atomic_write, document_lock, lock_path, locked
@@ -38,12 +39,14 @@ from ..store import SessionRecord, metadata_lines, native_id_of, record_from_fro
 from . import guards
 from .spec_targets import SpecTarget
 
+if TYPE_CHECKING:
+    from ..config import CairnConfig
+
 
 class ConversationSource(ABC):
     # --- subclasses MUST override these class attributes ---
     name: str = "sessions"  # CLI prog name
     version: str = "2.0.0"
-    output_dir: Path = Path(".")  # collection output directory
     session_type: str = "session"  # frontmatter `type` value
     subagent_type: str = ""  # frontmatter `type` of child (subagent) documents, if any
     collection: str = "sessions"  # QMD collection name
@@ -62,6 +65,14 @@ class ConversationSource(ABC):
     conversation_heading: str | None = "## Conversation"
     # The dated host version the parser's record shapes were checked against.
     spec_target: SpecTarget | None = None
+
+    def __init__(self, config: CairnConfig) -> None:
+        """Bind the adapter to ``config``. The output directory and the native store
+        come from the collection of this source; nothing in an adapter reads the
+        config from a global."""
+        self.config = config
+        self.output_dir: Path = config.output_dir(self.collection)
+        self.store: Path = config.collection(self.collection).require_store()
 
     # ====================================================================
     # Overridable per source
@@ -165,9 +176,7 @@ class ConversationSource(ABC):
     def findings(self) -> guards.FindingsStore:
         """The parser-drift findings under the configured ``data_root``."""
         if self._findings is None:
-            from ..config import get_config
-
-            self._findings = guards.FindingsStore(get_config().data_root)
+            self._findings = guards.FindingsStore(self.config.data_root)
         return self._findings
 
     def _raise_finding(self, finding: guards.Finding) -> None:
@@ -253,6 +262,18 @@ class ConversationSource(ABC):
         return self.drift_error({native_id}) or guards.ParserDrift(
             f"parser drift: {self.source_name}:{native_id}; see 'cairn doctor'"
         )
+
+    def export_target(self, session_id: str, transcript_path: str | None) -> Path:
+        """Export one session by its id and return the document path. Only a targeted
+        source (see :mod:`cairn.registry`) can do this."""
+        raise NotImplementedError(f"{self.source_name} cannot export one session by its id")
+
+    def discard_catalog(self) -> None:
+        """Forget the loaded catalog and the id index built from it, without saving.
+        The next use reads the catalog again."""
+        self._catalog = None
+        self._index = None
+        self._index_generation = -1
 
     def flush_catalog(self) -> None:
         """Persist catalog changes (no-op when nothing changed or never loaded)."""
@@ -408,11 +429,7 @@ class ConversationSource(ABC):
                     self._unparseable_document(source_id, output_file, exc)
                     return None
                 if existing.get(self.id_field) != source_id:
-                    import hashlib
-
-                    output_file = output_file.with_stem(
-                        output_file.stem + "-" + hashlib.sha256(source_id.encode()).hexdigest()[:16]
-                    )
+                    output_file = collision_path(output_file, source_id)
             with locked(document_lock(output_file)):
                 existing_fm, my_notes, ok = self.load_existing(output_file, source_id)
                 if not ok:
@@ -465,7 +482,7 @@ class ConversationSource(ABC):
         Regenerated on every export like the other metadata lines. A nested mapping
         would not parse (the frontmatter parser and the catalog take flat values).
         """
-        lines = [f'exporter_version: "{fm_mod._escape_scalar(self.version)}"']
+        lines = [f'exporter_version: "{fm_mod.escape_scalar(self.version)}"']
         if self.spec_target is not None:
             lines.append(f'exporter_spec_target: "{self.spec_target.checked}"')
         return lines
@@ -484,7 +501,7 @@ class ConversationSource(ABC):
 
         source = next((s.source for s in SOURCES if s.collection == self.collection), None)
         try:
-            if not explicit and source in ("claude", "codex"):
+            if not explicit and source in HOST_NAMES:
                 active_host = detect_harness()
                 hints = any(
                     os.environ.get(name)
@@ -501,7 +518,7 @@ class ConversationSource(ABC):
                     )
             sid = explicit or (
                 get_harness(source).current_id()
-                if source in ("claude", "codex")
+                if source in HOST_NAMES
                 else os.environ.get(self.session_env_var)
             )
         except ValueError as exc:
@@ -614,7 +631,7 @@ class ConversationSource(ABC):
         return 0
 
     def cmd_context(self, args: argparse.Namespace) -> int:
-        return qmd.register_context(self.collection)
+        return qmd.register_context(self.config, self.collection)
 
     def cmd_note(self, args: argparse.Namespace) -> int:
         session_id = self._require_session_id(getattr(args, "session_id", None))

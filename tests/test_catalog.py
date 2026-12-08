@@ -15,15 +15,15 @@ from pathlib import Path
 from cairn import config, mutations
 from cairn.catalog import RACY_GUARD_NS, Catalog, catalog_path, load_catalog, scan
 from cairn.frontmatter import FrontmatterParseError, parse_frontmatter, read_frontmatter_head
-from cairn.store import SessionStore, read_record
+from cairn.store import SessionStore, record_from_frontmatter
 from tests.test_shared_store import StoreFixture
 
 
 class CatalogFixture(StoreFixture):
     def source(self, name="codex"):
         """An in-process source bound to this fixture's config (module reload)."""
-        module = importlib.reload(importlib.import_module(f"cairn.sources.{name}"))
-        return getattr(module, f"{name.title()}Source")()
+        module = importlib.import_module(f"cairn.sources.{name}")
+        return getattr(module, f"{name.title()}Source")(config.get_config())
 
     def output_dir(self, collection="codex-sessions") -> Path:
         return config.get_config().output_dir(collection)
@@ -31,7 +31,8 @@ class CatalogFixture(StoreFixture):
     def full_scan(self, collection="codex-sessions", source="codex", session_type="codex-session"):
         found = []
         for path in sorted(self.output_dir(collection).rglob("*.md")):
-            record = read_record(path, source, "session_id", session_type)
+            fm = parse_frontmatter(path.read_text(encoding="utf-8"))
+            record = record_from_frontmatter(path, fm, source, "session_id", session_type)
             if record:
                 found.append(record)
         return found
@@ -51,6 +52,16 @@ class TestCatalog(CatalogFixture):
         self.assertEqual(self.records(), self.full_scan())
         saved = json.loads(catalog_path(self.output_dir()).read_text())
         self.assertEqual(len(saved["entries"]), 2)
+
+    def test_discard_catalog_also_drops_the_id_index(self):
+        self.native("codex", "alpha")
+        self.run_cli("codex", "export", "--all")
+        source = self.source()
+        self.assertIsNotNone(source.find_record("alpha"))
+        self.native("codex", "beta")
+        self.run_cli("codex", "export", "--all")
+        source.discard_catalog()
+        self.assertIsNotNone(source.find_record("beta"))
 
     def test_scan_matches_walk(self):
         for sid in ("alpha", "beta"):
