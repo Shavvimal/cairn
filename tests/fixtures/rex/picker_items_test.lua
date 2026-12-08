@@ -6,8 +6,9 @@ local file = assert(io.open(path))
 local source = file:read("*a")
 file:close()
 
--- The module with its last line changed, so that it hands out a local function.
-local picker_items = assert(loadstring((source:gsub("return M%s*$", "return picker_items")), "cairn.lua"))()
+-- The module with its last line changed, so that it hands out its local functions.
+local picker_items, clipped, starts_with = assert(loadstring(
+  (source:gsub("return M%s*$", "return picker_items, clipped, starts_with")), "cairn.lua"))()
 
 local function same(got, want, what)
   if got ~= want then
@@ -21,12 +22,15 @@ local rows = assert(rex.json.decode([==[[
   {"source":"claude","session_id":"bbb","reference":"claude:bbb","time":"2026-12-06T20:45:22.359000+00:00","title":"newer","project":"demo","cwd":"/tmp/demo","parent":null},
   {"source":"claude","session_id":"ccc","reference":"claude:ccc","time":"2026-12-07T20:45:22+00:00","title":"a subagent","project":"demo","cwd":"/tmp","parent":"claude:bbb"},
   {"source":"granola","session_id":"ddd","reference":"granola:ddd","time":"2026-12-07T20:45:22+00:00","title":"a meeting","parent":null},
-  {"source":"codex","session_id":"eee","reference":"codex:eee","time":"2026-12-05T10:00:00+00:00","title":"","cwd":"/tmp/w","parent":null}
+  {"source":"codex","session_id":"eee","reference":"codex:eee","time":"2026-12-05T10:00:00+00:00","title":"","cwd":"/tmp/w","parent":null},
+  {"source":"codex","session_id":"fff","reference":"codex:fff","time":"2026-12-01T10:00:00+00:00","title":"sibling","cwd":"HOME2/x","parent":null}
 ]]==]))
 rows[1].cwd = rows[1].cwd:gsub("^HOME", home)
+rows[6].cwd = rows[6].cwd:gsub("^HOME", home)
 
 local items, titles = picker_items(rows)
-same(#items, 3, "subagent and meeting rows are left out")
+same(#items, 4, "subagent and meeting rows are left out")
+same(items[4].subtitle, home .. "2/x", "a sibling of the home directory is not shown as ~")
 same(items[1].id, "claude:bbb", "newest first")
 same(items[2].id, "codex:eee", "second")
 same(items[2].title, "eee", "an empty title shows the session id")
@@ -36,6 +40,20 @@ same(items[3].id, "claude:aaa", "oldest last")
 same(items[3].title, "x fix tests", "tags are removed from a title")
 same(items[3].subtitle, "demo · ~/Code/demo", "the home directory is shown as ~")
 same(titles["claude:bbb"], "newer", "title by reference")
+
+-- A label is cut at the start of a character, never inside one.
+local stone = "\240\159\170\168" -- one four-byte character
+same(clipped("abc", 128), "abc", "a short label is kept")
+same(clipped(("a"):rep(127) .. stone, 128), ("a"):rep(127), "no part of a character is kept")
+same(clipped(("a"):rep(124) .. stone .. "b", 128), ("a"):rep(124) .. stone, "a whole character is kept")
+same(#clipped(stone:rep(40), 128), 128, "32 whole characters fit")
+
+-- A live pane is matched on the program, the resume word and the whole id.
+local want = { "claude", "--resume", "11111111-2222-4333-8444-555555555555" }
+same(starts_with({ "claude", "--resume", want[3], "--permission-mode", "auto" }, want), true, "kept flags follow")
+same(starts_with({ "claude", "--resume", "other", "--append-system-prompt", want[3] }, want), false, "an id in another argument")
+same(starts_with({ "codex", "resume", want[3] }, want), false, "another program")
+same(starts_with({ "claude", "--resume" }, want), false, "a shorter command")
 
 local module = dofile(path)
 for _, bad in ipairs({ {}, { cairn = "" }, { cairn = 3 }, { cairn = { "a", 3 } }, { cairn = {} } }) do

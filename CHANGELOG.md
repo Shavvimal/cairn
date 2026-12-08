@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Rex support, for a user who runs agents in the Rex terminal multiplexer. Nothing
-  changes for a user who does not: no config key, no output, no call to `rex`. See the
+  changes for a user who does not, except one key: `cairn recall list --json` rows gain
+  `placement`, which is `null`. There is no config key and no call to `rex`. See the
   README section "Rex: resume and recall from your terminal", `docs/rex-support-spec.md`
   and `skills/cairn/reference/rex.md`. The features:
   - **A resume key in Rex.** The action `cairn_resume` shows a picker of the recent
@@ -22,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `cairn rex status` says when it is stale after an update of cairn, and
     `cairn rex install` then replaces it. Settings stay in the user's `init.lua`, which
     cairn never edits.
-  - **Peers that cannot touch the caller's pane.** See "Fixed" below.
+  - **Peers that do not inherit the caller's pane.** See "Fixed" below.
 
   The details of each follow.
 - The session-end hook stores where a session ran. In a Rex pane it reads `REX_BLOCK`
@@ -34,11 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2.24.0, and `cairn_schema` stays 2. Every later export keeps the keys. When the
   session cannot be read (the pane closes with the agent, no server, no binary), the
   pane alone is stored, and the hook result and the queued request carry the reason as
-  `placement_problem`. The export never waits for Rex.
+  `placement_problem`. The request is saved before Rex is asked, and one `rex` call
+  returns in under 2 s whatever `rex` does, so a slow Rex costs the placement and never
+  the export.
 - `cairn recall list`: `--json` rows have `placement` (`multiplexer`, `pane`, `session`,
   `session_label`, or `null`) as their last key, text rows show ` rex=LABEL`, and
   `--multiplexer-session SESSION` keeps the sessions whose stored session id or label is
-  `SESSION` (case is ignored).
+  `SESSION` (case is ignored; an empty value is refused with exit 2).
 - `cairn rex install`, `cairn rex status` and `cairn rex remove` manage `cairn.lua`, a Lua module beside the Rex
   `init.lua` that adds the action `cairn_resume`: pick a recent session, then focus the
   pane that already runs it, or resume it in a new tab. cairn owns that one file and
@@ -47,7 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loads the module, and always exits 0. `install` replaces a stale copy, so an update of
   cairn reaches a machine with one command. `--dry-run` prints the diff. Each change is
   checked with `rex config check`: a module that this `rex` does not load is not
-  written, and a change after which `init.lua` stops loading is undone. A `cairn.lua`
+  written, and a change with which a copy of the user's config does not load is not
+  made. The write is the last step, so a failed check or a stopped command changes
+  nothing. A file that changed during the command is left alone, and so is a link that
+  leads nowhere. A `cairn.lua`
   that cairn did not write is never replaced or deleted.
 - Error codes `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN` and `REX_CONFIG_BROKEN`.
 - `src/cairn/multiplexers/` (new): the placement types, and the Rex adapter under
@@ -61,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `REX_BLOCK`, `REX_SESSION` and `REX_CLIENT` from a caller that runs in a Rex pane.
   With the token a peer could register a command that Rex runs again after a restart,
   and with the others `rex send` or `rex capture` without a target acted on the
-  caller's pane. `REX_SERVER` and `REX_BIN_DIR` are kept.
+  caller's pane. `REX_SERVER` and `REX_BIN_DIR` are kept, so a peer can still name a
+  pane on purpose: this removes the inherited identity and is not a sandbox.
 
 ## [2.24.0]
 

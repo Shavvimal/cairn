@@ -379,13 +379,14 @@ prints the crontab line it would need and exits 2. The step-by-step operator wor
 ### Rex: resume and recall from your terminal
 
 Optional. If you run your agents in the Rex terminal multiplexer, cairn adds four things.
-If you do not, nothing changes: no config key, no output, no call to `rex`.
+If you do not, cairn never calls `rex` and needs no config key. The one visible change is a
+`placement` key in `cairn recall list --json` rows, which is `null`.
 
 **A resume key.** Press one key in Rex and pick from your recent Claude Code, Codex and
-Antigravity sessions, newest first, with title, project and time. If the session still
-runs in a pane, Rex jumps to that pane, so you never get a second copy of a live
-session. If it does not, Rex opens a new tab in the session's folder and resumes it
-there. The picker reaches every connected Rex app.
+Antigravity sessions, newest first, with title, project and time. If a Claude Code
+session still runs in a pane, Rex jumps to that pane instead of starting a second copy.
+Otherwise Rex opens a new tab in the session's folder and resumes it there. The picker
+lists the sessions of every project and reaches every connected Rex app.
 
 **Recall by Rex session.** When a session ends in a Rex pane, cairn records the Rex
 session and the pane in the exported document, and every later export keeps them:
@@ -395,10 +396,12 @@ cairn recall list "last week" --all-projects --multiplexer-session "Cairn"   # w
 cairn recall list today --json                                               # each row has "placement"
 ```
 
-**Peers that cannot touch your pane.** An agent started by `cairn invoke`, and a routine
+**Peers that do not inherit your pane.** An agent started by `cairn invoke`, and a routine
 child, no longer inherit the caller's pane (`REX_BLOCK`, `REX_SESSION`, `REX_CLIENT`) or
-its resume token (`OSC7577_TOKEN`). A peer cannot type into the pane of the agent that
-called it, read its screen, or register a command that Rex runs after a restart.
+its resume token (`OSC7577_TOKEN`). A `rex` command of the peer with no target no longer
+acts on the pane of the agent that called it, and the peer cannot sign a resume command
+for that pane. This removes the inherited identity; it is not a sandbox, and a peer can
+still name a pane on purpose.
 
 **One command to install and update.**
 
@@ -418,8 +421,8 @@ rex.bind("ctrl+cmd+r", "cairn_resume")
 
 Then run `rex config reload`. cairn owns `cairn.lua` and never edits `init.lua`, so your
 settings survive an update: after `uv tool upgrade cairn`, `cairn rex status` says `stale`
-and `cairn rex install` replaces the file. Each change is checked with `rex config check`,
-and a change that stops your config from loading is undone. A `cairn.lua` that cairn did
+and `cairn rex install` replaces the file. Each change is checked with `rex config check` on
+a copy of your config first, and a change that would stop it from loading is not made. A `cairn.lua` that cairn did
 not write is never replaced.
 
 Limits: only Claude Code reports its resume command to Rex today, so the jump to a live

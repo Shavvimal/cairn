@@ -21,7 +21,8 @@ says what cairn does with it, where the code is, and what was checked with a rea
 4. **One command keeps the add-on current.** `cairn rex install` writes or replaces the
    Lua module, `cairn rex status` says whether it is stale, `cairn rex remove` deletes it.
 
-A user without Rex sees no change: no new config key, no new output, no call to `rex`.
+For a user without Rex there is no new config key and no call to `rex`. One output
+changes: `cairn recall list --json` rows gain a `placement` key, which is `null`.
 
 ## 2. What kind of thing Rex is to cairn
 
@@ -77,6 +78,10 @@ caller's process, and a cron export has no pane at all. So the placement is read
 `hooks.handle`, travels in the queued request (`placement`, and `placement_problem`
 when something could not be read), and the worker writes it.
 
+The hook saves the request first and asks Rex second, then adds the placement to the
+saved request. A host that stops a slow hook therefore loses the placement and never
+the export: the request stays queued, and the next hook or the hourly sync exports it.
+
 - The pane is `REX_BLOCK`. A value that is not `block:<uuid>` gives no placement and a
   problem text.
 - The session comes from one call:
@@ -85,6 +90,10 @@ when something could not be read), and the worker writes it.
   about 50 ms on the test machine, and the Claude Code hook has 3 s.
 - `--autostart=false` matters: without it a `rex` command starts a server when none
   runs.
+- The call is bounded: `rex` gets 1 s for the server, is stopped 0.25 s later if it has
+  not exited, and each step of that stop takes at most 0.1 s. One call returns in under
+  2 s whatever `rex` does.
+- A label that is not one printable line is not stored. The session id is kept.
 - The binary is `$REX_BIN_DIR/rex` first, then `PATH`. The hook runs with a recorded
   `PATH` that does not hold Rex, and the pane's `REX_BIN_DIR` names the binary that
   matches its server.
@@ -93,7 +102,9 @@ when something could not be read), and the worker writes it.
 
 If the session cannot be read (the pane closes with the agent, the server is down, no
 binary), the pane alone is stored and the reason is in the hook result and in
-`cairn hook status`. The export never waits for Rex and never fails because of it.
+`cairn hook status`. The export does not depend on Rex. If the worker cannot write
+the placement into the document, the document is indexed first and the request then
+fails with that reason.
 
 ### Storage
 
@@ -110,8 +121,10 @@ multiplexer_session_label: "Demo"
   holds text, and every later export carries them forward. A document without them is
   byte-identical to an export of 2.24.0. `cairn_schema` stays 2 and nothing is
   re-exported.
-- A new placement replaces all four keys, so a session that is resumed in another pane
-  never keeps the session of the old one.
+- A placement in another pane replaces all four keys, so a session that is resumed in
+  another pane never keeps the session of the old one. A placement in the same pane
+  that has no session (the pane closes with its agent) keeps the session and label that
+  the document already holds.
 - The label is a snapshot. Rex lets the user rename a session and lets two sessions
   share a label, so the id is the key and the label is for people.
 - The worker writes them with `mutations.set_placement` between the export and the
@@ -123,7 +136,8 @@ multiplexer_session_label: "Demo"
   `pane`, `session` and `session_label`, or `null`.
 - Text rows show ` rex=LABEL` (the pane id when there is no label).
 - `--multiplexer-session VALUE` keeps the sessions whose stored session id or label is
-  `VALUE`. Case is ignored.
+  `VALUE`. Case is ignored. An empty value is refused (exit 2): an unset shell variable
+  must not list every session.
 
 ## 4. The peer environment
 
@@ -148,14 +162,15 @@ start one.
 (a date expression, default `last week`) and `ref` (a session reference, which skips
 the picker).
 
-1. It runs `cairn recall list WINDOW --json` and keeps the Claude Code, Codex and
+1. It runs `cairn recall list WINDOW --all-projects --json` and keeps the Claude Code, Codex and
    Antigravity sessions that are not subagents, newest first.
 2. It shows them with `rex.ui.pick`. Every connected Rex app gets the picker, a phone
    included, and the first answer wins.
-3. It looks for a pane whose program reported a resume command that holds the session
-   id (`program_resume_records`). If it finds one, it focuses that pane.
-4. Otherwise it runs `cairn resume REF --json` and opens a new tab with that command in
-   that directory. The tab stays open when the agent exits, so a failed resume shows its
+3. It runs `cairn resume REF --json`, which checks the reference and gives the command
+   and the directory of that one session.
+4. It looks for a pane whose program reported that command to Rex
+   (`program_resume_records`). If it finds one, it focuses that pane.
+5. Otherwise it opens a new tab with that command in that directory. The tab stays open when the agent exits, so a failed resume shows its
    error.
 
 A failure raises an error that names the command and what it printed. There is no
@@ -195,7 +210,7 @@ the module.
 | `absent` | no `cairn.lua` beside `init.lua` | writes it | nothing to do, exit 0 |
 | `current` | the file is the shipped text | writes nothing, keeps the mtime | deletes it |
 | `stale` | the file starts with cairn's marker line and differs from the shipped text | replaces it | deletes it |
-| `foreign` | a file without the marker line | refuses, exit 1 | refuses, exit 1 |
+| `foreign` | a file without the marker line, or a link that leads nowhere | refuses, exit 1 | refuses, exit 1 |
 
 The marker is the first line, `-- cairn:rex-addon vN`. `N` rises when the text
 changes, and a pinned hash in `tests/test_rex_addon.py` fails when the text changes
@@ -209,15 +224,27 @@ reports for `init.lua`).
 
 ### Checks
 
-Every write is checked with `rex config check`, which loads a file as Rex would and
-changes nothing:
+Every change is checked before it is made, with `rex config check`, which loads a file
+as Rex would and changes nothing:
 
-1. The shipped module alone, as a draft in a temporary directory, before the write. A
-   module that this `rex` does not load is not written.
-2. The user's `init.lua` before and after the write. If it loaded before and does not
-   load after, cairn puts the old file back and exits 1 (`REX_CONFIG_BROKEN`). A config
-   that does not load takes the user's own keys and resume rules with it.
-3. An `init.lua` that already had errors is reported in a note, and the change goes on.
+1. The shipped module alone, as a draft in a temporary directory. A module that this
+   `rex` does not load is not written.
+2. A copy of the user's config directory (its Lua files) with the change applied.
+   `require` looks beside the file that `rex` loads, so the copy stands in for the real
+   directory. If the copy has an error that the real `init.lua` does not have, cairn
+   changes nothing and exits 1 (`REX_CONFIG_BROKEN`). A config that does not load takes
+   the user's own keys and resume rules with it.
+3. An `init.lua` that has errors already is compared in the same way: a new error
+   refuses the change. When the errors are the same with and without the change, the
+   change is made and a note names them, because an error hides the lines after it
+   from the check.
+
+The write is the last step. A failed check, a `rex` that fails, or a command that is
+stopped leaves every file as it was, so there is nothing to undo. Just before the
+write, cairn compares the file with the bytes it read at the start: a file that an
+editor or a dotfiles tool changed in between is left alone (`REX_ADDON_FOREIGN`). A
+`rex` command that fails is `REX_UNAVAILABLE`. With `--json` each refusal prints the
+failure object of the error registry.
 
 So `install` and `remove` need the `rex` binary and an existing Rex config directory,
 and fail with `REX_UNAVAILABLE` without them. cairn never creates the directory.
@@ -243,8 +270,11 @@ never installs the add-on for a user who does not have it.
 | The action opens a tab with the label, directory and command from `cairn resume`, and the tab becomes the active one | The same test server, with a stand-in for `cairn` |
 | The action finds the pane of a running Claude Code session through `program_resume_records` and returns that pane | Run on a live server against a real session, with `ref=` |
 | A failing `cairn` command, a bad reference and a picker with no app each raise an error with the cause | The same test server |
-| `cairn rex install`, `status` and `remove`: write, unchanged, stale, replace, a refused remove that is undone, a foreign file | Run with the real `rex` binary in a temporary config directory |
+| `cairn rex install`, `status` and `remove`: write, unchanged, stale, replace, a remove that is refused while `init.lua` loads the module, a foreign file | Run with the real `rex` binary in a temporary config directory |
 | `rex` loads `cairn.lua`, and the item builder and `setup` give the expected values | `tests/test_rex_addon.py`, class `TestWithRealRex`, which runs where `rex` is installed |
+| The action itself: every project is listed, cairn names the session first, a live pane is matched on the whole command, a new tab gets the command, folder and label, a refused reference and a cancelled picker | The same class, with stand-ins for the Rex calls and the real Lua of `rex` (`tests/fixtures/rex/action_test.lua`) |
+| A `rex` that ignores SIGTERM is stopped in under 2.5 s | `tests/test_multiplexers.py`, with a stand-in binary that hangs |
+| A short reference focuses the live pane and opens no second tab. A reference with a wrong source is refused | Run on a live server against a real session |
 
 Not checked:
 
@@ -262,6 +292,13 @@ Not checked:
 - Only a program that reports a resume command to Rex is found in a live pane. Claude
   Code does. For a Codex or Antigravity session that still runs, the action opens a
   second tab.
+- A live pane is matched on the whole command that `cairn resume` gives (the program,
+  the resume word and the full id), so an id inside another argument does not match.
+- To find a live pane the action asks each terminal pane of each session in turn. The
+  scan has no limit of its own besides the 30 s of the action.
+- The placement is the last place the session ended in Rex. A later rename or move in
+  Rex does not change the stored keys.
+- The scrub is not a sandbox. A peer keeps `REX_SERVER` and can name a pane on purpose.
 - A Rex action has 30 s. Each cairn command in it has 10 s. Time in the picker does not
   count.
 - The picker shows times in UTC, as `cairn recall list` gives them.

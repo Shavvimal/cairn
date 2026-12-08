@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -126,6 +127,41 @@ class TestRexCapture(unittest.TestCase):
             "rex api call exited 4: Error: no Rex server is running",
         )
 
+    def test_a_rex_that_hangs_is_stopped_inside_the_hook_budget(self):
+        # The host gives a session-end hook 3 s. A rex that ignores SIGTERM must not use them.
+        fake_rex.install(self.bin, hang=True)
+        started = time.monotonic()
+        captured = capture(self.env(REX_BLOCK=PANE))
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.assert_pane_only(captured, "rex api did not exit in 1.25 s and was stopped")
+
+    def test_a_bin_dir_that_cannot_be_read_keeps_the_pane(self):
+        self.bin.mkdir(parents=True)
+        (self.bin / "rex").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.bin.chmod(0o000)
+        self.addCleanup(self.bin.chmod, 0o700)
+        self.assert_pane_only(
+            capture(self.env(REX_BLOCK=PANE)), "rex is not in REX_BIN_DIR or on PATH"
+        )
+
+    def test_a_label_that_is_not_one_line_keeps_the_session_and_drops_the_label(self):
+        for label in ("bad\tlabel", "two\nlines", "del\x7f", " ", ""):
+            with self.subTest(label=label):
+                fake_rex.install(self.bin, resolve=fake_rex.resolved(label=label))
+                self.assertEqual(
+                    capture(self.env(REX_BLOCK=PANE)),
+                    Capture(
+                        Placement("rex", PANE, SESSION), f"the label of {SESSION} is not stored"
+                    ),
+                )
+
+    def test_an_answer_for_another_target_keeps_the_pane(self):
+        other = "block:00000000-0000-7000-8000-00000000000f"
+        fake_rex.install(self.bin, resolve=fake_rex.resolved(pane=other))
+        self.assert_pane_only(
+            capture(self.env(REX_BLOCK=PANE)), "target.resolve answered for another target"
+        )
+
     def test_a_missing_binary_keeps_the_pane(self):
         self.assert_pane_only(
             capture(self.env(REX_BLOCK=PANE)), "rex is not in REX_BIN_DIR or on PATH"
@@ -139,7 +175,6 @@ class TestRexCapture(unittest.TestCase):
             json.dumps(fake_rex.resolved(session="window:x")): (
                 "target.resolve gave no session id: 'window:x'"
             ),
-            json.dumps(fake_rex.resolved(label=" ")): f"target.resolve gave no label for {SESSION}",
         }
         for stdout, reason in answers.items():
             with self.subTest(stdout=stdout):

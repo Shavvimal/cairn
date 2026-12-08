@@ -363,17 +363,30 @@ class TestPlacementKeys(unittest.TestCase):
         self.assertTrue(text.startswith(head + "status: active"))
         self.assertTrue(text.endswith("\n---\n" + body))
 
-    def test_a_none_value_removes_the_key_of_an_older_placement(self):
+    def test_a_placement_in_another_pane_removes_the_older_session(self):
+        other = {
+            **self.FULL,
+            "multiplexer_pane": "block:00000000-0000-7000-8000-00000000000c",
+            "multiplexer_session": None,
+            "multiplexer_session_label": None,
+        }
+        results, text, _ = self.run_set([self.FULL, other])
+        self.assertEqual(results, [True, True])
+        fm = parse_frontmatter(text)
+        self.assertEqual(fm["multiplexer_pane"], other["multiplexer_pane"])
+        self.assertNotIn("multiplexer_session", fm)
+        self.assertNotIn("multiplexer_session_label", fm)
+
+    def test_a_pane_only_placement_in_the_same_pane_keeps_the_known_session(self):
+        # The pane closes with its agent, so the session cannot be asked this time.
         pane_only = {**self.FULL, "multiplexer_session": None, "multiplexer_session_label": None}
         results, text, _ = self.run_set([self.FULL, pane_only])
         self.assertEqual(results, [True, True])
         fm = parse_frontmatter(text)
-        self.assertEqual(fm["multiplexer_pane"], self.FULL["multiplexer_pane"])
-        self.assertNotIn("multiplexer_session", fm)
-        self.assertNotIn("multiplexer_session_label", fm)
+        self.assertEqual({key: fm[key] for key in self.FULL}, self.FULL)
 
     def test_a_value_that_is_not_one_line_is_refused_and_nothing_is_written(self):
-        for bad in ("two\nlines", "tab\there", " ", "line\u2028break"):
+        for bad in ("two\nlines", "tab\there", " ", "line\u2028break", "del\x7f", "c1\x85"):
             with self.subTest(bad=bad):
                 (written,), text, err = self.run_set(
                     [{**self.FULL, "multiplexer_session_label": bad}]

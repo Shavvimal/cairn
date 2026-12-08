@@ -16,7 +16,7 @@ local SHELL = TERMINAL .. ".shell"
 local WINDOW = "last week"   -- any date expression that "cairn recall list" takes
 local COMMAND_TIMEOUT_S = 10 -- for each cairn command; a Rex action has 30 s in all
 local PICKER_LIMIT = 2000    -- the most items that rex.ui.pick takes
-local LABEL_LIMIT = 128      -- the longest tab label that Rex takes
+local LABEL_LIMIT = 128      -- the longest tab label that Rex takes, counted here in bytes
 
 -- Sources whose sessions "cairn resume" can start again. Other rows are documents.
 local RESUMABLE = { claude = true, codex = true, antigravity = true }
@@ -59,7 +59,7 @@ local function picker_items(rows)
   end
   table.sort(sessions, function(a, b) return (a.time or "") > (b.time or "") end)
 
-  local home = os.getenv("HOME") or ""
+  local home = (os.getenv("HOME") or ""):gsub("/+$", "")
   local items, titles = {}, {}
   for _, row in ipairs(sessions) do
     local title = (row.title or ""):gsub("<[^>]+>", ""):gsub("^%s+", "")
@@ -67,7 +67,9 @@ local function picker_items(rows)
     local where = {}
     if row.project then where[#where + 1] = row.project end
     if row.cwd then
-      local in_home = home ~= "" and row.cwd:sub(1, #home) == home
+      -- The home directory itself or a path below it, never a sibling directory whose
+      -- name only starts the same way.
+      local in_home = home ~= "" and (row.cwd == home or row.cwd:sub(1, #home + 1) == home .. "/")
       where[#where + 1] = in_home and ("~" .. row.cwd:sub(#home + 1)) or row.cwd
     end
     local when = row.time and (row.time:sub(1, 10) .. " " .. row.time:sub(12, 16) .. " UTC") or ""
@@ -83,10 +85,20 @@ local function picker_items(rows)
   return items, titles
 end
 
--- The pane whose program reported a resume command that holds this session id, or nil.
+-- Whether the list command starts with every element of prefix, in order.
+local function starts_with(command, prefix)
+  for index, part in ipairs(prefix) do
+    if command[index] ~= part then return false end
+  end
+  return true
+end
+
+-- The pane whose program reported this resume command to Rex, or nil. argv is what
+-- "cairn resume" gives (claude --resume ID), and a reported command is that plus the
+-- flags Rex keeps, so the match is on the program, the resume word and the whole id.
 -- Only a program that reports to Rex is found. Claude Code does; the Rex docs list the
 -- others ("Session Restore", "Programs That Resume").
-local function live_pane(session_id)
+local function live_pane(argv)
   -- An action is attached to its own session only. This opens the others to this one
   -- run of the action, without joining them as a client.
   checked("session.attach_all", rex.call("session.attach_all", { event_scope = "session" }))
@@ -96,21 +108,21 @@ local function live_pane(session_id)
       rex.session.list_blocks{ session_id = session.session_id })
     for _, block in ipairs(held.blocks or {}) do
       if block.creator_name == TERMINAL and block.placement == "placed" then
-        local reported = checked("program_resume_records", rex.call("block.method", {
+        -- A pane that closed after it was listed does not answer. It is not a match,
+        -- and it must not stop the search of the other panes.
+        local reported = rex.call("block.method", {
           session_id = session.session_id,
           block_id   = block.block_id,
           method     = "program_resume_records",
           args       = {},
-        }))
-        for _, record in ipairs(reported.records or {}) do
-          for _, part in ipairs(record.command or {}) do
-            if part == session_id then
-              return {
-                session_id = session.session_id,
-                window_id  = block.window_id,
-                block_id   = block.block_id,
-              }
-            end
+        })
+        for _, record in ipairs(reported and reported.records or {}) do
+          if type(record.command) == "table" and starts_with(record.command, argv) then
+            return {
+              session_id = session.session_id,
+              window_id  = block.window_id,
+              block_id   = block.block_id,
+            }
           end
         end
       end
@@ -128,11 +140,26 @@ local function show(ctx, session_id, window_id)
   end
 end
 
-local function resume(cairn, ctx, reference, title)
-  local session_id = reference:match("^[%w-]+:(.+)$")
-  if session_id == nil then error("cairn: not a session reference: " .. reference, 0) end
+-- text cut to at most limit bytes, at the start of a UTF-8 character.
+local function clipped(text, limit)
+  if #text <= limit then return text end
+  local cut = limit
+  -- A byte from 0x80 to 0xBF continues a character: step back to the byte before it.
+  while cut > 0 and text:byte(cut + 1) >= 0x80 and text:byte(cut + 1) < 0xC0 do
+    cut = cut - 1
+  end
+  return text:sub(1, cut)
+end
 
-  local pane = live_pane(session_id)
+local function resume(cairn, ctx, reference, title)
+  -- cairn checks the reference and names the one session it means. Its command is then
+  -- what a live pane is matched on, so a short or a wrong reference cannot focus a pane.
+  local target = cairn_json(cairn, { "resume", reference, "--json" })
+  if type(target.argv) ~= "table" or #target.argv == 0 or type(target.cwd) ~= "string" then
+    error("cairn resume " .. reference .. " --json: no argv and cwd in the output", 0)
+  end
+
+  local pane = live_pane(target.argv)
   if pane ~= nil then
     checked("session.focus_block", rex.session.focus_block{
       session_id = pane.session_id, block_id = pane.block_id })
@@ -140,12 +167,9 @@ local function resume(cairn, ctx, reference, title)
     return { focused = pane.block_id }
   end
 
-  local target = cairn_json(cairn, { "resume", reference, "--json" })
-  if type(target.argv) ~= "table" or #target.argv == 0 or type(target.cwd) ~= "string" then
-    error("cairn resume " .. reference .. " --json: no argv and cwd in the output", 0)
-  end
   local window = checked("session.new_window", rex.session.new_window{
-    window_label = (title or reference):sub(1, LABEL_LIMIT),
+    session_id   = ctx.session_id,
+    window_label = clipped(title or reference, LABEL_LIMIT),
     layout = rex.layout.block{ flavor = SHELL, options = {
       command = target.argv,
       cwd     = target.cwd,
@@ -193,7 +217,10 @@ function M.setup(opts)
       if args.ref ~= nil then return resume(cairn, ctx, args.ref, nil) end
 
       local window = args.window or WINDOW
-      local items, titles = picker_items(cairn_json(cairn, { "recall", "list", window, "--json" }))
+      -- Every project: without the flag cairn lists the sessions of its working directory,
+      -- and that is the directory of the Rex server.
+      local items, titles = picker_items(
+        cairn_json(cairn, { "recall", "list", window, "--all-projects", "--json" }))
       if #items == 0 then error("cairn: no session to resume in " .. window, 0) end
 
       local reference, why, detail = rex.ui.pick{

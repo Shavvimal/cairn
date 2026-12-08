@@ -38,11 +38,16 @@ def capture(env: Mapping[str, str]) -> Capture:
         # What is degraded: the document names the pane without its session. The
         # problem text goes into the hook result and the queued request.
         return Capture(Placement(NAME, pane), f"only the pane is recorded: {exc}")
+    if not label or not label.isprintable():
+        # Rex gives every session a label and refuses a control character in one. If
+        # another value arrives all the same, it cannot be one front-matter line: the
+        # id is the key, so keep the id.
+        return Capture(Placement(NAME, pane, session), f"the label of {session} is not stored")
     return Capture(Placement(NAME, pane, session, label))
 
 
 def _session_of(pane: str, env: Mapping[str, str]) -> tuple[str, str]:
-    """The id and the label of the session that holds ``pane`` now."""
+    """The id and the label of the session that holds ``pane`` now (``""``: no label)."""
     binary = find_binary(env)
     if binary is None:
         raise RexError("rex is not in REX_BIN_DIR or on PATH")
@@ -55,9 +60,9 @@ def _session_of(pane: str, env: Mapping[str, str]) -> tuple[str, str]:
     target = result.get("target")
     if result.get("status") != "resolved" or not isinstance(target, dict):
         raise RexError(str(result.get("reason") or f"target.resolve said {result.get('status')}"))
+    if result.get("query") != pane or target.get("kind") != "session":
+        raise RexError("target.resolve answered for another target")
     session, label = target.get("session_id"), target.get("label")
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
         raise RexError(f"target.resolve gave no session id: {session!r}")
-    if not isinstance(label, str) or not label.strip():
-        raise RexError(f"target.resolve gave no label for {session}")
-    return session, label.strip()
+    return session, label.strip() if isinstance(label, str) else ""

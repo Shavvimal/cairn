@@ -48,16 +48,29 @@ def allowed(config: CairnConfig, event: SessionEvent) -> bool:
     return bool(coll and coll.sync.enabled and coll.sync.on_hook is not False)
 
 
-def enqueue(
-    config: CairnConfig, event: SessionEvent, captured: Capture | None = None
-) -> Path | None:
-    """Save the request. ``captured`` is what the hook process read of its own placement."""
+def enqueue(config: CairnConfig, event: SessionEvent) -> Path | None:
     if not allowed(config, event):
         return None
     path = request_path(config, f"{event.source}:{event.session_id}")
     with locked(lock_path(job_dir(config), "queue")):
-        atomic_write(path, json.dumps(queued_request(event, captured or Capture())))
+        atomic_write(path, json.dumps(queued_request(event, Capture())))
     return path
+
+
+def attach_placement(config: CairnConfig, path: Path, captured: Capture) -> None:
+    """Add what the hook read of its own placement to the request it just saved.
+
+    The request is on disk before the multiplexer is asked, so a host that stops a
+    slow hook loses the placement and never the export. A request that a worker of
+    another session has already taken is left alone.
+    """
+    report = captured.report()
+    if not report:
+        return
+    with locked(lock_path(job_dir(config), "queue")):
+        request = json.loads(path.read_text(encoding="utf-8"))
+        if request["state"] == "queued":
+            atomic_write(path, json.dumps({**request, **report}))
 
 
 def request_path(config: CairnConfig, reference: str) -> Path:
@@ -66,8 +79,7 @@ def request_path(config: CairnConfig, reference: str) -> Path:
 
 
 def queued_request(event: SessionEvent, captured: Capture) -> dict:
-    """A new request. The placement travels in it: only the hook process runs in the
-    session's pane, and one worker drains the requests of every session."""
+    """A new request. ``captured`` is the placement a retried request already holds."""
     return {
         "event": asdict(event),
         "generation": uuid.uuid4().hex,
@@ -118,10 +130,13 @@ def launch(config: CairnConfig) -> int:
 
 def handle(config: CairnConfig, harness: str, payload: object) -> dict:
     event = get_harness(harness).decode(payload)
-    captured = capture(os.environ)
-    path = enqueue(config, event, captured)
+    path = enqueue(config, event)
     if path is None:
         return {"state": "disabled", "source": event.source}
+    # The placement travels in the request: only this process runs in the session's
+    # pane, and one worker drains the requests of every session.
+    captured = capture(os.environ)
+    attach_placement(config, path, captured)
     try:
         pid = launch(config)
     except OSError as exc:
@@ -227,14 +242,16 @@ def _process(config: CairnConfig, event: SessionEvent, placement: Placement | No
         config, event.source, event.session_id, event.transcript_path, update_index=False
     )
     # The document's preserved tail keeps the placement across later exports, which run
-    # with no pane.
-    if placement is not None and not set_placement(
+    # with no pane. A placement that cannot be written fails the request, after the
+    # index update: the exported document is searchable all the same.
+    stamped = placement is None or set_placement(
         lambda _id: document, event.session_id, placement.tail_fields()
-    ):
-        raise RuntimeError(f"placement not written on {document}")
+    )
     # The durable worker waits for the index as it always has (no deadline): a
     # bounded wait here would exhaust hook retries behind one long ``qmd embed``.
     _update_index(config, BY_NAME[event.source].collection, math.inf)
+    if not stamped:
+        raise RuntimeError(f"placement not written on {document}")
 
 
 def worker(config: CairnConfig) -> int:

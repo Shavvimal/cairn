@@ -235,6 +235,19 @@ class TestRecallList(_RecallFixture):
                 code, out = self._run([*argv, other])
                 self.assertEqual((code, json.loads(out)), (0, []))
 
+    def test_an_empty_multiplexer_session_is_refused(self):
+        # An unset shell variable gives "", which must not list every session.
+        err = io.StringIO()
+        for empty in ("", "  "):
+            with (
+                self.subTest(empty=empty),
+                redirect_stderr(err),
+                self.assertRaises(SystemExit) as stop,
+            ):
+                self._run(["list", "today", "--all-projects", "--multiplexer-session", empty])
+            self.assertEqual(stop.exception.code, 2)
+        self.assertIn("--multiplexer-session: must not be empty", err.getvalue())
+
     def _set_owner(self, line: str) -> None:
         root = Path(json.loads(Path(os.environ["CAIRN_CONFIG"]).read_text())["data_root"])
         (doc,) = (root / "claude-code-sessions").rglob("*.md")

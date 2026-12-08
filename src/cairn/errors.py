@@ -393,32 +393,40 @@ _ENTRIES = (
     ),
     ErrorCode(
         "REX_UNAVAILABLE",
-        "cairn rex found no rex binary, or no Rex config directory.",
+        "cairn rex found no rex binary or no Rex config directory, or a rex command failed.",
         "cairn checks each change of the add-on with 'rex config check', and it does "
         "not create a Rex config directory.",
         "Run the command in a Rex pane, where REX_BIN_DIR names the binary.",
         ("cairn", "rex", "status"),
         1,
         False,
-        ("src/cairn/multiplexers/rex/addon.py:AddonError",),
+        (
+            "src/cairn/multiplexers/rex/addon.py:AddonError",
+            "src/cairn/multiplexers/rex/addon.py:main",
+        ),
         "stderr code line; the failure object in --json",
     ),
     ErrorCode(
         "REX_ADDON_FOREIGN",
-        "A cairn.lua that cairn did not write is beside the Rex init.lua.",
-        "cairn replaces and deletes only a file that starts with its own marker line.",
-        "Move the file aside, or keep it and do not use the add-on.",
+        "A cairn.lua that cairn did not write is beside the Rex init.lua, or the file "
+        "changed while the command ran.",
+        "cairn replaces and deletes only a file that starts with its own marker line and "
+        "that still holds what cairn read.",
+        "Run the command again. Move a foreign file aside, or keep it and do not use the add-on.",
         ("cairn", "rex", "status"),
         1,
         False,
-        ("src/cairn/multiplexers/rex/addon.py:ForeignFile",),
+        (
+            "src/cairn/multiplexers/rex/addon.py:ForeignFile",
+            "src/cairn/multiplexers/rex/addon.py:main",
+        ),
         "stderr code line; the failure object in --json",
     ),
     ErrorCode(
         "REX_CONFIG_BROKEN",
-        "The Rex config does not load with the change, or rex does not load the add-on.",
+        "The Rex config would not load with the change, or rex does not load the add-on.",
         "A config that does not load takes the user's keys and resume rules with it, so "
-        "cairn undoes the change.",
+        "cairn checks a copy of the config first and does not make the change.",
         "Read the rex message. Before 'cairn rex remove', delete the lines of init.lua "
         "that load the add-on.",
         ("cairn", "rex", "status"),

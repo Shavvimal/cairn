@@ -5,10 +5,13 @@ The stand-in appends each argv it gets to ``rex-calls.jsonl`` beside itself.
 
 - ``api call target.resolve`` prints the ``resolve`` answer given to ``install``, or exits
   with ``exit`` and prints ``stderr``.
-- ``config check PATH --json`` loads nothing. It follows three rules that the real rex
-  has: a file that holds the text ``LUA-ERROR`` has an error, an ``init.lua`` that says
-  ``require("cairn")`` needs a ``cairn.lua`` beside it, and with a sound one it defines
+- ``config check PATH --json`` loads nothing. It follows the rules that the real rex
+  has: a file that holds the text ``LUA-ERROR`` has an error; an ``init.lua`` that says
+  ``require("cairn")`` needs a ``cairn.lua`` beside it; that module must define
+  ``M.setup``, or the call of ``setup`` fails; and with a sound module the config defines
   the action ``cairn_resume``.
+- ``hang`` makes every call ignore SIGTERM and sleep, as a rex that is stuck would.
+- ``config_exit`` makes ``config check`` fail with that status and no JSON.
 """
 
 from __future__ import annotations
@@ -31,6 +34,11 @@ argv = sys.argv[1:]
 with (here / "rex-calls.jsonl").open("a", encoding="utf-8") as log:
     log.write(json.dumps(argv) + "\\n")
 args = [a for a in argv if a not in ("--autostart=false", "--timeout", "1s")]
+if script.get("hang"):
+    import signal, time
+
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(60)
 
 
 def error(message):
@@ -43,6 +51,9 @@ if args[:3] == ["api", "call", "target.resolve"]:
         sys.exit(script["exit"])
     sys.stdout.write(script["stdout"])
 elif args[:2] == ["config", "check"]:
+    if script.get("config_exit"):
+        sys.stderr.write("Error: rex could not read the file\\n")
+        sys.exit(script["config_exit"])
     path = Path(args[2])
     text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
     module = path.parent / "cairn.lua"
@@ -54,6 +65,8 @@ elif args[:2] == ["config", "check"]:
             diagnostics.append(error("module cairn not found"))
         elif "LUA-ERROR" in module.read_text(encoding="utf-8", errors="replace"):
             diagnostics.append(error("cairn.lua:1: syntax error"))
+        elif "function M.setup" not in module.read_text(encoding="utf-8", errors="replace"):
+            diagnostics.append(error("init.lua:1: attempt to index a boolean value"))
         else:
             actions.append({"name": "cairn_resume", "source": "cairn.lua:1"})
     print(json.dumps({"path": str(path), "exists": path.exists(), "actions": actions,
@@ -84,11 +97,19 @@ def install(
     stdout: str | None = None,
     exit: int = 0,
     stderr: str = "",
+    hang: bool = False,
+    config_exit: int = 0,
 ) -> Path:
     """Write the stand-in into ``directory`` and return the directory."""
     directory.mkdir(parents=True, exist_ok=True)
     text = stdout if stdout is not None else json.dumps(resolve if resolve else resolved())
-    script = {"stdout": text, "exit": exit, "stderr": stderr}
+    script = {
+        "stdout": text,
+        "exit": exit,
+        "stderr": stderr,
+        "hang": hang,
+        "config_exit": config_exit,
+    }
     (directory / "rex-script.json").write_text(json.dumps(script), encoding="utf-8")
     binary = directory / "rex"
     binary.write_text(f"#!{sys.executable}\n{_BODY}", encoding="utf-8")

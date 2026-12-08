@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Final
 
 from .frontmatter import (
-    LINE_BREAKS,
     PLACEMENT_FIELDS,
     FrontmatterParseError,
     rewrite_preserved_tail,
@@ -244,15 +243,18 @@ def set_owner(find_file: FindFile, session_id: str, owner: str) -> bool:
 
 def _one_line(value: str) -> bool:
     """Whether ``value`` is text that fits one front-matter line as it is."""
-    return bool(value.strip()) and not any(ord(c) < 32 or c in LINE_BREAKS for c in value)
+    return bool(value.strip()) and value.isprintable()
 
 
 def set_placement(find_file: FindFile, session_id: str, fields: Mapping[str, str | None]) -> bool:
     """Replace the placement keys (:data:`cairn.frontmatter.PLACEMENT_FIELDS`) of a session.
 
-    ``fields`` names every placement key. A ``None`` value removes its key, so a new
-    placement never keeps a part of an older one. A value that is blank or holds a
-    control character or a line break is refused: it could not stay one line.
+    ``fields`` names every placement key. A ``None`` value removes its key, so a
+    placement in another pane never keeps a part of an older one. In the same pane a
+    ``None`` value keeps the stored one: the pane is where it was, and the multiplexer
+    could not be asked this time (the pane closes with its agent). A value that is blank or holds a
+    character that does not print (a control character, a line break) is refused: it
+    could not stay one line.
     """
     if set(fields) != set(PLACEMENT_FIELDS):
         print(f"Error: a placement names exactly {', '.join(PLACEMENT_FIELDS)}", file=sys.stderr)
@@ -263,11 +265,12 @@ def set_placement(find_file: FindFile, session_id: str, fields: Mapping[str, str
             return False
 
     def mutate(fm: dict) -> None:
+        same_pane = all(fm.get(key) == fields[key] for key in PLACEMENT_FIELDS[:2])
         for key, value in fields.items():
-            if value is None:
-                fm.pop(key, None)
-            else:
+            if value is not None:
                 fm[key] = value
+            elif not same_pane:
+                fm.pop(key, None)
 
     return _mutate_file(find_file, session_id, mutate)
 

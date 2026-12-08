@@ -1173,11 +1173,33 @@ def _adapter_env_names(adapter: str) -> set[str]:
     return names
 
 
+def _error_codes() -> set[str]:
+    """The codes of the error registry: the first argument of each ``ErrorCode(...)``."""
+    return {
+        node.args[0].value
+        for node in ast.walk(_modules()["cairn.errors"])
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "ErrorCode"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    }
+
+
+def _is_adapter_env_name(adapter: str, text: str) -> bool:
+    """Whether ``text`` is a variable of ``adapter``: a name it declares, or any name with
+    its prefix (``REX_SERVER`` for ``cairn.multiplexers.rex``), which covers a variable the
+    adapter itself never reads. A code of the error registry is not a variable."""
+    prefix = adapter.rpartition(".")[2].upper() + "_"
+    shaped = re.fullmatch(rf"{prefix}[A-Z0-9_]+", text) is not None
+    return text in _adapter_env_names(adapter) or (shaped and text not in _error_codes())
+
+
 def _adapter_env_names_elsewhere() -> set[str]:
     """Where a module outside an adapter writes one of that adapter's variable names."""
     found = set()
     for adapter in {a for module in _modules() if (a := _adapter_of(module)) is not None}:
-        names = _adapter_env_names(adapter)
         for module, tree in _modules().items():
             if _adapter_of(module) == adapter:
                 continue
@@ -1185,7 +1207,7 @@ def _adapter_env_names_elsewhere() -> set[str]:
                 if (
                     isinstance(node, ast.Constant)
                     and isinstance(node.value, str)
-                    and node.value in names
+                    and _is_adapter_env_name(adapter, node.value)
                 ):
                     found.add(f"{module}:{node.lineno} {node.value}")
     return found
@@ -1214,6 +1236,13 @@ class TestMultiplexerAdaptersStayBehindThePackage(unittest.TestCase):
                 "OSC7577_TOKEN",
             },
         )
+        # A variable the adapter never reads is caught by its prefix; an error code is not.
+        rex = "cairn.multiplexers.rex"
+        self.assertTrue(_is_adapter_env_name(rex, "REX_SERVER"))
+        self.assertTrue(_is_adapter_env_name(rex, "OSC7577_TOKEN"))
+        self.assertFalse(_is_adapter_env_name(rex, "REX_CONFIG_BROKEN"))
+        self.assertFalse(_is_adapter_env_name(rex, "rex"))
+        self.assertIn("REX_CONFIG_BROKEN", _error_codes())
         # With no import seen, the first check would pass too.
         graph = _import_graph()
         self.assertIn("cairn.multiplexers.rex.placement", graph["cairn.multiplexers"])

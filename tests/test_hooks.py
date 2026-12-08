@@ -844,6 +844,18 @@ class TestPlacementStamp(StoreFixture):
         self.assertEqual(fm["multiplexer_pane"], other)
         self.assertNotIn("multiplexer_session", fm)
 
+    def test_the_same_pane_closing_later_keeps_the_session_it_recorded(self):
+        sid = "019a0000-0000-7000-8000-000000closes"
+        self.handle_in_pane(sid)
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        # The agent ends once more in the same pane, and this time the pane closes.
+        fake_rex.install(self.rex, resolve=fake_rex.not_found())
+        result = self.handle_in_pane(sid)
+        self.assertIsNone(result["placement"]["session"])
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
+        self.assertEqual([fm.get(key) for key in PLACEMENT_FIELDS], ["rex", PANE, SESSION, LABEL])
+
     def test_outside_a_multiplexer_the_request_and_the_document_are_unchanged(self):
         sid = "019a0000-0000-7000-8000-000000000out"
         with patch("cairn.hooks.launch", return_value=1):
@@ -858,6 +870,7 @@ class TestPlacementStamp(StoreFixture):
 
     def test_retry_keeps_the_placement(self):
         sid = "019a0000-0000-7000-8000-0000000retry"
+        fake_rex.install(self.rex, resolve=fake_rex.not_found())
         result = self.handle_in_pane(sid)
         path = Path(result["request"])
         request = json.loads(path.read_text())
@@ -867,12 +880,66 @@ class TestPlacementStamp(StoreFixture):
         retried = json.loads(path.read_text())
         self.assertEqual(retried["state"], "queued")
         self.assertEqual(retried["placement"], request["placement"])
+        self.assertIn("only the pane is recorded", retried["placement_problem"])
+        self.assertEqual(retried["placement_problem"], request["placement_problem"])
+
+    def test_the_request_is_saved_before_the_multiplexer_is_asked(self):
+        # A host that stops a slow hook must lose the placement, never the export.
+        sid = "019a0000-0000-7000-8000-0000000first"
+        payload = self.payload(sid)
+        saved_before = []
+
+        def stopped_by_the_host(_env):
+            path = hooks.request_path(config.get_config(), f"codex:{sid}")
+            saved_before.append(json.loads(path.read_text())["state"])
+            raise KeyboardInterrupt
+
+        with (
+            patch.dict(os.environ, self.pane),
+            patch("cairn.hooks.capture", side_effect=stopped_by_the_host),
+            patch("cairn.hooks.launch", return_value=1),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            hooks.handle(config.get_config(), "codex", payload)
+        self.assertEqual(saved_before, ["queued"])
+        # The next worker (another hook's, or the hourly sync's) exports it without a stamp.
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        self.assertNotIn("multiplexer", self.document(sid).read_text(encoding="utf-8"))
+
+    def test_a_request_that_a_worker_has_taken_is_not_rewritten(self):
+        sid = "019a0000-0000-7000-8000-0000000taken"
+        cfg = config.get_config()
+        event = get_harness("codex").decode(self.payload(sid))
+        path = hooks.enqueue(cfg, event)
+        assert path is not None
+        running = {**json.loads(path.read_text()), "state": "running"}
+        path.write_text(json.dumps(running))
+        with patch.dict(os.environ, self.pane):
+            hooks.attach_placement(cfg, path, hooks.capture(os.environ))
+        self.assertEqual(json.loads(path.read_text()), running)
 
     def test_a_stamp_that_cannot_be_written_fails_the_request(self):
         sid = "019a0000-0000-7000-8000-00000000fail"
         self.handle_in_pane(sid)
-        with patch("cairn.hooks.set_placement", return_value=False):
+        with (
+            patch("cairn.hooks.set_placement", return_value=False),
+            patch("cairn.hooks._update_index") as update_index,
+        ):
             self.assertEqual(hooks.worker(config.get_config()), 1)
+        # The exported document is indexed all the same: the stamp is the optional part.
+        update_index.assert_called_once()
         (request,) = hooks.status(config.get_config())["requests"]
         self.assertEqual(request["state"], "failed")
         self.assertIn("placement not written", request["error"])
+
+    def test_the_stamp_is_written_before_the_index_update(self):
+        sid = "019a0000-0000-7000-8000-0000000order"
+        self.handle_in_pane(sid)
+        seen = []
+
+        def index_sees(*_args):
+            seen.append("multiplexer_pane" in self.document(sid).read_text(encoding="utf-8"))
+
+        with patch("cairn.hooks._update_index", side_effect=index_sees):
+            self.assertEqual(hooks.worker(config.get_config()), 0)
+        self.assertEqual(seen, [True])

@@ -11,9 +11,8 @@ import os
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 
-from ...procs import run_capped
+from ...procs import ProcessCleanupError, run_capped
 
 BINARY = "rex"
 # The id of the pane, as ``block:<uuid>``. The rex command takes it as its default target.
@@ -33,11 +32,13 @@ CONFIG_ENV = "REX_CONFIG"
 # anyway, and without REX_SERVER a rex command could start a second server.
 PEER_SCRUB_ENV = ("OSC7577_TOKEN", PANE_ENV, "REX_SESSION", "REX_CLIENT")
 
-# rex waits this long for the server. A hook has 3 s in all, and a live server answers
-# in about 50 ms.
+# A session-end hook has 3 s in all, and a live server answers in about 50 ms. rex
+# itself gives up on the server after REQUEST_TIMEOUT_S. A rex that does not exit
+# PROCESS_MARGIN_S later is killed, and each step of that cleanup takes at most
+# KILL_GRACE_S, so one call returns in under 2 s whatever rex does.
 REQUEST_TIMEOUT_S = 1
-# Time for the rex process itself to start and exit, on top of its own request limit.
-PROCESS_MARGIN_S = 1.0
+PROCESS_MARGIN_S = 0.25
+KILL_GRACE_S = 0.1
 OUTPUT_TAIL = 500
 
 
@@ -53,9 +54,10 @@ def find_binary(env: Mapping[str, str]) -> str | None:
     """
     directory = env.get(BIN_DIR_ENV)
     if directory:
-        candidate = Path(directory) / BINARY
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        candidate = os.path.join(directory, BINARY)
+        # os.path.isfile answers False for a directory it may not read; Path.is_file raises.
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     return shutil.which(BINARY, path=env.get("PATH"))
 
 
@@ -64,10 +66,13 @@ def run(
 ) -> subprocess.CompletedProcess[str]:
     """Run one rex command that only reads. It never starts a server and never waits long."""
     argv = [binary, "--autostart=false", "--timeout", f"{REQUEST_TIMEOUT_S}s", *args]
+    deadline = REQUEST_TIMEOUT_S + PROCESS_MARGIN_S
     try:
-        return run_capped(argv, timeout=REQUEST_TIMEOUT_S + PROCESS_MARGIN_S, env=env)
+        return run_capped(argv, timeout=deadline, env=env, grace_s=KILL_GRACE_S)
     except subprocess.TimeoutExpired as exc:
-        raise RexError(f"rex {args[0]} gave no answer in {exc.timeout:g} s") from exc
+        raise RexError(f"rex {args[0]} did not exit in {deadline:g} s and was stopped") from exc
+    except ProcessCleanupError as exc:
+        raise RexError(f"rex {args[0]} did not exit in {deadline:g} s: {exc}") from exc
     except OSError as exc:
         raise RexError(f"rex could not be started: {exc}") from exc
 

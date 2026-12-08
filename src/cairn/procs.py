@@ -73,8 +73,12 @@ def run_capped(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     input: str | None = None,
+    grace_s: float = KILL_GRACE_S,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``command`` with captured text output; kill its process group on timeout.
+
+    ``grace_s`` bounds each step of the cleanup after a timeout (SIGTERM, SIGKILL, the
+    last read, the reap), so a caller with a deadline of its own can keep it short.
 
     ``input`` is written to the child's stdin, which is then closed; without it the
     child's stdin is ``/dev/null``.
@@ -100,17 +104,17 @@ def run_capped(
         out, err = process.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired as first:
         out, err = as_text(first.stdout), as_text(first.stderr)
-        kill_group(process)
+        kill_group(process, grace_s)
         # A descendant that escaped the group (setsid) can keep the pipes open, so
         # the final read is bounded too. Its exception carries everything read so
         # far, which supersedes the first partial output.
         try:
-            out, err = process.communicate(timeout=KILL_GRACE_S)
+            out, err = process.communicate(timeout=grace_s)
         except subprocess.TimeoutExpired as second:
             out, err = as_text(second.stdout) or out, as_text(second.stderr) or err
         except (ValueError, OSError):
             pass
-        finish(process)
+        finish(process, grace_s)
         raise subprocess.TimeoutExpired(list(command), timeout, output=out, stderr=err) from None
     except BaseException:
         kill_group(process)

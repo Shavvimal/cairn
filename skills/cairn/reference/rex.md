@@ -38,7 +38,8 @@ multiplexer_session_label: "Demo"
   the pane closed with the agent. `cairn hook status` shows the reason as
   `placement_problem` on the request.
 - The label is a snapshot: the user can rename a Rex session later. Use the id as a key.
-- A session that is resumed in another pane gets the keys of the new pane.
+- A session that is resumed in another pane gets the keys of the new pane. In the same
+  pane, a later end that cannot ask Rex keeps the session that is already stored.
 
 ## Recall by Rex session
 
@@ -47,8 +48,8 @@ cairn recall list "last week" --all-projects --multiplexer-session Demo
 cairn recall list today --json     # each row has "placement": {...} or null
 ```
 
-`--multiplexer-session` takes the session id or the stored label. Case is ignored. Text
-rows show ` rex=LABEL`.
+`--multiplexer-session` takes the session id or the stored label. Case is ignored, and an
+empty value is refused. Text rows show ` rex=LABEL`.
 
 ## The add-on: install, status, remove
 
@@ -68,12 +69,15 @@ cairn rex remove [--dry-run]         # delete the cairn.lua that cairn wrote
 - After an update of cairn: `cairn rex status` says `stale`, and `cairn rex install`
   replaces the file. The lines in `init.lua` do not change.
 - `install` and `remove` need the `rex` binary (`REX_BIN_DIR` in a Rex pane, else `PATH`),
-  because each change is checked with `rex config check`. A change that stops
-  `init.lua` from loading is undone.
+  because each change is checked with `rex config check` on a copy of the config
+  before it is made. A change that would stop `init.lua` from loading is not made.
 - `remove` fails with `REX_CONFIG_BROKEN` while `init.lua` still loads the module. Delete
-  the two lines first.
+  the two lines first. An `init.lua` that has errors already is compared too: a change
+  that adds an error is refused, and a change that leaves the same errors is made with
+  a note.
 - A `cairn.lua` that cairn did not write is never replaced or deleted
-  (`REX_ADDON_FOREIGN`).
+  (`REX_ADDON_FOREIGN`). The same holds for a link that leads nowhere, and for a file
+  that changed while the command ran.
 - A hand edit of the installed file is replaced by the next `install`. Settings belong
   in `init.lua`.
 
@@ -102,16 +106,21 @@ rex do cairn_resume ref=claude:SESSION_ID
 ## Peers and the caller's pane
 
 A peer of `cairn invoke` and a routine child start without `OSC7577_TOKEN`, `REX_BLOCK`,
-`REX_SESSION` and `REX_CLIENT`. A peer therefore has no pane: `rex send` or `rex capture`
+`REX_SESSION` and `REX_CLIENT`. A peer therefore has no pane of its own: `rex send` or `rex capture`
 without a target does not act on the pane of the agent that called it, and its session
 is not stamped with that pane. `REX_SERVER` stays, so a peer can still use `rex` with an
-explicit target.
+explicit target. This is not a sandbox.
 
 ## Limits
 
 - Only Claude Code reports its resume command to Rex today, so only a running Claude
   Code session is found and focused. A running Codex or Antigravity session gets a
   second tab.
+- The picker lists the sessions of every project. To find a live pane, the action asks
+  each terminal pane of each Rex session in turn, so a server with very many panes can
+  use up the 30 seconds.
+- The stored placement is where the session last ended in Rex. It is not updated when
+  the Rex session is renamed or the tab is moved later.
 - The picker shows UTC times.
 - A Rex action has 30 seconds, and each cairn command in it has 10.
 - The stamp is written at the end of a session. A session that is still open has none.

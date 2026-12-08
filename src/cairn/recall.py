@@ -54,10 +54,16 @@ def _ran_in(placement: Placement | None, wanted: str) -> bool:
     """Whether ``placement`` names the multiplexer session ``wanted`` (a casefolded id or label)."""
     if placement is None:
         return False
-    return wanted in (
-        (placement.session or "").casefold(),
-        (placement.session_label or "").casefold(),
-    )
+    known = (placement.session, placement.session_label)
+    return any(value is not None and value.casefold() == wanted for value in known)
+
+
+def _session_name(value: str) -> str:
+    """The argument of ``--multiplexer-session``. An empty one (an unset shell variable)
+    would match nothing or everything, so it is refused."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value.strip()
 
 
 def _owner(fm: dict) -> str | None:
@@ -112,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument(
         "--multiplexer-session",
         metavar="SESSION",
+        type=_session_name,
         help=(
             "keep only sessions that ran in this terminal multiplexer session: its id, "
             "or its label as it was when the session ended (case is ignored)"
@@ -319,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.provenance:
             selected = [r for r in selected if values[r.path] in args.provenance]
         placements = {r.path: Placement.from_front_matter(r.metadata) for r in selected}
-        if args.multiplexer_session:
+        if args.multiplexer_session is not None:
             wanted = args.multiplexer_session.casefold()
             selected = [r for r in selected if _ran_in(placements[r.path], wanted)]
         selected.sort(key=lambda r: r.started_at or datetime.min.replace(tzinfo=UTC))
