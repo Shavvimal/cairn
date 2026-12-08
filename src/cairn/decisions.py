@@ -1076,8 +1076,9 @@ def add_recall_parser(sub: argparse._SubParsersAction, session_sources: list[str
             "full session id when it names exactly one session of the store and that "
             "session holds the cited frame. Only the characters of the id change. A "
             "citation that names no session, several, or a frame that the session does "
-            "not hold is listed and left as it is. Exit 0, or 1 when a document that "
-            "holds an upgradable citation could not be upgraded; --dry-run exits the same."
+            "not hold is listed and left as it is. A row that does not parse is not "
+            "checked: a warning names it (--json: problems). Exit 0, or 1 when a document "
+            "that holds an upgradable citation could not be upgraded; --dry-run exits the same."
         ),
     )
     upgrade.add_argument("--dry-run", action="store_true", help="list the changes; write nothing")
@@ -1327,11 +1328,16 @@ class _CitedSessions:
 
 def _upgrade_document(
     record: SessionRecord, cited: _CitedSessions, *, write: bool
-) -> list[Outcome]:
-    """The outcomes for one document. Raises when the document holds an upgradable
-    citation and cannot be upgraded: :class:``TableProblem`` for a table that does not
-    parse, ``OSError`` or ``UnicodeDecodeError`` for a file that cannot be read, and
-    :class:``~cairn.storage.ConcurrentChangeError`` for one that changed during the write.
+) -> tuple[list[Outcome], list[Problem]]:
+    """The outcomes for one document, and the problems of its table. Raises when the
+    document holds an upgradable citation and cannot be upgraded: :class:``TableProblem``
+    for a table that does not parse, ``OSError`` or ``UnicodeDecodeError`` for a file that
+    cannot be read, and :class:``~cairn.storage.ConcurrentChangeError`` for one that
+    changed during the write.
+
+    A problem comes back when no row that parses holds an upgradable citation. The table
+    reader leaves out a row that does not parse, so a short citation in it is in no
+    outcome: the caller names the problem, or the store would look clean.
 
     The first read is the prefix that the table reader reads, without a lock: most
     documents hold no short citation. A document that needs a write is read again
@@ -1343,9 +1349,9 @@ def _upgrade_document(
     heading = _HEADINGS.get(record.source, _CONVERSATION)
     path = record.path
     cited.forget()  # a count from an earlier document can be old: the session can grow
-    _text, outcomes, _problems = plan_citation_upgrade(read_prefix(path, heading), heading, cited)
+    _text, outcomes, problems = plan_citation_upgrade(read_prefix(path, heading), heading, cited)
     if all(outcome.new is None for outcome in outcomes):
-        return outcomes
+        return outcomes, problems
     with locked(document_lock(path)) if write else nullcontext():
         cited.forget()  # a count from before the lock must not decide this write
         # Keep CRLF and every other byte exactly: frame lengths count them.
@@ -1356,12 +1362,12 @@ def _upgrade_document(
             raise TableProblem(problems[0].line, problems[0].reason)
         if write and new_text != text:
             atomic_write(path, new_text, check_unchanged=True, expected=text.encode("utf-8"))
-    return outcomes
+    return outcomes, problems
 
 
 def upgrade_citations(
     store: SessionStore, *, write: bool
-) -> tuple[list[CitationUpgrade], dict[Path, str]]:
+) -> tuple[list[CitationUpgrade], dict[Path, str], list[tuple[Path, Problem]]]:
     """Give each stored citation with an id under ``MIN_ID`` characters the full session id.
 
     A row written before ``decide --source`` required ``MIN_ID`` characters can hold a
@@ -1372,18 +1378,21 @@ def upgrade_citations(
     :data:``cairn.citations.STORED`` still reads it.
 
     ``write=False`` reads and reports only. Returns the outcome of each short citation
-    of the documents that could be upgraded, and for each document that holds an
-    upgradable citation and could not be, the reason. It prints nothing itself. The
-    store can warn about a document that it skips (one that is not UTF-8, for
-    example): such a document is no record, so it is in neither part of the result.
+    of the documents that could be upgraded, for each document that holds an
+    upgradable citation and could not be, the reason, and each table problem of the
+    other documents: a row that does not parse was not checked for a short citation.
+    It prints nothing itself. The store can warn about a document that it skips (one
+    that is not UTF-8, for example): such a document is no record, so it is in no part
+    of the result.
     """
     sessions = store.records(persist=write)
     cited = _CitedSessions(store, sessions)
     found: list[CitationUpgrade] = []
     failed: dict[Path, str] = {}
+    unread: list[tuple[Path, Problem]] = []
     for record in [*sessions, *memory_records(store.config)]:
         try:
-            outcomes = _upgrade_document(record, cited, write=write)
+            outcomes, problems = _upgrade_document(record, cited, write=write)
         except TableProblem as exc:
             failed[record.path] = f"cannot parse ## Decisions: {exc}"
         except ConcurrentChangeError:
@@ -1392,16 +1401,23 @@ def upgrade_citations(
             failed[record.path] = str(exc)
         else:
             found.extend(CitationUpgrade(record, *outcome) for outcome in outcomes)
-    return found, failed
+            unread.extend((record.path, problem) for problem in problems)
+    return found, failed, unread
 
 
 def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
     """``cairn recall upgrade-citations``: list each short citation and its outcome."""
-    found, failed = upgrade_citations(store, write=not args.dry_run)
+    found, failed, unread = upgrade_citations(store, write=not args.dry_run)
     changed = [upgrade for upgrade in found if upgrade.new is not None]
     left = [upgrade for upgrade in found if upgrade.new is None]
     for path, reason in failed.items():
         print(f"Error: {path}: {reason}", file=sys.stderr)
+    for path, problem in unread:  # the line of ``recall decisions``, and what it means here
+        print(
+            f"Warning: {path}: line {problem.line}: {problem.reason} "
+            "(not checked for short citations)",
+            file=sys.stderr,
+        )
 
     def entry(upgrade: CitationUpgrade) -> dict:
         return {
@@ -1419,6 +1435,10 @@ def run_upgrade(args: argparse.Namespace, store: SessionStore) -> int:
             "upgraded": [entry(upgrade) for upgrade in changed],
             "left": [entry(upgrade) for upgrade in left],
             "failed": [{"path": str(path), "reason": reason} for path, reason in failed.items()],
+            "problems": [
+                {"path": str(path), "line": problem.line, "reason": problem.reason}
+                for path, problem in unread
+            ],
         }
         print(json.dumps(data, indent=2))
         return 1 if failed else 0

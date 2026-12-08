@@ -7,6 +7,7 @@ The upgrade tests write real export documents into a temp store, as
 from __future__ import annotations
 
 import os
+import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -313,6 +314,30 @@ class TestUpgrade(WithdrawalFixture):
                 self.assertTrue(text.endswith("0 left as they are, 1 documents failed\n"))
                 self.assertNotIn("->", text)  # no line claims an upgrade of this document
                 self.assertEqual(self.path.read_bytes(), content)
+
+    def test_a_row_that_does_not_parse_is_named_in_both_modes(self):
+        """The table reader leaves out a row that does not parse, so a short citation in
+        it is in no list. The command names the row: without that line, '0 left' and
+        exit 0 would say that the store holds no short citation."""
+        rows = "| 1 | Cited by a short id | nokind | high | 2026-10-28 |  | [claude:3f2a9 f1] |"
+        content = doc(rows=rows).encode()
+        self.path.write_bytes(content)
+        for argv in (("upgrade-citations", "--dry-run"), ("upgrade-citations",)):
+            with self.subTest(argv=argv):
+                code, text, err = self.recall(*argv)
+                self.assertEqual(code, 0)
+                self.assertTrue(text.endswith("0 left as they are, 0 documents failed\n"))
+                self.assertRegex(
+                    err,
+                    rf"^Warning: {re.escape(str(self.path))}: line \d+: unknown kind 'nokind'.* "
+                    r"\(not checked for short citations\)\n$",
+                )
+                self.assertEqual(self.path.read_bytes(), content)
+        code, data, _err = self.recall("upgrade-citations", "--dry-run", "--json")
+        self.assertEqual((code, data["upgraded"], data["left"], data["failed"]), (0, [], [], []))
+        [problem] = data["problems"]
+        self.assertEqual(problem["path"], str(self.path))
+        self.assertTrue(problem["reason"].startswith("unknown kind 'nokind'"))
 
     def test_a_document_that_the_store_cannot_read_is_skipped_in_both_modes(self):
         """A document that is not UTF-8 is not a record of the store, so no reader and no
