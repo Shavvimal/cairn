@@ -285,12 +285,16 @@ class TestInstall(AddonFixture):
         path = f'package.path = "{home}/?.lua;{home}/?/init.lua"'
         run = f'dofile("{self.config}")'
         candidate = (
-            'package.preload["cairn"] = function(...) '
-            'return assert(loadfile("SCRATCH/candidate"))(...) end'
+            'local swapped = function(...) return assert(loadfile("SCRATCH/candidate"))(...) end'
         )
         removed = (
-            'package.preload["cairn"] = function() '
-            'error("module cairn.lua not found: it is removed", 0) end'
+            'local swapped = function() error("module cairn.lua not found: it is removed", 0) end'
+        )
+        swap = 'package.preload["cairn"] = swapped'
+        # A config that takes the redirection away cannot be checked: fail closed.
+        kept = (
+            'if package.preload["cairn"] ~= swapped then error("the config changes '
+            'package.preload for cairn, so the change cannot be checked", 0) end'
         )
         with patch.object(addon, "_check", side_effect=look):
             addon._config_problems(target, target.binary)
@@ -301,8 +305,12 @@ class TestInstall(AddonFixture):
             seen,
             [
                 {**common, "lines": [path, run], "candidate": None},
-                {**common, "lines": [path, candidate, run], "candidate": "-- new text\n"},
-                {**common, "lines": [path, removed, run], "candidate": None},
+                {
+                    **common,
+                    "lines": [path, candidate, swap, run, kept],
+                    "candidate": "-- new text\n",
+                },
+                {**common, "lines": [path, removed, swap, run, kept], "candidate": None},
             ],
         )
         # Nothing was written beside the real config.
@@ -624,6 +632,44 @@ class TestWithRealRex(unittest.TestCase):
         with self.assertRaises(addon.ConfigBroken):
             addon.remove(self.target, dry_run=False)
         self.assertTrue(self.module.exists())
+
+    def test_a_config_that_takes_the_swap_away_cannot_be_checked_and_is_refused(self):
+        unchecked = "the config changes package.preload for cairn, so the change cannot be checked"
+        refuses = 'return { setup = function() error("the new module refuses", 0) end }\n'
+        for clears in ('package.preload["cairn"] = nil', "package.preload = {}"):
+            with self.subTest(clears=clears):
+                self.module.write_text(addon.shipped_text(), encoding="utf-8")
+                self.target.config.write_text(
+                    f'{clears}\nrequire("cairn").setup{{ cairn = "/tmp/cairn" }}\n', "utf-8"
+                )
+                check = addon._config_problems
+                self.assertEqual(check(self.target, self.binary), ())
+                # The module on disk loaded, not the swap: the check says that it is blind.
+                self.assertEqual(check(self.target, self.binary, addon.REMOVED), (unchecked,))
+                self.assertEqual(check(self.target, self.binary, refuses), (unchecked,))
+                with self.assertRaises(addon.ConfigBroken):
+                    addon.remove(self.target, dry_run=False)
+                self.assertTrue(self.module.exists())
+
+    def test_a_config_that_reads_the_module_cache_is_checked_as_usual(self):
+        self.target.config.write_text(
+            'assert(package.loaded["cairn"] == nil)\n'
+            'local first = require("cairn")\n'
+            'package.loaded["cairn"] = nil\n'
+            'require("cairn").setup{ cairn = "/tmp/a \\"quoted\\" path/cairn" }\n',
+            encoding="utf-8",
+        )
+        check = addon._config_problems
+        self.assertEqual(check(self.target, self.binary), ())
+        self.assertEqual(
+            check(self.target, self.binary, addon.REMOVED),
+            ("module cairn.lua not found: it is removed",),
+        )
+
+    def test_a_candidate_that_does_not_compile_is_an_error_of_the_change(self):
+        self.target.config.write_text('require("cairn").setup{ cairn = "/tmp/cairn" }\n', "utf-8")
+        (problem,) = addon._config_problems(self.target, self.binary, "this is not lua\n")
+        self.assertIn("candidate", problem)
 
     def test_an_error_of_the_config_reads_the_same_with_and_without_the_change(self):
         # A message that named a temporary directory would look like a new error.

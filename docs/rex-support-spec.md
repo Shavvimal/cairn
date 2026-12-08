@@ -253,7 +253,9 @@ as Rex would and changes nothing:
    the wrapper can stand in for a module of the user. Only `require("cairn")` is
    redirected, through `package.preload`, which Lua asks before any path: to the
    candidate file, or to a loader that raises for a removal. A config that changes
-   `package.path` itself still gets the candidate.
+   `package.path` itself still gets the candidate. A config that clears that entry of
+   `package.preload` takes the redirection away: the wrapper sees it after the load and
+   raises, so the change is refused as one that cannot be checked.
 3. The config is loaded twice in this way: as it is, and with the change. If the change
    gives it an error that it does not have now, cairn changes nothing and exits 1
    (`REX_CONFIG_BROKEN`). A config that does not load takes the user's own keys and

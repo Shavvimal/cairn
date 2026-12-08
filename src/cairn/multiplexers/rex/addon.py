@@ -270,25 +270,35 @@ def _config_problems(target: Target, binary: str, module: object = None) -> tupl
     Rex sees, and no file of the wrapper can stand in for one of the user's. Only
     ``require("cairn")`` is redirected, through ``package.preload``, which Lua asks before
     any path: to the candidate file, or to a loader that raises for a removed module.
-    A config that changes ``package.path`` itself still gets the candidate. The three
-    forms give messages in one format, so they can be compared.
+    A config that changes ``package.path`` itself still gets the candidate. A config that
+    takes the redirection away (it clears ``package.preload``) cannot be checked, and
+    the wrapper says so with an error, so the change is refused. The three forms give
+    messages in one format, so they can be compared.
     """
     home = target.config.parent
+    name = _lua_string(_MODULE_NAME)
     with tempfile.TemporaryDirectory() as scratch:
         lines = [f"package.path = {_lua_string(f'{home}/?.lua;{home}/?/init.lua')}"]
+        swapped = None
         if module is REMOVED:
             gone = _lua_string(f"module {MODULE} not found: it is removed")
-            lines.append(
-                f"package.preload[{_lua_string(_MODULE_NAME)}] = function() error({gone}, 0) end"
-            )
+            swapped = f"function() error({gone}, 0) end"
         elif isinstance(module, str):
             candidate = Path(scratch) / "candidate"
             candidate.write_text(module, encoding="utf-8")
-            lines.append(
-                f"package.preload[{_lua_string(_MODULE_NAME)}] = function(...) "
-                f"return assert(loadfile({_lua_string(str(candidate))}))(...) end"
+            swapped = (
+                f"function(...) return assert(loadfile({_lua_string(str(candidate))}))(...) end"
             )
+        if swapped is not None:
+            lines.append(f"local swapped = {swapped}")
+            lines.append(f"package.preload[{name}] = swapped")
         lines.append(f"dofile({_lua_string(str(target.config))})")
+        if swapped is not None:
+            unchecked = _lua_string(
+                f"the config changes package.preload for {_MODULE_NAME}, "
+                "so the change cannot be checked"
+            )
+            lines.append(f"if package.preload[{name}] ~= swapped then error({unchecked}, 0) end")
         # No .lua suffix: the wrapper is no module, whatever a path pattern says.
         wrapper = Path(scratch) / "wrapper"
         wrapper.write_text("\n".join(lines) + "\n", encoding="utf-8")
