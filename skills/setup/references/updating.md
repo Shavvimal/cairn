@@ -75,6 +75,18 @@ the user's yes:
 
 Do not pass `--force` unless the user asks.
 
+If the user runs the Rex terminal multiplexer, check its add-on too:
+
+```bash
+cairn rex status   # rex add-on STATE: ...
+```
+
+- `stale`: run `cairn rex install`. It replaces `cairn.lua` and leaves `init.lua` alone.
+  Then tell the user to run `rex config reload`.
+- `current`: nothing to do.
+- `absent`: the user does not have the add-on. An update does not install it.
+- `foreign`: report the line and leave the file alone.
+
 If the user already uses Cairn cron, refresh its entry with `cairn cron install` and
 check that its configured schedule is retained. From 2.21 that command replaces the
 hourly `cairn sync --cron` entry with an hourly light sync and a nightly embed (`cairn

@@ -1,0 +1,104 @@
+"""A stand-in for the ``rex`` binary: the two commands cairn runs, with scripted answers.
+
+``install`` writes an executable ``rex`` into a directory, to be named by ``REX_BIN_DIR``.
+The stand-in appends each argv it gets to ``rex-calls.jsonl`` beside itself.
+
+- ``api call target.resolve`` prints the ``resolve`` answer given to ``install``, or exits
+  with ``exit`` and prints ``stderr``.
+- ``config check PATH --json`` loads nothing. It follows three rules that the real rex
+  has: a file that holds the text ``LUA-ERROR`` has an error, an ``init.lua`` that says
+  ``require("cairn")`` needs a ``cairn.lua`` beside it, and with a sound one it defines
+  the action ``cairn_resume``.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+PANE = "block:00000000-0000-7000-8000-00000000000a"
+SESSION = "session:00000000-0000-7000-8000-00000000000b"
+LABEL = "🪨 Demo"
+
+_BODY = """
+import json, sys
+from pathlib import Path
+
+here = Path(__file__).parent
+script = json.loads((here / "rex-script.json").read_text(encoding="utf-8"))
+argv = sys.argv[1:]
+with (here / "rex-calls.jsonl").open("a", encoding="utf-8") as log:
+    log.write(json.dumps(argv) + "\\n")
+args = [a for a in argv if a not in ("--autostart=false", "--timeout", "1s")]
+
+
+def error(message):
+    return {"severity": "error", "message": message}
+
+
+if args[:3] == ["api", "call", "target.resolve"]:
+    if script.get("exit"):
+        sys.stderr.write(script.get("stderr", ""))
+        sys.exit(script["exit"])
+    sys.stdout.write(script["stdout"])
+elif args[:2] == ["config", "check"]:
+    path = Path(args[2])
+    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    module = path.parent / "cairn.lua"
+    actions, diagnostics = [], []
+    if "LUA-ERROR" in text:
+        diagnostics.append(error(f"{path.name}:1: syntax error"))
+    if path.name != "cairn.lua" and 'require("cairn")' in text:
+        if not module.exists():
+            diagnostics.append(error("module cairn not found"))
+        elif "LUA-ERROR" in module.read_text(encoding="utf-8", errors="replace"):
+            diagnostics.append(error("cairn.lua:1: syntax error"))
+        else:
+            actions.append({"name": "cairn_resume", "source": "cairn.lua:1"})
+    print(json.dumps({"path": str(path), "exists": path.exists(), "actions": actions,
+                      "diagnostics": diagnostics}))
+    sys.exit(1 if diagnostics else 0)
+else:
+    sys.stderr.write(f"fake rex: unexpected {args}\\n")
+    sys.exit(2)
+"""
+
+
+def resolved(session: str = SESSION, label: str = LABEL, pane: str = PANE) -> dict:
+    """The answer of ``target.resolve`` for a pane that is open."""
+    target = {"kind": "session", "session_id": session, "label": label}
+    return {"results": [{"query": pane, "status": "resolved", "target": target}]}
+
+
+def not_found(pane: str = PANE) -> dict:
+    """The answer of ``target.resolve`` for a pane that is closed or closing."""
+    reason = f'no open block has ID "{pane}"'
+    return {"results": [{"query": pane, "status": "not_found", "reason": reason}]}
+
+
+def install(
+    directory: Path,
+    *,
+    resolve: dict | None = None,
+    stdout: str | None = None,
+    exit: int = 0,
+    stderr: str = "",
+) -> Path:
+    """Write the stand-in into ``directory`` and return the directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    text = stdout if stdout is not None else json.dumps(resolve if resolve else resolved())
+    script = {"stdout": text, "exit": exit, "stderr": stderr}
+    (directory / "rex-script.json").write_text(json.dumps(script), encoding="utf-8")
+    binary = directory / "rex"
+    binary.write_text(f"#!{sys.executable}\n{_BODY}", encoding="utf-8")
+    binary.chmod(0o755)
+    return directory
+
+
+def calls(directory: Path) -> list[list[str]]:
+    """Every argv the stand-in in ``directory`` received, oldest first."""
+    log = directory / "rex-calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]

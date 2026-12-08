@@ -1,0 +1,90 @@
+"""The environment of a Rex pane, and the ``rex`` command line.
+
+Rex sets these variables in every terminal it starts (Rex docs, "The CLI", sections
+"Command Targets" and "PATH"; "Program Resume Protocol", "Token environment variable").
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from ...procs import run_capped
+
+BINARY = "rex"
+# The id of the pane, as ``block:<uuid>``. The rex command takes it as its default target.
+PANE_ENV = "REX_BLOCK"
+# The directory of the rex binary that matches the server of the pane.
+BIN_DIR_ENV = "REX_BIN_DIR"
+# The init.lua that the Rex server loads, when it is not the default one.
+CONFIG_ENV = "REX_CONFIG"
+
+# A headless peer has no pane of its own. With these it would act on the caller's pane:
+# - OSC7577_TOKEN signs a resume report, so its holder can register a command that Rex
+#   runs again after a restart. The protocol tells a program to remove it from a child
+#   that it restricts.
+# - REX_BLOCK, REX_SESSION and REX_CLIENT are the default targets of the rex command and
+#   of the Rex agent skill, so "this pane" would mean the caller's pane.
+# REX_SERVER and REX_BIN_DIR stay: the socket is open to every process of the user
+# anyway, and without REX_SERVER a rex command could start a second server.
+PEER_SCRUB_ENV = ("OSC7577_TOKEN", PANE_ENV, "REX_SESSION", "REX_CLIENT")
+
+# rex waits this long for the server. A hook has 3 s in all, and a live server answers
+# in about 50 ms.
+REQUEST_TIMEOUT_S = 1
+# Time for the rex process itself to start and exit, on top of its own request limit.
+PROCESS_MARGIN_S = 1.0
+OUTPUT_TAIL = 500
+
+
+class RexError(RuntimeError):
+    """A rex command could not be run, failed, or printed something cairn cannot read."""
+
+
+def find_binary(env: Mapping[str, str]) -> str | None:
+    """The rex binary of this pane's server, else the first one on ``PATH``, else ``None``.
+
+    A hook runs with a recorded ``PATH`` that does not hold Rex, so ``REX_BIN_DIR``,
+    which the pane inherits, comes first.
+    """
+    directory = env.get(BIN_DIR_ENV)
+    if directory:
+        candidate = Path(directory) / BINARY
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return shutil.which(BINARY, path=env.get("PATH"))
+
+
+def run(
+    binary: str, args: Sequence[str], env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run one rex command that only reads. It never starts a server and never waits long."""
+    argv = [binary, "--autostart=false", "--timeout", f"{REQUEST_TIMEOUT_S}s", *args]
+    try:
+        return run_capped(argv, timeout=REQUEST_TIMEOUT_S + PROCESS_MARGIN_S, env=env)
+    except subprocess.TimeoutExpired as exc:
+        raise RexError(f"rex {args[0]} gave no answer in {exc.timeout:g} s") from exc
+    except OSError as exc:
+        raise RexError(f"rex could not be started: {exc}") from exc
+
+
+def read_json(
+    binary: str, args: Sequence[str], env: Mapping[str, str], *, ok: tuple[int, ...] = (0,)
+) -> dict[str, object]:
+    """The JSON object a rex command prints. An exit status outside ``ok`` is an error."""
+    result = run(binary, args, env)
+    command = f"rex {' '.join(args[:2])}"
+    if result.returncode not in ok:
+        said = (result.stderr or result.stdout).strip()[-OUTPUT_TAIL:]
+        raise RexError(f"{command} exited {result.returncode}: {said}")
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError as exc:
+        raise RexError(f"{command} did not print JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RexError(f"{command} printed JSON that is not an object")
+    return payload

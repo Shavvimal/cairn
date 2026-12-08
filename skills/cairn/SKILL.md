@@ -135,6 +135,8 @@ cairn recall decisions [--overdue] [--json]  # active ## Decisions rows (drives 
 cairn recall upgrade-citations [--dry-run]   # give stored citations with a short id the full session id
 cairn recall search "QUERY" -q "VARIANT" --json   # BM25 per phrasing; one hybrid query on --deep or too few hits
 cairn errors CODE                      # meaning, next step and verify command for a failure code
+cairn rex status [--json]              # Rex users only: the add-on beside init.lua (absent, current, stale, foreign)
+cairn rex install [--dry-run]          # write or update cairn.lua (the cairn_resume action); never edits init.lua
 cairn hook status --harness claude     # last hook requests and their state (codex: also codex_trust)
 cairn claude memory import --dry-run   # plan an import of Claude Code auto memory; writes nothing
 cairn doctor [--strict-index]          # check install, config, qmd + index, sync schedule, PATH, stores
@@ -276,6 +278,10 @@ Each source's data location, frontmatter schema, and source-specific commands:
 - [reference/granola.md](reference/granola.md) - Granola meetings (dual source: cache + API)
 - [reference/service-docs.md](reference/service-docs.md) - verbatim service-docs mirror
 - [reference/antigravity.md](reference/antigravity.md) - Google Antigravity (agy) conversations + `resume`
+
+Rex is not a source. For a user who runs agents in the Rex terminal multiplexer, see
+[reference/rex.md](reference/rex.md): the `multiplexer*` front matter keys, recall by Rex
+session, `cairn rex install`, `cairn rex status`, `cairn rex remove` and the resume picker.
 
 ## Annotation workflow
 

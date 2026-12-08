@@ -12,7 +12,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cairn import config, hooks
+from cairn.frontmatter import PLACEMENT_FIELDS, parse_frontmatter
 from cairn.harnesses import detect_harness, get_harness
+from tests import fake_rex
+from tests.fake_rex import LABEL, PANE, SESSION
 from tests.test_shared_store import StoreFixture
 
 
@@ -731,3 +734,145 @@ class TestRetentionAndStatus(StoreFixture):
         everything = hooks.compact_status(hooks.status(config.get_config()), show_all=True)
         self.assertEqual(len(everything["requests"]), 13)
         self.assertEqual(hooks.iso(0), "1970-01-01T00:00:00+00:00")
+
+
+class TestPlacementStamp(StoreFixture):
+    """The session-end hook runs in the session's pane; the worker and every later
+    export do not. The placement must reach the document from the hook alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_qmd()
+        self.rex = fake_rex.install(self.root / "rex-bin")
+        self.pane = {"REX_BLOCK": PANE, "REX_BIN_DIR": str(self.rex)}
+
+    def payload(self, sid: str) -> dict:
+        return {
+            "hook_event_name": "SessionEnd",
+            "session_id": sid,
+            "cwd": self.cwd,
+            "transcript_path": str(self.native("codex", sid)),
+            "reason": "other",
+        }
+
+    def handle_in_pane(self, sid: str) -> dict:
+        with patch.dict(os.environ, self.pane), patch("cairn.hooks.launch", return_value=1):
+            return hooks.handle(config.get_config(), "codex", self.payload(sid))
+
+    def document(self, sid: str) -> Path:
+        (doc,) = (self.root / "data/codex-sessions").rglob(f"*{sid[:8]}*.md")
+        return doc
+
+    def test_hook_in_a_pane_stamps_the_document(self):
+        sid = "019a0000-0000-7000-8000-00000000pane"
+        result = self.handle_in_pane(sid)
+        placement = {
+            "multiplexer": "rex",
+            "pane": PANE,
+            "session": SESSION,
+            "session_label": LABEL,
+        }
+        self.assertEqual(result["placement"], placement)
+        self.assertNotIn("placement_problem", result)
+        request = json.loads(Path(result["request"]).read_text())
+        self.assertEqual(request["placement"], placement)
+        # The worker runs outside the pane: the stamp comes from the request, not from
+        # its environment.
+        self.assertNotIn("REX_BLOCK", os.environ)
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        text = self.document(sid).read_text(encoding="utf-8")
+        fm = parse_frontmatter(text)
+        self.assertEqual([fm.get(key) for key in PLACEMENT_FIELDS], ["rex", PANE, SESSION, LABEL])
+        self.assertIn(
+            f'projects: []\nmultiplexer: "rex"\nmultiplexer_pane: "{PANE}"\n'
+            f'multiplexer_session: "{SESSION}"\nmultiplexer_session_label: "{LABEL}"\n---\n',
+            text,
+        )
+
+    def test_a_later_export_outside_the_pane_keeps_the_stamp(self):
+        sid = "019a0000-0000-7000-8000-00000000keep"
+        self.handle_in_pane(sid)
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        native = Path(self.payload(sid)["transcript_path"])
+        with native.open("a") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "type": "event_msg",
+                        "timestamp": "2026-03-30T01:00:00Z",
+                        "payload": {"type": "user_message", "message": "follow-up"},
+                    }
+                )
+                + "\n"
+            )
+        later = time.time() + 5
+        os.utime(native, (later, later))
+        doc = hooks.export_and_index(
+            config.get_config(), "codex", sid, str(native), update_index=False
+        )
+        text = doc.read_text(encoding="utf-8")
+        self.assertIn("follow-up", text)
+        fm = parse_frontmatter(text)
+        self.assertEqual((fm["multiplexer_pane"], fm["multiplexer_session"]), (PANE, SESSION))
+
+    def test_a_closing_pane_stamps_the_pane_and_reports_the_problem(self):
+        fake_rex.install(self.rex, resolve=fake_rex.not_found())
+        sid = "019a0000-0000-7000-8000-0000000close"
+        result = self.handle_in_pane(sid)
+        self.assertEqual(
+            result["placement"],
+            {"multiplexer": "rex", "pane": PANE, "session": None, "session_label": None},
+        )
+        self.assertIn("only the pane is recorded", result["placement_problem"])
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
+        self.assertEqual((fm["multiplexer"], fm["multiplexer_pane"]), ("rex", PANE))
+        self.assertNotIn("multiplexer_session", fm)
+        self.assertNotIn("multiplexer_session_label", fm)
+
+    def test_a_new_stamp_replaces_every_key_of_the_old_one(self):
+        sid = "019a0000-0000-7000-8000-000000resume"
+        self.handle_in_pane(sid)
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        # The session is resumed in another pane, and that pane closes with the agent.
+        other = "block:00000000-0000-7000-8000-00000000000c"
+        fake_rex.install(self.rex, resolve=fake_rex.not_found(other))
+        self.pane["REX_BLOCK"] = other
+        self.handle_in_pane(sid)
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        fm = parse_frontmatter(self.document(sid).read_text(encoding="utf-8"))
+        self.assertEqual(fm["multiplexer_pane"], other)
+        self.assertNotIn("multiplexer_session", fm)
+
+    def test_outside_a_multiplexer_the_request_and_the_document_are_unchanged(self):
+        sid = "019a0000-0000-7000-8000-000000000out"
+        with patch("cairn.hooks.launch", return_value=1):
+            result = hooks.handle(config.get_config(), "codex", self.payload(sid))
+        self.assertEqual(set(result), {"state", "request", "worker_pid"})
+        request = json.loads(Path(result["request"]).read_text())
+        self.assertEqual(set(request), {"event", "generation", "state", "queued_at", "attempts"})
+        self.assertEqual(hooks.worker(config.get_config()), 0)
+        text = self.document(sid).read_text(encoding="utf-8")
+        self.assertNotIn("multiplexer", text.split("\n---\n", 1)[0])
+        self.assertEqual(fake_rex.calls(self.rex), [])
+
+    def test_retry_keeps_the_placement(self):
+        sid = "019a0000-0000-7000-8000-0000000retry"
+        result = self.handle_in_pane(sid)
+        path = Path(result["request"])
+        request = json.loads(path.read_text())
+        request["state"] = "exhausted"
+        path.write_text(json.dumps(request))
+        hooks.retry(config.get_config(), f"codex:{sid}")
+        retried = json.loads(path.read_text())
+        self.assertEqual(retried["state"], "queued")
+        self.assertEqual(retried["placement"], request["placement"])
+
+    def test_a_stamp_that_cannot_be_written_fails_the_request(self):
+        sid = "019a0000-0000-7000-8000-00000000fail"
+        self.handle_in_pane(sid)
+        with patch("cairn.hooks.set_placement", return_value=False):
+            self.assertEqual(hooks.worker(config.get_config()), 1)
+        (request,) = hooks.status(config.get_config())["requests"]
+        self.assertEqual(request["state"], "failed")
+        self.assertIn("placement not written", request["error"])

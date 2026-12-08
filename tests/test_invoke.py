@@ -59,6 +59,11 @@ HOST_HINTS = (
     "GOOGLE_CLOUD_LOCATION",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "CLOUDSDK_CONFIG",
+    # The developer's Rex pane; the scrub test sets these itself.
+    "REX_BLOCK",
+    "REX_SESSION",
+    "REX_CLIENT",
+    "OSC7577_TOKEN",
 )
 EXPECTED_CODEX_TYPES = [
     "thread.started",
@@ -628,13 +633,24 @@ class TestCodexRun(InvokeFixture):
             "PLUGIN_ROOT": "/y",
             "ACME_TOOL_PLUGIN_ROOT": "/z",
             "CAIRN_INVOKE_DEPTH": "1",
+            # The caller's Rex pane: its resume token and the default targets of rex.
+            "OSC7577_TOKEN": "example-token",
+            "REX_BLOCK": "block:00000000-0000-7000-8000-00000000000a",
+            "REX_SESSION": "session:00000000-0000-7000-8000-00000000000b",
+            "REX_CLIENT": "client:00000000-0000-7000-8000-00000000000c",
+            "REX_SERVER": "unix:///tmp/example-rex.sock",
+            "REX_BIN_DIR": "/tmp/example-rex-bin",
         }
         result, _data = self.run_codex("--allow-nested", env=hints)
         self.assertEqual(result.returncode, 0, result.stderr)
         env = self.stub_calls()[-1]["env"]
         scrubbed = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT")
-        for key in (*scrubbed, "ACME_TOOL_PLUGIN_ROOT"):
+        pane = ("OSC7577_TOKEN", "REX_BLOCK", "REX_SESSION", "REX_CLIENT")
+        for key in (*scrubbed, "ACME_TOOL_PLUGIN_ROOT", *pane):
             self.assertNotIn(key, env)
+        # The peer keeps the way to the caller's server, or its rex could start another.
+        self.assertEqual(env["REX_SERVER"], "unix:///tmp/example-rex.sock")
+        self.assertEqual(env["REX_BIN_DIR"], "/tmp/example-rex-bin")
         self.assertEqual(env["CAIRN_INVOKE_DEPTH"], "2")
         self.assertEqual(env["CAIRN_INVOKE_CALLER"], "unknown")
 

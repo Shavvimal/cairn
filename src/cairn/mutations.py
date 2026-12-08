@@ -15,12 +15,17 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from .frontmatter import FrontmatterParseError, rewrite_preserved_tail
+from .frontmatter import (
+    LINE_BREAKS,
+    PLACEMENT_FIELDS,
+    FrontmatterParseError,
+    rewrite_preserved_tail,
+)
 from .registry import SOURCES
 from .storage import atomic_write, document_lock, locked
 
@@ -237,6 +242,36 @@ def set_owner(find_file: FindFile, session_id: str, owner: str) -> bool:
     return _mutate_file(find_file, session_id, mutate)
 
 
+def _one_line(value: str) -> bool:
+    """Whether ``value`` is text that fits one front-matter line as it is."""
+    return bool(value.strip()) and not any(ord(c) < 32 or c in LINE_BREAKS for c in value)
+
+
+def set_placement(find_file: FindFile, session_id: str, fields: Mapping[str, str | None]) -> bool:
+    """Replace the placement keys (:data:`cairn.frontmatter.PLACEMENT_FIELDS`) of a session.
+
+    ``fields`` names every placement key. A ``None`` value removes its key, so a new
+    placement never keeps a part of an older one. A value that is blank or holds a
+    control character or a line break is refused: it could not stay one line.
+    """
+    if set(fields) != set(PLACEMENT_FIELDS):
+        print(f"Error: a placement names exactly {', '.join(PLACEMENT_FIELDS)}", file=sys.stderr)
+        return False
+    for key, value in fields.items():
+        if value is not None and not _one_line(value):
+            print(f"Error: invalid {key} {value!r}: must be one line of text", file=sys.stderr)
+            return False
+
+    def mutate(fm: dict) -> None:
+        for key, value in fields.items():
+            if value is None:
+                fm.pop(key, None)
+            else:
+                fm[key] = value
+
+    return _mutate_file(find_file, session_id, mutate)
+
+
 __all__ = [
     "LINK_REF",
     "LINK_ROLES",
@@ -251,6 +286,7 @@ __all__ = [
     "is_valid_status",
     "locate",
     "set_owner",
+    "set_placement",
     "set_session_rating",
     "set_session_status",
     "set_session_tags",

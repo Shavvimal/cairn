@@ -59,6 +59,9 @@ exit; the command decides it.
 | `RECALL_DEGRADED` | 0: the status is data ('status: degraded', verdict 'degraded-miss') | yes | Coverage is degraded: export lag, index lag, unindexed files, a disabled source, a missing store or a missing rg. |
 | `RECALL_FAILED` | 1 | no | recall could not answer: a bad argument, an unreadable file, a config error, a --refresh export that failed or timed out, or every BM25 search of 'recall search' failed. |
 | `RECALL_VERIFY_FAILED` | 4 | no | A journal citation does not resolve to an unchanged digest frame, or a quote is not in a cited frame. |
+| `REX_ADDON_FOREIGN` | 1 | no | A cairn.lua that cairn did not write is beside the Rex init.lua. |
+| `REX_CONFIG_BROKEN` | 1 | no | The Rex config does not load with the change, or rex does not load the add-on. |
+| `REX_UNAVAILABLE` | 1 | no | cairn rex found no rex binary, or no Rex config directory. |
 | `ROUTINE_DAY_FAILED` | 1 | yes | A day failed or was deferred; the reasons are in 'failures'. |
 | `ROUTINE_HELD` | 2 | no | The routine is paused, or the breaker disabled it after repeated failures. |
 | `ROUTINE_INPUT_INVALID` | 2 | no | The prompt_file is missing, unreadable or renders empty, or cd is not a directory. |
@@ -432,6 +435,39 @@ exit; the command decides it.
 - Retryable: no
 - Shown in: stderr code line; 'code' in --json
 - Raised at: `src/cairn/verify.py:run_verify`
+
+## REX_ADDON_FOREIGN
+
+- Meaning: A cairn.lua that cairn did not write is beside the Rex init.lua.
+- Why: cairn replaces and deletes only a file that starts with its own marker line.
+- Next step: Move the file aside, or keep it and do not use the add-on.
+- Verify: `cairn rex status`
+- Exit: 1
+- Retryable: no
+- Shown in: stderr code line; the failure object in --json
+- Raised at: `src/cairn/multiplexers/rex/addon.py:ForeignFile`
+
+## REX_CONFIG_BROKEN
+
+- Meaning: The Rex config does not load with the change, or rex does not load the add-on.
+- Why: A config that does not load takes the user's keys and resume rules with it, so cairn undoes the change.
+- Next step: Read the rex message. Before 'cairn rex remove', delete the lines of init.lua that load the add-on.
+- Verify: `cairn rex status`
+- Exit: 1
+- Retryable: no
+- Shown in: stderr code line; the failure object in --json
+- Raised at: `src/cairn/multiplexers/rex/addon.py:ConfigBroken`
+
+## REX_UNAVAILABLE
+
+- Meaning: cairn rex found no rex binary, or no Rex config directory.
+- Why: cairn checks each change of the add-on with 'rex config check', and it does not create a Rex config directory.
+- Next step: Run the command in a Rex pane, where REX_BIN_DIR names the binary.
+- Verify: `cairn rex status`
+- Exit: 1
+- Retryable: no
+- Shown in: stderr code line; the failure object in --json
+- Raised at: `src/cairn/multiplexers/rex/addon.py:AddonError`
 
 ## ROUTINE_DAY_FAILED
 

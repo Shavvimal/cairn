@@ -174,7 +174,8 @@ class TestRecallList(_RecallFixture):
         self.assertEqual(code, 0)
         row = json.loads(out)[0]
         self.assertEqual((row["provenance"], row["owner"]), ("tool", None))
-        self.assertEqual(list(row)[-3:], ["parent", "provenance", "owner"])
+        self.assertEqual(list(row)[-4:], ["parent", "provenance", "owner", "placement"])
+        self.assertIsNone(row["placement"])
         code, out = self._run(["list", "today", "--all-projects"])
         self.assertIn("[messages] tool", out)
 
@@ -187,6 +188,52 @@ class TestRecallList(_RecallFixture):
         self.assertEqual(len(json.loads(out)), 1)
         code, out = self._run([*argv, "agent", "--provenance", "tool"])
         self.assertEqual(len(json.loads(out)), 1)
+
+    PLACEMENT = (
+        'multiplexer: "rex"\n'
+        'multiplexer_pane: "block:00000000-0000-7000-8000-00000000000a"\n'
+        'multiplexer_session: "session:00000000-0000-7000-8000-00000000000b"\n'
+        'multiplexer_session_label: "🪨 Demo"'
+    )
+
+    def _set_placement(self) -> None:
+        root = Path(json.loads(Path(os.environ["CAIRN_CONFIG"]).read_text())["data_root"])
+        (doc,) = (root / "claude-code-sessions").rglob("*.md")
+        text = doc.read_text(encoding="utf-8")
+        doc.write_text(
+            text.replace("\nprojects: []\n", f"\nprojects: []\n{self.PLACEMENT}\n", 1),
+            encoding="utf-8",
+        )
+
+    def test_placement_in_json_and_text(self):
+        self._set_placement()
+        code, out = self._run(["list", "today", "--all-projects", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(out)[0]["placement"],
+            {
+                "multiplexer": "rex",
+                "pane": "block:00000000-0000-7000-8000-00000000000a",
+                "session": "session:00000000-0000-7000-8000-00000000000b",
+                "session_label": "🪨 Demo",
+            },
+        )
+        code, out = self._run(["list", "today", "--all-projects"])
+        self.assertIn("[messages] tool rex=🪨 Demo", out)
+
+    def test_multiplexer_session_filter_takes_an_id_or_a_label(self):
+        argv = ["list", "today", "--all-projects", "--json", "--multiplexer-session"]
+        code, out = self._run([*argv, "🪨 demo"])
+        self.assertEqual((code, json.loads(out)), (0, []))  # no document is stamped yet
+        self._set_placement()
+        for wanted in ("🪨 demo", "🪨 Demo", "session:00000000-0000-7000-8000-00000000000b"):
+            with self.subTest(wanted=wanted):
+                code, out = self._run([*argv, wanted])
+                self.assertEqual((code, len(json.loads(out))), (0, 1))
+        for other in ("demo", "session:00000000-0000-7000-8000-00000000000c", "rex"):
+            with self.subTest(other=other):
+                code, out = self._run([*argv, other])
+                self.assertEqual((code, json.loads(out)), (0, []))
 
     def _set_owner(self, line: str) -> None:
         root = Path(json.loads(Path(os.environ["CAIRN_CONFIG"]).read_text())["data_root"])
