@@ -44,6 +44,7 @@ Sources ──► Exporters ──► Markdown (.context/) ──► QMD index �
 - **Exporters** pull each source into clean markdown: Claude Code, Codex and Antigravity (agy) JSONL transcripts, Cursor's SQLite databases, Granola meeting transcripts (via its API), and service docs mirrored from your repos.
 - **QMD** indexes everything locally — BM25 full-text, vector embeddings, and an LLM reranker, all running on-device via `node-llama-cpp`.
 - **`/recall`** loads context before you start working, so you don't have to re-explain what you were doing.
+- **Rex** (optional): in the Rex terminal multiplexer, one key resumes a recent session or jumps to the pane that already runs it, and recall can list what ran in one Rex session. See [Rex](#rex-resume-and-recall-from-your-terminal).
 
 Seven collections and one search index:
 
@@ -137,6 +138,9 @@ Closing the panel runs `/reload-plugins` for you; if it warns about the prompt c
 the version the marketplace last saw. The guided workflow also refreshes existing cron
 entries and verifies incremental sync and search.
 
+If you use the Rex add-on, run `cairn rex status` after an update. When it says `stale`,
+run `cairn rex install`, then `rex config reload`.
+
 If your installed setup skill still says “fresh setup only”, refresh the plugin using
 the [Claude](references/harnesses/claude.md) or [Codex](references/harnesses/codex.md)
 instructions, then reload/restart the host to load the updated skill.
@@ -161,6 +165,7 @@ codex plugin marketplace remove cairn
 Claude removal uses `/plugin uninstall cairn@cairn`. Shared exported data, annotations,
 QMD collections, and the other host's launcher/configuration are preserved. To remove all
 automatic maintenance intentionally, also run `cairn cron uninstall` and `cairn hook uninstall`.
+For the Rex add-on, delete its two lines from `init.lua`, then run `cairn rex remove`.
 Public-directory submission is deferred; this release is distributed through GitHub.
 
 ### Developing cairn
@@ -370,6 +375,62 @@ Scheduling is launchd only (macOS) in this version. On another OS `cairn routine
 prints the crontab line it would need and exits 2. The step-by-step operator workflow is
 [skills/cairn/workflows/routine.md](skills/cairn/workflows/routine.md); the design is in
 [docs/routine-spec.md](docs/routine-spec.md).
+
+### Rex: resume and recall from your terminal
+
+Optional. If you run your agents in the Rex terminal multiplexer, cairn adds four things.
+If you do not, cairn never calls `rex` and needs no config key. The one visible change is a
+`placement` key in `cairn recall list --json` rows, which is `null`.
+
+**A resume key.** Press one key in Rex and pick from your recent Claude Code, Codex and
+Antigravity sessions, newest first, with title, project and time. If a Claude Code
+session still runs in a pane, Rex jumps to that pane instead of starting a second copy.
+Otherwise Rex opens a new tab in the session's folder and resumes it there. The picker
+lists the sessions of every project and reaches every connected Rex app.
+
+**Recall by Rex session.** When a session ends in a Rex pane, cairn records the Rex
+session and the pane in the exported document, and every later export keeps them:
+
+```bash
+cairn recall list "last week" --all-projects --multiplexer-session "Cairn"   # what ran in the Rex session "Cairn"
+cairn recall list today --json                                               # each row has "placement"
+```
+
+**Peers that do not inherit your pane.** An agent started by `cairn invoke`, and a routine
+child, no longer inherit the caller's pane (`REX_BLOCK`, `REX_SESSION`, `REX_CLIENT`) or
+its resume token (`OSC7577_TOKEN`). A `rex` command of the peer with no target no longer
+acts on the pane of the agent that called it, and the peer cannot sign a resume command
+for that pane. This removes the inherited identity; it is not a sandbox, and a peer can
+still name a pane on purpose.
+
+**One command to install and update.**
+
+```bash
+cairn rex install    # write cairn.lua beside your Rex init.lua; prints two lines to add to init.lua
+cairn rex status     # absent | current | stale | foreign, and whether init.lua loads it
+cairn rex remove     # delete the cairn.lua that cairn wrote
+```
+
+The two lines load the module and bind a key of your choice:
+
+<!-- cairn-cli: skip -->
+```lua
+require("cairn").setup{ cairn = "/absolute/path/to/cairn" }
+rex.bind("ctrl+cmd+r", "cairn_resume")
+```
+
+Then run `rex config reload`. cairn owns `cairn.lua` and never edits `init.lua`, so your
+settings survive an update: after an upgrade that changed the add-on, `cairn rex status`
+says `stale` and `cairn rex install` replaces the file. Each change is checked with `rex config check`
+first: rex loads your real config with only `cairn.lua` swapped, and a change that would
+give it a new error is not made. A `cairn.lua` that cairn did
+not write is never replaced.
+
+Limits: only Claude Code reports its resume command to Rex today, so the jump to a live
+pane works for Claude Code sessions; a running Codex or Antigravity session opens a second
+tab. The place a session ran is recorded just after the session ends, by the hook worker.
+Details:
+[the reference](skills/cairn/reference/rex.md) and [the spec](docs/rex-support-spec.md).
 
 ## Configuration
 
@@ -753,6 +814,7 @@ not add it back without `--force`. Deleting the block by hand counts as the same
 ```
 src/cairn/                 # the engine (config, schema, renderer, sources, CLI, sync)
 src/cairn/__main__.py      # the `cairn` dispatcher
+src/cairn/multiplexers/    # where a session ran: placement types, and the Rex adapter (rex/, with cairn.lua)
 skills/                    # plugin skills (setup, cairn, recall, search, invoke-codex, invoke-claude, invoke-antigravity)
 .claude-plugin/            # plugin.json + marketplace.json (this repo is both)
 plugin.json                # portable manifest (authoritative OpenAI settings)

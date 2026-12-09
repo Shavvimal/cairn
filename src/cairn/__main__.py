@@ -35,6 +35,7 @@ _ADMIN: dict[str, str] = {
     "agents": "cairn.agents:main",
     "routine": "cairn.routine:main",
     "errors": "cairn.errors:main",
+    "rex": "cairn.multiplexers.rex.addon:main",
 }
 
 _HELP = """\
@@ -119,6 +120,11 @@ orchestration / admin:
   cairn routine resume NAME                  remove the pause
   cairn routine kickstart NAME [--force-restart]   ask launchd to start the job now
   cairn errors [CODE] [--json]               what a failure code means and the next step
+
+terminal multiplexer (optional; only for a user of Rex):
+  cairn rex install [--dry-run] [--json]     write or update cairn.lua beside the Rex init.lua (action cairn_resume)
+  cairn rex status [--json]                  absent, current, stale or foreign; whether init.lua loads it
+  cairn rex remove [--dry-run] [--json]      delete the cairn.lua that cairn wrote
 
 other:
   cairn help                                 show this overview

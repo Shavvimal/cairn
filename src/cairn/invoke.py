@@ -104,6 +104,7 @@ from .harnesses.antigravity import (
 from .harnesses.claude import KEYCHAIN_GUIDANCE, keychain_failure
 from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
+from .multiplexers import PEER_SCRUB_ENV
 from .mutations import invalid_owner_message, valid_owner
 from .registry import BY_NAME, HOST_NAMES
 from .sources.loader import load_source
@@ -147,7 +148,8 @@ STDERR_TAIL = 2000
 
 # Environment a peer must not inherit: the caller's identity hints and plugin roots
 # (D13), plus the Claude Code session/messaging variables that would make a nested
-# ``claude`` act as a child of the caller.
+# ``claude`` act as a child of the caller, plus the variables of the caller's
+# multiplexer pane, with which a peer would act on that pane as if it were its own.
 SCRUBBED_ENV = (
     "CLAUDE_SESSION_ID",
     "CODEX_THREAD_ID",
@@ -161,6 +163,7 @@ SCRUBBED_ENV = (
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
+    *PEER_SCRUB_ENV,
 )
 DEPTH_ENV = "CAIRN_INVOKE_DEPTH"
 CALLER_ENV = "CAIRN_INVOKE_CALLER"

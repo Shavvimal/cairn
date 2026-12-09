@@ -5,6 +5,72 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.25.0]
+
+### Added
+- Rex support, for a user who runs agents in the Rex terminal multiplexer. Nothing
+  changes for a user who does not, except one key: `cairn recall list --json` rows gain
+  `placement`, which is `null`. There is no config key and no call to `rex`. See the
+  README section "Rex: resume and recall from your terminal", `docs/rex-support-spec.md`
+  and `skills/cairn/reference/rex.md`. The features:
+  - **A resume key in Rex.** The action `cairn_resume` shows a picker of the recent
+    Claude Code, Codex and Antigravity sessions. A pick jumps to the pane that already
+    runs the session, or resumes it in a new tab in its folder.
+  - **Recall by Rex session.** Each session that ends in a Rex pane records its Rex
+    session and pane, and `cairn recall list --multiplexer-session SESSION` lists what
+    ran there.
+  - **One command to install and update.** `cairn rex install` writes the add-on,
+    `cairn rex status` says when it is stale after an update of cairn, and
+    `cairn rex install` then replaces it. Settings stay in the user's `init.lua`, which
+    cairn never edits.
+  - **Peers that do not inherit the caller's pane.** See "Fixed" below.
+
+  The details of each follow.
+- The session-end hook stores where a session ran. In a Rex pane the hook reads
+  `REX_BLOCK` from its environment and starts nothing. The hook worker then asks the
+  server for the session that holds the pane (one `rex api call target.resolve`, with
+  `--autostart=false` and a 1 s limit). The document gets four keys
+  in the preserved tail, after `owner`: `multiplexer`, `multiplexer_pane`,
+  `multiplexer_session` and `multiplexer_session_label`. Each is written only when it
+  holds text, so a document without a placement is byte-identical to an export of
+  2.24.0, and `cairn_schema` stays 2. Every later export keeps the keys. When the
+  session cannot be read (the pane closes with the agent, no server, no binary), the
+  pane alone is stored, and the request holds the reason as `placement_problem`, which
+  `cairn hook status` prints. Only the detached worker waits for Rex, for about 2 s at most, so
+  a slow Rex costs the placement and never the export.
+- `cairn recall list`: `--json` rows have `placement` (`multiplexer`, `pane`, `session`,
+  `session_label`, or `null`) as their last key, text rows show ` rex=LABEL`, and
+  `--multiplexer-session SESSION` keeps the sessions whose stored session id or label is
+  `SESSION` (case is ignored; an empty value is refused with exit 2).
+- `cairn rex install`, `cairn rex status` and `cairn rex remove` manage `cairn.lua`, a Lua module beside the Rex
+  `init.lua` that adds the action `cairn_resume`: pick a recent session, then focus the
+  pane that already runs it, or resume it in a new tab. cairn owns that one file and
+  never edits `init.lua`: `install` prints the two lines that load the module and bind a
+  key. `status` reports `absent`, `current`, `stale` or `foreign` and whether `init.lua`
+  loads the module, and exits 0 for every state. `install` replaces a stale copy, so an update of
+  cairn reaches a machine with one command. `--dry-run` prints the diff. Each change is
+  checked with `rex config check`: a module that this `rex` does not load is not
+  written, and a change that would give the user's config a new error is not made (rex
+  loads the real config with only `cairn.lua` swapped). The write is the last change,
+  so a failed check, or a command that is stopped before the write, changes nothing. A
+  file that changed during the checks is left alone, and so is a link that leads
+  nowhere. A `cairn.lua` that cairn did not write is never replaced or deleted.
+- Error codes `REX_UNAVAILABLE`, `REX_ADDON_FOREIGN`, `REX_CONFIG_BROKEN` and
+  `REX_ADDON_FAILED`.
+- `src/cairn/multiplexers/` (new): the placement types, and the Rex adapter under
+  `rex/`. A tenth architecture rule keeps the adapter behind the package: only
+  `cairn/multiplexers/__init__.py` and the dispatcher import it, and no other module
+  writes one of its variable names. See CONTRIBUTING.md, "Architecture rules" and
+  "Adding a multiplexer".
+
+### Fixed
+- A peer of `cairn invoke`, and a routine child, no longer inherit `OSC7577_TOKEN`,
+  `REX_BLOCK`, `REX_SESSION` and `REX_CLIENT` from a caller that runs in a Rex pane.
+  With the token a peer could register a command that Rex runs again after a restart,
+  and with the others `rex send` or `rex capture` without a target acted on the
+  caller's pane. `REX_SERVER` and `REX_BIN_DIR` are kept, so a peer can still name a
+  pane on purpose: this removes the inherited identity and is not a sandbox.
+
 ## [2.24.0]
 
 ### Added

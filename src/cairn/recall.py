@@ -7,11 +7,13 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from . import decisions, digest, errors, provenance, recall_search, verify
 from . import recall_gaps as gaps
 from .config import CairnConfig, ConfigError, get_config
+from .multiplexers import Placement
 from .registry import SOURCES
 from .store import SessionStore, bounded_content
 from .timeutil import parse_date_range
@@ -46,6 +48,22 @@ def refresh(config: CairnConfig, sources: list[str] | None = None) -> bool:
             )
             success = False
     return success
+
+
+def _ran_in(placement: Placement | None, wanted: str) -> bool:
+    """Whether ``placement`` names the multiplexer session ``wanted`` (a casefolded id or label)."""
+    if placement is None:
+        return False
+    known = (placement.session, placement.session_label)
+    return any(value is not None and value.casefold() == wanted for value in known)
+
+
+def _session_name(value: str) -> str:
+    """The argument of ``--multiplexer-session``. An empty one (an unset shell variable)
+    would match nothing or everything, so it is refused."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value.strip()
 
 
 def _owner(fm: dict) -> str | None:
@@ -96,6 +114,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-subagents",
         action="store_true",
         help="also list subagent transcripts (hidden by default; --min-msgs skips them)",
+    )
+    listing.add_argument(
+        "--multiplexer-session",
+        metavar="SESSION",
+        type=_session_name,
+        help=(
+            "keep only sessions that ran in this terminal multiplexer session: its id, "
+            "or its label as it was when the session ended (case is ignored)"
+        ),
     )
     listing.add_argument(
         "--coverage",
@@ -298,6 +325,10 @@ def main(argv: list[str] | None = None) -> int:
         values = {r.path: provenance.effective(r.metadata, r.source, r.path) for r in selected}
         if args.provenance:
             selected = [r for r in selected if values[r.path] in args.provenance]
+        placements = {r.path: Placement.from_front_matter(r.metadata) for r in selected}
+        if args.multiplexer_session is not None:
+            wanted = args.multiplexer_session.casefold()
+            selected = [r for r in selected if _ran_in(placements[r.path], wanted)]
         selected.sort(key=lambda r: r.started_at or datetime.min.replace(tzinfo=UTC))
         output = [
             {
@@ -316,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 "parent": r.parent_id,
                 "provenance": values[r.path],
                 "owner": _owner(r.metadata),
+                "placement": asdict(placed) if (placed := placements[r.path]) else None,
             }
             for r in selected
         ]
@@ -336,9 +368,15 @@ def main(argv: list[str] | None = None) -> int:
                 parent = row["parent"]
                 lineage = f" (subagent of {str(parent)[:8]})" if parent else ""
                 owner = f" owner={row['owner']}" if row["owner"] else ""
+                spot = row["placement"]
+                where = (
+                    f" {spot['multiplexer']}={spot['session_label'] or spot['pane']}"
+                    if isinstance(spot, dict)
+                    else ""
+                )
                 print(
                     f"{row['reference']}  {row['time']}  {row['title']}  "
-                    f"[{row['precision']}] {row['provenance']}{owner}{lineage}"
+                    f"[{row['precision']}] {row['provenance']}{owner}{where}{lineage}"
                 )
             print(f"{len(output)} sessions")
         limited = sum(r.precision != "messages" or r.user_messages is None for r in selected)

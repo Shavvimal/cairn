@@ -15,12 +15,16 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from .frontmatter import FrontmatterParseError, rewrite_preserved_tail
+from .frontmatter import (
+    PLACEMENT_FIELDS,
+    FrontmatterParseError,
+    rewrite_preserved_tail,
+)
 from .registry import SOURCES
 from .storage import atomic_write, document_lock, locked
 
@@ -237,6 +241,46 @@ def set_owner(find_file: FindFile, session_id: str, owner: str) -> bool:
     return _mutate_file(find_file, session_id, mutate)
 
 
+def _one_line(value: str) -> bool:
+    """Whether ``value`` is text that fits one front-matter line as it is."""
+    return bool(value.strip()) and value.isprintable()
+
+
+def set_placement(find_file: FindFile, session_id: str, fields: Mapping[str, str | None]) -> bool:
+    """Replace the placement keys (:data:`cairn.frontmatter.PLACEMENT_FIELDS`) of a session.
+
+    ``fields`` names every placement key. A ``None`` value removes its key, so a
+    placement never keeps a part of an older one. There is one exception: a placement
+    without a session, in the pane that the document already names, keeps the stored
+    session and its label. The pane is where it was and the multiplexer could not be
+    asked this time (the pane closes with its agent), so the stored session is the
+    last one known. A placement with a session always replaces the label too. A value that is blank or holds a
+    character that does not print (a control character, a line break) is refused: it
+    could not stay one line.
+    """
+    if set(fields) != set(PLACEMENT_FIELDS):
+        print(f"Error: a placement names exactly {', '.join(PLACEMENT_FIELDS)}", file=sys.stderr)
+        return False
+    for key, value in fields.items():
+        if value is not None and not _one_line(value):
+            print(f"Error: invalid {key} {value!r}: must be one line of text", file=sys.stderr)
+            return False
+
+    def mutate(fm: dict) -> None:
+        multiplexer, pane, session, label = PLACEMENT_FIELDS
+        same_pane = all(
+            fields[key] is not None and fm.get(key) == fields[key] for key in (multiplexer, pane)
+        )
+        kept = (session, label) if same_pane and fields[session] is None else ()
+        for key, value in fields.items():
+            if value is not None:
+                fm[key] = value
+            elif key not in kept:
+                fm.pop(key, None)
+
+    return _mutate_file(find_file, session_id, mutate)
+
+
 __all__ = [
     "LINK_REF",
     "LINK_ROLES",
@@ -251,6 +295,7 @@ __all__ = [
     "is_valid_status",
     "locate",
     "set_owner",
+    "set_placement",
     "set_session_rating",
     "set_session_status",
     "set_session_tags",

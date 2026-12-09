@@ -3,9 +3,9 @@
 Two halves of every exported session file are source-agnostic:
 
 1. The **preserved tail** of the frontmatter - ``status``, ``tags``, ``rating``,
-   ``comments``, ``projects`` and (only when non-empty) ``links`` and ``owner`` - which is
-   round-tripped identically across syncs so user edits survive. Every adapter
-   emits these the same way.
+   ``comments``, ``projects`` and (only when non-empty) ``links``, ``owner`` and the
+   placement keys - which is round-tripped identically across syncs so user edits
+   survive. Every adapter emits these the same way.
 2. The **My Notes** block and the trailing ``## Conversation`` body.
 
 Each adapter owns only its frontmatter *head* (the per-source fields like
@@ -32,7 +32,24 @@ _DOCUMENT_RE = re.compile(r"\A(---\n)(.*?)(\n---\n)(.*)\Z", re.DOTALL)
 # The fields of the preserved tail of a head, in the order preserved_tail() writes them.
 # They survive a re-sync, so manual edits stay. ``title`` is preserved apart from them,
 # through resolve_title() in each adapter's head.
-TAIL_FIELDS = ("status", "tags", "rating", "comments", "projects", "links", "owner")
+# Where the session ran in a terminal multiplexer (``cairn.multiplexers.Placement``): the
+# session-end hook sets these keys, and no export can compute them again.
+PLACEMENT_FIELDS = (
+    "multiplexer",
+    "multiplexer_pane",
+    "multiplexer_session",
+    "multiplexer_session_label",
+)
+TAIL_FIELDS = (
+    "status",
+    "tags",
+    "rating",
+    "comments",
+    "projects",
+    "links",
+    "owner",
+    *PLACEMENT_FIELDS,
+)
 _TAIL_KEYS = tuple(f"{name}:" for name in TAIL_FIELDS)
 
 
@@ -422,8 +439,9 @@ def preserved_tail(existing_fm: dict | None, default_status: str = "active") -> 
     of ``"<role> <source>:<id>"`` entries) only when non-empty, so a document
     without links stays byte-identical to a pre-links export, then ``owner`` (the
     owner label a ``cairn invoke --owner`` round set) only when non-empty, with the
-    same guarantee. Values come from the existing file's frontmatter (round-tripped)
-    so manual edits survive a sync.
+    same guarantee, then each placement key (:data:`PLACEMENT_FIELDS`) that holds
+    text, always quoted, with the same guarantee. Values come from the existing
+    file's frontmatter (round-tripped) so manual edits survive a sync.
     """
     lines = []
 
@@ -469,6 +487,11 @@ def preserved_tail(existing_fm: dict | None, default_status: str = "active") -> 
     owner = existing_fm.get("owner") if existing_fm else None
     if isinstance(owner, str) and owner.strip() and owner != "null":
         lines.append(f"owner: {owner.strip()}")
+
+    for key in PLACEMENT_FIELDS:
+        value = existing_fm.get(key) if existing_fm else None
+        if isinstance(value, str) and value.strip():
+            lines.append(scalar_line(key, value.strip(), always_quote=True))
 
     return lines
 
@@ -516,6 +539,7 @@ def notes_block(my_notes: str | None, preserved_note: str = "syncs") -> list[str
 __all__ = [
     "DECISIONS_SECTION",
     "LINE_BREAKS",
+    "PLACEMENT_FIELDS",
     "PRESERVED_SECTION",
     "TAIL_FIELDS",
     "FrontmatterParseError",

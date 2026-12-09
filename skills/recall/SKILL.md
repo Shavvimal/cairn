@@ -41,7 +41,7 @@ Codex):
 
 ```bash
 cairn recall list "DATE_EXPR"          # e.g. yesterday, today, "last week", 2026-06-20
-cairn recall list "DATE_EXPR" --json   # machine-readable (session_id, time, msgs, title, project, type, parent, provenance, owner)
+cairn recall list "DATE_EXPR" --json   # machine-readable (session_id, time, msgs, title, project, type, parent, provenance, owner, placement)
 cairn recall list "DATE_EXPR" --json --coverage   # {"sessions": [...], "coverage": {...}}
 cairn recall list "DATE_EXPR" --include-subagents   # also list subagent transcripts
 ```
@@ -50,8 +50,9 @@ Date expressions: `today`, `yesterday`, `YYYY-MM-DD`, `N days ago`, `last N days
 `this week`, `last week`, `last <weekday>`. Useful flags (see `cairn recall list --help`):
 `--all-projects` (scan every project, not just the current dir), `--min-msgs N` (default 3;
 use `--min-msgs 1` to include short sessions), `--project PATH`, repeatable `--source claude|codex|cursor|granola`,
-repeatable `--provenance user|agent|tool|imported`, and `--refresh`.
+repeatable `--provenance user|agent|tool|imported`, `--multiplexer-session SESSION`, and `--refresh`.
 Use `--provenance tool` to leave out peer and routine runs.
+`--multiplexer-session` keeps the sessions that ran in one Rex session (its id or its label).
 Use `--refresh` for recent/live history: it exports without requiring QMD. Stop on refresh
 failure and report the store as potentially stale. Date windows are UTC; reduced-precision
 legacy records are labeled. Keep source-qualified `reference` values for expansion.
@@ -64,7 +65,7 @@ for a child end with `(subagent of <parent[:8]>)`. `expand` takes a child id dir
 for example `cairn recall expand claude:agent-a193a0cb5d55bc5b6`.
 
 With `--coverage`, the JSON is `{"sessions": rows, "coverage": {...}}`. Each row has
-`session_id`, `time`, `msgs`, `title`, `project`, `type`, `parent`, `provenance` and `owner`. `coverage.verdict`
+`session_id`, `time`, `msgs`, `title`, `project`, `type`, `parent`, `provenance`, `owner` and `placement`. `coverage.verdict`
 is `found`, `clean-miss` or `degraded-miss`, and `coverage.gaps` lists the store gaps
 that can hide a session in the window. Without `--coverage`, `--json` prints the bare
 array.

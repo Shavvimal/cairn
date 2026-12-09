@@ -24,6 +24,8 @@ from pathlib import Path
 
 from .config import CairnConfig, ConfigError, get_config, user_config_path
 from .harnesses import SessionEvent, get_harness
+from .multiplexers import Capture, Placement, capture, locate
+from .mutations import set_placement
 from .procs import run_capped
 from .qmd import ensure_collection, list_collections, locked_index, record_update
 from .registry import BY_NAME, HARNESS_NAMES
@@ -46,12 +48,15 @@ def allowed(config: CairnConfig, event: SessionEvent) -> bool:
     return bool(coll and coll.sync.enabled and coll.sync.on_hook is not False)
 
 
-def enqueue(config: CairnConfig, event: SessionEvent) -> Path | None:
+def enqueue(
+    config: CairnConfig, event: SessionEvent, captured: Capture | None = None
+) -> Path | None:
+    """Save the request. ``captured`` is what the hook process read of its own placement."""
     if not allowed(config, event):
         return None
     path = request_path(config, f"{event.source}:{event.session_id}")
     with locked(lock_path(job_dir(config), "queue")):
-        atomic_write(path, json.dumps(queued_request(event)))
+        atomic_write(path, json.dumps(queued_request(event, captured or Capture())))
     return path
 
 
@@ -60,13 +65,16 @@ def request_path(config: CairnConfig, reference: str) -> Path:
     return job_dir(config) / f"{key}.json"
 
 
-def queued_request(event: SessionEvent) -> dict:
+def queued_request(event: SessionEvent, captured: Capture) -> dict:
+    """A new request. The placement travels in it: only the hook process runs in the
+    session's pane, and one worker drains the requests of every session."""
     return {
         "event": asdict(event),
         "generation": uuid.uuid4().hex,
         "state": "queued",
         "queued_at": time.time(),
         "attempts": 0,
+        **captured.report(),
     }
 
 
@@ -84,7 +92,7 @@ def retry(config: CairnConfig, reference: str) -> Path:
         event = SessionEvent(**request["event"])
         if not allowed(config, event):
             raise ValueError("Hook sync is disabled for this source")
-        atomic_write(path, json.dumps(queued_request(event)))
+        atomic_write(path, json.dumps(queued_request(event, Capture.from_report(request))))
     return path
 
 
@@ -110,7 +118,10 @@ def launch(config: CairnConfig) -> int:
 
 def handle(config: CairnConfig, harness: str, payload: object) -> dict:
     event = get_harness(harness).decode(payload)
-    path = enqueue(config, event)
+    # Reads the environment and starts nothing: the host gives this hook 3 s, and the
+    # worker, which has no deadline, asks the multiplexer for the rest.
+    captured = capture(os.environ)
+    path = enqueue(config, event, captured)
     if path is None:
         return {"state": "disabled", "source": event.source}
     try:
@@ -120,7 +131,7 @@ def handle(config: CairnConfig, harness: str, payload: object) -> dict:
         raise RuntimeError(
             f"request saved at {path}, but worker launch failed: {exc}; run cairn hook worker"
         ) from exc
-    return {"state": "queued", "request": str(path), "worker_pid": pid}
+    return {"state": "queued", "request": str(path), "worker_pid": pid, **captured.report()}
 
 
 # How long a hook export may run, and how often a busy QMD index lock is retried.
@@ -213,12 +224,23 @@ def _update_index(config: CairnConfig, collection: str, lock_timeout_s: float) -
             time.sleep(LOCK_RETRY_INTERVAL_S)
 
 
-def _process(config: CairnConfig, event: SessionEvent) -> None:
-    # The durable worker waits for the index as it always has (no deadline): a
-    # bounded wait here would exhaust hook retries behind one long ``qmd embed``.
-    export_and_index(
-        config, event.source, event.session_id, event.transcript_path, lock_timeout_s=math.inf
+def _process(config: CairnConfig, event: SessionEvent, placement: Placement | None) -> None:
+    document = export_and_index(
+        config, event.source, event.session_id, event.transcript_path, update_index=False
     )
+    # The document's preserved tail keeps the placement across later exports, which run
+    # with no pane. A placement that cannot be written fails the request, after the
+    # index update: the exported document is searchable all the same.
+    try:
+        stamped = placement is None or set_placement(
+            lambda _id: document, event.session_id, placement.tail_fields()
+        )
+    finally:
+        # The durable worker waits for the index as it always has (no deadline): a
+        # bounded wait here would exhaust hook retries behind one long ``qmd embed``.
+        _update_index(config, BY_NAME[event.source].collection, math.inf)
+    if not stamped:
+        raise RuntimeError(f"placement not written on {document}")
 
 
 def worker(config: CairnConfig) -> int:
@@ -231,6 +253,7 @@ def worker(config: CairnConfig) -> int:
                     if request["state"] in ("completed", "disabled", "exhausted"):
                         continue
                     event = SessionEvent(**request["event"])
+                    captured = Capture.from_report(request)
                     if not allowed(config, event):
                         request.update(state="disabled", disabled_at=time.time())
                         atomic_write(path, json.dumps(request))
@@ -252,7 +275,10 @@ def worker(config: CairnConfig) -> int:
                     )
                     atomic_write(path, json.dumps(request))
                 try:
-                    _process(config, event)
+                    # Asked at once, before the export: the pane can close any moment.
+                    located = locate(captured, os.environ)
+                    located.write_into(request)
+                    _process(config, event, located.placement)
                     request.update(state="completed", completed_at=time.time(), error=None)
                 except Exception as exc:
                     failures += 1

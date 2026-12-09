@@ -56,6 +56,7 @@ READ_ONLY = (
     (("cairn", "recall", "decisions"), None),
     (("cairn", "cron", "status"), None),
     (("cairn", "instructions", "status"), None),
+    (("cairn", "rex", "status"), None),  # runs 'rex config check', which loads and writes nothing
 )
 
 

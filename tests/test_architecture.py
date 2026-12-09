@@ -1125,5 +1125,148 @@ class TestCitationFormatHasOneOwner(unittest.TestCase):
         )
 
 
+# ---------------------------------------------------------------------------
+# A multiplexer adapter stays behind cairn.multiplexers
+# ---------------------------------------------------------------------------
+
+_MULTIPLEXERS = "cairn.multiplexers"
+# Modules of the package that belong to no adapter: the placement types.
+_MULTIPLEXER_SHARED = frozenset({f"{_MULTIPLEXERS}.base"})
+# The one module outside the package that names an adapter: the dispatcher holds a
+# "module:function" string for the command of each adapter (``cairn rex``).
+_ADAPTER_COMMANDS = "cairn.__main__"
+
+
+def _adapter_of(module: str) -> str | None:
+    """The adapter package that holds ``module`` (``cairn.multiplexers.rex``), or None."""
+    parts = module.split(".")
+    if len(parts) < 3 or ".".join(parts[:2]) != _MULTIPLEXERS or module in _MULTIPLEXER_SHARED:
+        return None
+    return ".".join(parts[:3])
+
+
+def _adapter_imports() -> set[str]:
+    """``importer -> module`` for each import of an adapter's module from outside that
+    adapter. The package root and the dispatcher are the two that may reach one."""
+    return {
+        f"{module} -> {target}"
+        for module, targets in _import_graph().items()
+        if module not in (_MULTIPLEXERS, _ADAPTER_COMMANDS)
+        for target in targets
+        if (adapter := _adapter_of(target)) is not None and _adapter_of(module) != adapter
+    }
+
+
+def _adapter_env_names(adapter: str) -> set[str]:
+    """The environment variables an adapter declares: every string in a ``..._ENV``
+    assignment of its ``environment`` module."""
+    names: set[str] = set()
+    for node in _modules()[f"{adapter}.environment"].body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id.endswith("_ENV") for target in node.targets
+        ):
+            names.update(
+                part.value
+                for part in ast.walk(node.value)
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            )
+    return names
+
+
+def _error_codes() -> set[str]:
+    """The codes of the error registry: the first argument of each ``ErrorCode(...)``."""
+    return {
+        node.args[0].value
+        for node in ast.walk(_modules()["cairn.errors"])
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "ErrorCode"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    }
+
+
+def _is_adapter_env_name(adapter: str, text: str) -> bool:
+    """Whether ``text`` is a variable of ``adapter``: a name it declares, or any name with
+    its prefix (``REX_SERVER`` for ``cairn.multiplexers.rex``), which covers a variable the
+    adapter itself never reads. A code of the error registry is not a variable."""
+    prefix = adapter.rpartition(".")[2].upper() + "_"
+    shaped = re.fullmatch(rf"{prefix}[A-Z0-9_]+", text) is not None
+    return text in _adapter_env_names(adapter) or (shaped and text not in _error_codes())
+
+
+def _adapter_env_names_elsewhere() -> set[str]:
+    """Where a module outside an adapter writes one of that adapter's variable names."""
+    found = set()
+    for adapter in {a for module in _modules() if (a := _adapter_of(module)) is not None}:
+        for module, tree in _modules().items():
+            if _adapter_of(module) == adapter:
+                continue
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and _is_adapter_env_name(adapter, node.value)
+                ):
+                    found.add(f"{module}:{node.lineno} {node.value}")
+    return found
+
+
+class TestMultiplexerAdaptersStayBehindThePackage(unittest.TestCase):
+    """A user who runs no multiplexer must be able to ignore the adapters, and one
+    adapter must be removable in one place. So the rest of cairn imports
+    ``cairn.multiplexers`` only, and an adapter's variable names stay inside it."""
+
+    def test_the_guard_reads_the_adapter(self):
+        self.assertEqual(_adapter_of("cairn.multiplexers.rex.addon"), "cairn.multiplexers.rex")
+        self.assertEqual(_adapter_of("cairn.multiplexers.rex"), "cairn.multiplexers.rex")
+        self.assertIsNone(_adapter_of("cairn.multiplexers"))
+        self.assertIsNone(_adapter_of("cairn.multiplexers.base"))
+        self.assertIsNone(_adapter_of("cairn.hooks"))
+        # With no name found, the second check below would pass on any code.
+        self.assertEqual(
+            _adapter_env_names("cairn.multiplexers.rex"),
+            {
+                "REX_BLOCK",
+                "REX_BIN_DIR",
+                "REX_SERVER",
+                "REX_CONFIG",
+                "REX_SESSION",
+                "REX_CLIENT",
+                "OSC7577_TOKEN",
+            },
+        )
+        # A variable the adapter never reads is caught by its prefix; an error code is not.
+        rex = "cairn.multiplexers.rex"
+        self.assertTrue(_is_adapter_env_name(rex, "REX_SERVER"))
+        self.assertTrue(_is_adapter_env_name(rex, "OSC7577_TOKEN"))
+        self.assertFalse(_is_adapter_env_name(rex, "REX_CONFIG_BROKEN"))
+        self.assertFalse(_is_adapter_env_name(rex, "rex"))
+        self.assertIn("REX_CONFIG_BROKEN", _error_codes())
+        # With no import seen, the first check would pass too.
+        graph = _import_graph()
+        self.assertIn("cairn.multiplexers.rex.placement", graph["cairn.multiplexers"])
+        self.assertIn("cairn.multiplexers.rex.addon", graph["cairn.__main__"])
+
+    def test_only_the_package_imports_an_adapter(self):
+        imports = _adapter_imports()
+        self.assertFalse(
+            imports,
+            "import cairn.multiplexers, not an adapter below it; a name the rest of cairn "
+            "needs is handed on by cairn/multiplexers/__init__.py:\n"
+            + "\n".join(f"  {use}" for use in sorted(imports)),
+        )
+
+    def test_no_module_outside_an_adapter_names_its_variables(self):
+        names = _adapter_env_names_elsewhere()
+        self.assertFalse(
+            names,
+            "an environment variable of a multiplexer belongs in the environment module "
+            "of its adapter; read it there and hand on the result:\n"
+            + "\n".join(f"  {use}" for use in sorted(names)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

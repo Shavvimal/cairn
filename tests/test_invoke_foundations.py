@@ -1068,6 +1068,22 @@ class TestAntigravityBilling(unittest.TestCase):
         self.assertEqual(bare["GOOGLE_CLOUD_QUOTA_PROJECT"], "host-p")  # untouched
         self.assertIsNot(bare, host)
 
+    def test_routine_child_does_not_inherit_the_callers_pane(self):
+        from cairn.routine_plan import child_environment
+
+        pane = {
+            "OSC7577_TOKEN": "example-token",
+            "REX_BLOCK": "block:00000000-0000-7000-8000-00000000000a",
+            "REX_SESSION": "session:00000000-0000-7000-8000-00000000000b",
+            "REX_CLIENT": "client:00000000-0000-7000-8000-00000000000c",
+            "REX_SERVER": "unix:///tmp/example-rex.sock",
+        }
+        with patch.dict(os.environ, pane):
+            env = child_environment()
+        for name in ("OSC7577_TOKEN", "REX_BLOCK", "REX_SESSION", "REX_CLIENT"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["REX_SERVER"], "unix:///tmp/example-rex.sock")
+
     def test_pre_spawn_check_and_project_resolution(self):
         gcp = config.BillingPolicy("gcp")
         with TemporaryDirectory() as tmp:

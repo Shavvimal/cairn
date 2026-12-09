@@ -44,7 +44,8 @@ class ConcurrentChangeError(RuntimeError):
     """The file changed between the caller's read and the replace; nothing was written."""
 
 
-def _current_bytes(path: Path) -> bytes | None:
+def current_bytes(path: Path) -> bytes | None:
+    """The bytes of ``path``, or ``None`` when there is no file."""
     try:
         return path.read_bytes()
     except FileNotFoundError:
@@ -84,7 +85,7 @@ def atomic_write(
             if mode is not None:
                 os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
-        if check_unchanged and _current_bytes(path) != expected:
+        if check_unchanged and current_bytes(path) != expected:
             raise ConcurrentChangeError(f"{path} changed while it was being updated")
         os.replace(temporary, path)
         directory = os.open(path.parent, os.O_RDONLY)

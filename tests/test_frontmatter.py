@@ -7,6 +7,7 @@ Run: python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import unittest
+from typing import ClassVar
 
 from cairn.frontmatter import (
     FrontmatterParseError,
@@ -297,3 +298,120 @@ class TestScanAnnotations(unittest.TestCase):
         self.assertEqual(scan_annotations(lines), ((0, 7), (7, 12)))
         self.assertEqual(lines[12], "## Conversation")
         self.assertEqual(scan_annotations(lines, conversation_heading=None), ((0, 7), (7, 12)))
+
+
+class TestPlacementKeys(unittest.TestCase):
+    """The placement keys of the preserved tail, and ``mutations.set_placement``."""
+
+    FULL: ClassVar[dict[str, str]] = {
+        "multiplexer": "rex",
+        "multiplexer_pane": "block:00000000-0000-7000-8000-00000000000a",
+        "multiplexer_session": "session:00000000-0000-7000-8000-00000000000b",
+        "multiplexer_session_label": 'a "quoted": label 🪨',
+    }
+
+    def test_a_document_without_a_placement_renders_byte_identically(self):
+        self.assertEqual(rewrite_preserved_tail(CANONICAL, lambda fm: None), CANONICAL)
+        blank = {key: " " for key in self.FULL}
+        self.assertEqual(preserved_tail(blank), preserved_tail(None))
+
+    def test_placement_keys_come_last_and_are_always_quoted(self):
+        tail = preserved_tail({"owner": "routine:example-daily", **self.FULL})
+        self.assertEqual(
+            tail[-5:],
+            [
+                "owner: routine:example-daily",
+                'multiplexer: "rex"',
+                'multiplexer_pane: "block:00000000-0000-7000-8000-00000000000a"',
+                'multiplexer_session: "session:00000000-0000-7000-8000-00000000000b"',
+                'multiplexer_session_label: "a \\"quoted\\": label 🪨"',
+            ],
+        )
+        again = parse_frontmatter("---\n" + "\n".join(tail) + "\n---\nx\n")
+        self.assertEqual({key: again[key] for key in self.FULL}, self.FULL)
+        self.assertEqual(preserved_tail(again), tail)
+
+    def run_set(self, fields):
+        import io
+        import os
+        import tempfile
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from cairn.mutations import set_placement
+
+        # set_placement takes a document lock under $HOME; keep it in the temp dir.
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"HOME": str(Path(tmp) / "home")}),
+        ):
+            doc = Path(tmp) / "s.md"
+            doc.write_text(CANONICAL, encoding="utf-8")
+            results = []
+            err = io.StringIO()
+            with redirect_stderr(err):
+                for one in fields:
+                    results.append(set_placement(lambda _sid: doc, "abc", one))
+            return results, doc.read_text(encoding="utf-8"), err.getvalue()
+
+    def test_set_placement_writes_the_tail_and_leaves_head_and_body(self):
+        (written,), text, _ = self.run_set([self.FULL])
+        self.assertTrue(written)
+        self.assertEqual({key: parse_frontmatter(text)[key] for key in self.FULL}, self.FULL)
+        head, body = CANONICAL.split("status: active", 1)[0], CANONICAL.split("\n---\n", 1)[1]
+        self.assertTrue(text.startswith(head + "status: active"))
+        self.assertTrue(text.endswith("\n---\n" + body))
+
+    def test_a_placement_in_another_pane_removes_the_older_session(self):
+        other = {
+            **self.FULL,
+            "multiplexer_pane": "block:00000000-0000-7000-8000-00000000000c",
+            "multiplexer_session": None,
+            "multiplexer_session_label": None,
+        }
+        results, text, _ = self.run_set([self.FULL, other])
+        self.assertEqual(results, [True, True])
+        fm = parse_frontmatter(text)
+        self.assertEqual(fm["multiplexer_pane"], other["multiplexer_pane"])
+        self.assertNotIn("multiplexer_session", fm)
+        self.assertNotIn("multiplexer_session_label", fm)
+
+    def test_a_pane_only_placement_in_the_same_pane_keeps_the_known_session(self):
+        # The pane closes with its agent, so the session cannot be asked this time.
+        pane_only = {**self.FULL, "multiplexer_session": None, "multiplexer_session_label": None}
+        results, text, _ = self.run_set([self.FULL, pane_only])
+        self.assertEqual(results, [True, True])
+        fm = parse_frontmatter(text)
+        self.assertEqual({key: fm[key] for key in self.FULL}, self.FULL)
+
+    def test_a_new_session_in_the_same_pane_never_keeps_the_old_label(self):
+        # The pane moved to another session, and that session's label could not be stored.
+        moved = {
+            **self.FULL,
+            "multiplexer_session": "session:00000000-0000-7000-8000-00000000000d",
+            "multiplexer_session_label": None,
+        }
+        results, text, _ = self.run_set([self.FULL, moved])
+        self.assertEqual(results, [True, True])
+        fm = parse_frontmatter(text)
+        self.assertEqual(fm["multiplexer_session"], moved["multiplexer_session"])
+        self.assertNotIn("multiplexer_session_label", fm)
+
+    def test_a_value_that_is_not_one_line_is_refused_and_nothing_is_written(self):
+        for bad in ("two\nlines", "tab\there", " ", "line\u2028break", "del\x7f", "c1\x85"):
+            with self.subTest(bad=bad):
+                (written,), text, err = self.run_set(
+                    [{**self.FULL, "multiplexer_session_label": bad}]
+                )
+                self.assertFalse(written)
+                self.assertEqual(text, CANONICAL)
+                self.assertIn("invalid multiplexer_session_label", err)
+
+    def test_a_partial_or_unknown_key_set_is_refused(self):
+        partial = {"multiplexer": "rex", "multiplexer_pane": "block:x"}
+        extra = {**self.FULL, "status": "done"}
+        results, text, err = self.run_set([partial, extra])
+        self.assertEqual(results, [False, False])
+        self.assertEqual(text, CANONICAL)
+        self.assertIn("a placement names exactly multiplexer,", err)

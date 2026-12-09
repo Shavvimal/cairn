@@ -31,6 +31,14 @@ HOST_IDENTITY_HINTS = (
     # A test suite started inside a `cairn invoke` peer must not inherit its depth.
     "CAIRN_INVOKE_DEPTH",
     "CAIRN_INVOKE_CALLER",
+    # A test suite started in a Rex pane must not read that pane, or call its rex.
+    "REX_BLOCK",
+    "REX_BIN_DIR",
+    "REX_SERVER",
+    "REX_SESSION",
+    "REX_CLIENT",
+    "REX_CONFIG",
+    "OSC7577_TOKEN",
 )
 
 

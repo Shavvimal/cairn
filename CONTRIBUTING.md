@@ -124,7 +124,7 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 
 ## Architecture rules
 
-`tests/test_architecture.py` parses `src/cairn` and holds nine rules:
+`tests/test_architecture.py` parses `src/cairn` and holds ten rules:
 
 - No import cycle between modules. An import inside a function counts. An import under
   `if TYPE_CHECKING:` does not.
@@ -146,6 +146,11 @@ The spec, `docs/docs-cli-truth-spec.md` section 3.5, lists the exact relaxations
 - No regular expression for a frame citation (`[claude:3f2a9c1e f12]`) outside
   `src/cairn/citations.py`. That module owns the format: use `JOURNAL` for prose,
   `is_input` for what a command takes, `STORED` for a row on disk.
+- No import of a multiplexer adapter (`src/cairn/multiplexers/<name>/`) from outside it,
+  except by `cairn/multiplexers/__init__.py` and by the dispatch table of
+  `cairn/__main__.py`. No environment variable name of an adapter in a module outside
+  it. The rest of cairn imports `cairn.multiplexers`, so a user without a multiplexer
+  never runs adapter code, and one adapter can be removed in one place.
 
 An allowlist entry needs a reason, and the test fails when an entry no longer applies.
 The lists for import cycles and unused names are empty. Fix the code before you add an
@@ -184,6 +189,26 @@ A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
    `harnesses/base.py`.
 3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
+
+## Adding a multiplexer
+
+A multiplexer is the terminal program a session runs in (Rex today). It is not a source
+and not a harness. See `docs/rex-support-spec.md`.
+
+1. A package `src/cairn/multiplexers/<name>/`. Its `environment` module names each
+   variable the multiplexer sets in a `..._ENV` constant, and the ones a headless peer
+   must not inherit in `PEER_SCRUB_ENV`. Its `placement` module has two functions.
+   `capture(env) -> Capture` runs in the session-end hook: it reads the environment,
+   starts no process and raises nothing. `locate(captured, env) -> Capture` runs in
+   the hook worker: it asks the multiplexer for the rest, within a bound, and turns a
+   failure into the capture's `problem`.
+2. `src/cairn/multiplexers/__init__.py` is the only importer: make `capture` ask each
+   adapter in turn, and join the `PEER_SCRUB_ENV` tuples.
+3. The stored keys stay the four `multiplexer*` keys of `frontmatter.PLACEMENT_FIELDS`.
+   Store the multiplexer's own ids as it prints them.
+4. A command of its own in the dispatch table, when the multiplexer loads an add-on.
+5. A reference doc under `skills/cairn/reference/`, and tests with a stand-in binary
+   (see `tests/fake_rex.py`).
 
 ## Changing a skill description
 
