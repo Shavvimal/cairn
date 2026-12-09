@@ -665,6 +665,28 @@ class TestWithRealRex(unittest.TestCase):
             check(self.target, self.binary, addon.REMOVED),
             ("module cairn.lua not found: it is removed",),
         )
+        # After the cache is reset, the second require loads the candidate again.
+        refuses = 'return { setup = function() error("the new module refuses", 0) end }\n'
+        self.assertEqual(check(self.target, self.binary, refuses), ("the new module refuses",))
+        self.assertEqual(check(self.target, self.binary, addon.shipped_text()), ())
+
+    def test_a_config_directory_with_quotes_and_a_space_in_its_name_is_checked(self):
+        odd = self.dir.parent / 'it\'s an "odd" name'
+        odd.mkdir()
+        (odd / "cairn.lua").write_text(addon.shipped_text(), encoding="utf-8")
+        (odd / "keys.lua").write_text("return {}\n", encoding="utf-8")
+        config = odd / "init.lua"
+        config.write_text(
+            'require("keys")\nrequire("cairn").setup{ cairn = "/tmp/cairn" }\n', encoding="utf-8"
+        )
+        target = addon.Target(config, self.binary, dict(os.environ))
+        check = addon._config_problems
+        self.assertEqual(check(target, self.binary), ())
+        self.assertEqual(check(target, self.binary, addon.shipped_text()), ())
+        self.assertEqual(
+            check(target, self.binary, addon.REMOVED),
+            ("module cairn.lua not found: it is removed",),
+        )
 
     def test_a_candidate_that_does_not_compile_is_an_error_of_the_change(self):
         self.target.config.write_text('require("cairn").setup{ cairn = "/tmp/cairn" }\n', "utf-8")

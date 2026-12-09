@@ -326,8 +326,10 @@ Not checked:
 - Only a program that reports a resume command to Rex is found in a live pane. Claude
   Code does. For a Codex or Antigravity session that still runs, the action opens a
   second tab.
-- A live pane is matched on the whole command that `cairn resume` gives (the program,
-  the resume word and the full id), so an id inside another argument does not match.
+- A live pane is matched on the whole command that `cairn resume` gives (the program
+  by name, the resume word and the full id, in that order), so an id inside another
+  argument does not match. A program that reports its resume command with a flag
+  before the resume word is not found, and the action opens a second tab for it.
 - To find a live pane the action asks each terminal pane of each session in turn. The
   scan has no limit of its own besides the 30 s of the action.
 - The placement is the last place the session ended in Rex. A later rename or move in
