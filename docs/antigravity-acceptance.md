@@ -7,7 +7,7 @@ record separates what a test proves, what was observed on a
 real `agy`, and what nobody has run yet. Packaging alone does not establish lifecycle
 support: do not infer a working session from a successful install.
 
-## Evidence (2026-12-30, cairn 2.26.0, commit f3d2cdf)
+## Evidence (2026-12-30, cairn 2.26.0, commit a2922d9)
 
 This table follows the convention in [the test discipline spec](test-discipline-spec.md),
 section 5.2. The automated column names a test and the date and commit it last passed.
@@ -21,14 +21,14 @@ keeps setup explicit and runs a recall.
 
 | Behaviour | Automated evidence (test name, date) | Remaining manual evidence (what, who, how to record) |
 | --- | --- | --- |
-| Every skill sends an Antigravity session to its host reference | `tests.test_plugin_manifest.TestAntigravityHost.test_every_skill_sends_an_antigravity_session_to_its_reference`, 2026-12-30, f3d2cdf | None. |
-| The reference names every skill as Antigravity does | `tests.test_plugin_manifest.TestAntigravityHost.test_antigravity_reference_names_every_skill_as_antigravity_does`, 2026-12-30, f3d2cdf | What: in a live session `/recall` starts the recall skill, and no `/cairn:recall` exists. Not yet run. Who: the owner. How: a log row with the skill list of the session. |
-| The update workflow names the Antigravity adapter | `tests.test_plugin_manifest.TestAntigravityHost.test_update_workflow_names_the_antigravity_adapter`, 2026-12-30, f3d2cdf | None. |
-| A skill body fits what Antigravity loads | `tests.test_plugin_manifest.TestAntigravityHost.test_each_skill_body_fits_what_antigravity_loads`, 2026-12-30, f3d2cdf | What: `agy plugin validate` prints no "only the first 24000 are loaded" line (log row of 2026-12-30). Repeat on each new agy minor: the limit is agy's, not cairn's. Who: any maintainer. How: a log row. |
+| Every skill sends an Antigravity session to its host reference | `tests.test_plugin_manifest.TestAntigravityHost.test_every_skill_sends_an_antigravity_session_to_its_reference`, 2026-12-30, a2922d9 | None. |
+| The reference names every skill as Antigravity does | `tests.test_plugin_manifest.TestAntigravityHost.test_antigravity_reference_names_every_skill_as_antigravity_does`, 2026-12-30, a2922d9 | What: in a live session `/recall` starts the recall skill, and no `/cairn:recall` exists. Not yet run. Who: the owner. How: a log row with the skill list of the session. |
+| The update workflow names the Antigravity adapter | `tests.test_plugin_manifest.TestAntigravityHost.test_update_workflow_names_the_antigravity_adapter`, 2026-12-30, a2922d9 | None. |
+| A skill body fits what Antigravity loads | `tests.test_plugin_manifest.TestAntigravityHost.test_each_skill_body_fits_what_antigravity_loads`, 2026-12-30, a2922d9 | What: `agy plugin validate` prints no "only the first 24000 are loaded" line (log row of 2026-12-30). Repeat on each new agy minor: the limit is agy's, not cairn's. Who: any maintainer. How: a log row. |
 | Antigravity validates and installs the package | none | What: `agy plugin validate` passes and `agy plugin install` lists seven skills (log rows of 2026-12-30). Repeat on each new agy minor. Who: any maintainer. How: a log row with the last lines of each command. |
-| The session-end export does not need the plugin's hook file | `tests.test_hooks.TestAntigravityHook.test_stop_event_exports_the_conversation`, 2026-12-30, f3d2cdf | What: after `cairn hook install --harness antigravity`, end a turn in a session of the installed plugin and find the conversation in `cairn hook status --harness antigravity`. Not run for this record. Who: the owner. How: a log row with the status line. |
-| Setup skips the recall-first block in Antigravity | `tests.test_plugin_manifest.TestAntigravityHost.test_setup_skips_the_recall_first_block_in_antigravity`, 2026-12-30, f3d2cdf | None. |
-| `cairn instructions` refuses Antigravity | `tests.test_instructions.TestStatusAndCli.test_antigravity_harness_is_a_usage_error`, 2026-12-30, f3d2cdf | None. |
+| The session-end export does not need the plugin's hook file | `tests.test_hooks.TestAntigravityHook.test_stop_event_exports_the_conversation`, 2026-12-30, a2922d9 | What: after `cairn hook install --harness antigravity`, end a turn in a session of the installed plugin and find the conversation in `cairn hook status --harness antigravity`. Not run for this record. Who: the owner. How: a log row with the status line. |
+| Setup skips the recall-first block in Antigravity | `tests.test_plugin_manifest.TestAntigravityHost.test_setup_skips_the_recall_first_block_in_antigravity`, 2026-12-30, a2922d9 | None. |
+| `cairn instructions` refuses Antigravity | `tests.test_instructions.TestStatusAndCli.test_antigravity_harness_is_a_usage_error`, 2026-12-30, a2922d9 | None. |
 | Setup stays explicit-only in Antigravity | none | What: a request that matches the description of setup without naming it must not start setup. Antigravity is not known to read `disable-model-invocation`, so the guard is the text of the skill. Not yet run. Who: the owner. How: a log row with the request and the skills the session used. |
 | A skill runs from start to end in a live session | none | What: `/recall yesterday` in a session of the installed plugin returns sessions, with the shell tool and the permission rules of that session. Not yet run: `agy` was not signed in on the machine of this record. Who: the owner. How: a log row with the command the session ran and its exit status. |
 | Two plugins with a skill named `setup` | none | What: with a second plugin installed that also has a `setup` skill, `/setup` reaches the intended one, or Antigravity says how to choose. Not yet run. Who: the owner. How: a log row with what `/setup` offered. |
