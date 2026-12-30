@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.26.0]
+
+### Added
+- The plugin's install in Antigravity (`agy`) is documented, tested and recorded. The
+  package already installed there from root `plugin.json`, but no document said so and
+  the skills sent a session only to the Claude or the Codex reference. This is an install
+  path, not full host support: the engine still treats Antigravity as a peer and does not
+  detect a session that runs there. Now:
+  - `references/harnesses/antigravity.md` is the reference for a session that runs in
+    Antigravity: the shell and file tools, long work judged from the log, the skill names
+    (Antigravity drops the plugin name, so `cairn:recall` is `/recall`), the `Stop` hook
+    that `cairn hook install --harness antigravity` registers because Antigravity does
+    not load the hook file of the plugin, session IDs, peer runs with an explicit
+    `--parent`, and the install, update and remove commands. It says which host facts
+    are checked and which are not.
+  - README: install, update and remove lines for Antigravity, and how to try a branch
+    there (`agy plugin install` refuses a checkout that holds a `.venv`).
+  - `docs/antigravity-acceptance.md` records the evidence: checked on agy 1.5.32 are
+    `agy plugin validate`, the install from the repository address and from a copy of
+    this release, and the seven skill names. A live session, setup staying explicit-only
+    there, and two plugins with a skill named `setup` are open.
+- Tests for the references: every skill names the three references, the Antigravity
+  reference lists every skill, the update workflow links the Antigravity reference, setup
+  skips the recall-first block in Antigravity, a skill body fits the 24,000 bytes that
+  Antigravity loads, and no second `SKILL.md` sits below a skill folder (Codex would read
+  it as a skill of its own).
+
+### Changed
+- Every skill opens with "its relevant Claude, Codex or Antigravity reference", and the
+  harness contract links the three. The setup skill says that in Antigravity its own text
+  is the rule that keeps it explicit, and skips the recall-first question and step there.
+  The update workflow links the Antigravity reference, takes `antigravity` as a HOST for
+  `cairn hook install`, and skips the recall-first block: `cairn instructions` covers
+  Claude Code and Codex only.
+
 ## [2.25.0]
 
 ### Added

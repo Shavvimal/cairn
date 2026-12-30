@@ -43,8 +43,9 @@ with the original installer and extras using setup's engine-install instructions
 then resume here without rewriting the config.
 
 Update each already-installed host's plugin using its adapter:
-[Claude](../../../references/harnesses/claude.md) or
-[Codex](../../../references/harnesses/codex.md). Follow its reload/restart instructions
+[Claude](../../../references/harnesses/claude.md),
+[Codex](../../../references/harnesses/codex.md) or
+[Antigravity](../../../references/harnesses/antigravity.md). Follow its reload/restart instructions
 and continue with the updated installed skill if a restart interrupts this workflow.
 Do not add a second host just because its transcripts are enabled as a data source.
 
@@ -58,9 +59,11 @@ update complete.
 From the verified environment in step 1, run this for each already-installed host:
 
 ```bash
-cairn hook install --harness HOST  # replace HOST with claude or codex
-cairn instructions status --harness HOST  # recall-first block: HOST STATE vN PATH
+cairn hook install --harness HOST  # replace HOST with claude, codex or antigravity
+cairn instructions status --harness HOST  # recall-first block: HOST STATE vN PATH (claude and codex only)
 ```
+
+Antigravity has no recall-first block: skip the `instructions` line and the list below for it.
 
 Act on the STATE column of the recall-first line. An update never adds the block without
 the user's yes:
@@ -115,8 +118,8 @@ Check the installed package, not a manifest in the current working repository:
 cairn doctor --harness HOST --plugin-manifest /absolute/installed/package/plugin.json
 ```
 
-For Claude use the installed `.claude-plugin/plugin.json`; for Codex use root
-`plugin.json`. Check every host updated. Investigate version drift or unexpected
+For Claude use the installed `.claude-plugin/plugin.json`; for Codex and Antigravity use
+root `plugin.json` of the installed package. Check every host updated. Investigate version drift or unexpected
 configuration changes. An intentionally absent cron entry is not an update failure.
 
 Inspect `qmd status` and `qmd collection list` in the same environment. Search for a

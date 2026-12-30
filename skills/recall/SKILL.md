@@ -6,7 +6,8 @@ allowed-tools: Bash(cairn:*), Bash(qmd:*), Bash(rg:*), Bash(head:*)
 ---
 
 Read [the harness contract](../../references/harnesses/contract.md) and its relevant
-Claude or Codex reference from this installed package before host-specific operations.
+Claude, Codex or Antigravity reference from this installed package before host-specific
+operations.
 
 
 # Recall Skill

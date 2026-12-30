@@ -1,9 +1,10 @@
 # Harness execution contract
 
 Resolve these resources relative to this installed package, never the user's repository.
-Read only the relevant sibling: [Claude](claude.md) or [Codex](codex.md). Determine the
-host from the current tool environment; ask if uncertain. A source describes the data,
-not the active host: either harness can recall every configured source.
+Read only the relevant sibling: [Claude](claude.md), [Codex](codex.md) or
+[Antigravity](antigravity.md). Determine the host from the current tool environment; ask
+if uncertain. A source describes the data, not the active host: every harness can recall
+every configured source.
 
 Use available tools to collect missing settings, execute CLI commands, observe long work,
 and read/edit files. A process launch, quiet log, or elapsed timeout is not completion.

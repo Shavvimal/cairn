@@ -6,7 +6,8 @@ allowed-tools: Bash, Read, Edit, AskUserQuestion, Monitor
 ---
 
 Read [the harness contract](../../references/harnesses/contract.md) and its relevant
-Claude or Codex reference from this installed package before host-specific operations.
+Claude, Codex or Antigravity reference from this installed package before host-specific
+operations.
 
 
 # Install or update Cairn
@@ -14,7 +15,8 @@ Claude or Codex reference from this installed package before host-specific opera
 Guided, user-initiated installation or update. Verify that **search actually returns
 results** and report host lifecycle checks separately. Because this skill installs
 software and can write configuration and the crontab, only the user can trigger it
-(Claude `disable-model-invocation: true`; Codex `allow_implicit_invocation: false`).
+(Claude `disable-model-invocation: true`; Codex `allow_implicit_invocation: false`;
+in Antigravity, where neither setting is verified, this paragraph is the rule).
 
 ## Choose the workflow first
 
@@ -102,7 +104,9 @@ checkbox is confusing.
   for the paths (they're free-form, so let them type as many as they want). Each path must be
   a real directory - you'll validate when you add it in step 4.
 
-- **recall-first note?** (separate yes/no) - "Add a 10-line recall-first note to your user
+- **recall-first note?** (separate yes/no; Claude Code and Codex only: in Antigravity skip
+  this question and its step 6 part, because `cairn instructions` has no Antigravity
+  target) - "Add a 10-line recall-first note to your user
   instruction file?" The note tells the agent to search past sessions with cairn before it
   asks the user to re-explain past work. The file is `CLAUDE.md` in the Claude Code config
   directory or `AGENTS.md` in the Codex home. Ask this on its own: it edits the user's
@@ -210,8 +214,8 @@ longer than a foreground shell call survives. Inspect bounded output from
 
 For example, in Claude Code run it with Bash `run_in_background: true` and watch the log
 with `Monitor` when available; in Codex start it with `exec_command` and poll with
-`write_stdin`. Your harness reference (`references/harnesses/claude.md` or `codex.md`)
-has the exact recipe, including the log filter and what success, failure and silence
+`write_stdin`. Your harness reference (`references/harnesses/claude.md`, `codex.md` or
+`antigravity.md`) has the recipe, including the log filter and what success, failure and silence
 look like.
 
 - Exit 0: inspect `qmd collection list` and `qmd status`. Collections with exported
@@ -243,12 +247,13 @@ stops when it stops falling (a document may never fit in one session); report th
 ## 6. Configure automatic sync and periodic maintenance
 
 ```bash
-cairn hook install --harness HOST  # HOST is claude or codex from the adapter
-cairn hook install --harness antigravity  # when antigravity is enabled: agy's Stop hook in ~/.gemini/config/hooks.json
+cairn hook install --harness HOST  # HOST is claude, codex or antigravity from the adapter
+cairn hook install --harness antigravity  # also when antigravity is an enabled source: agy's Stop hook in ~/.gemini/config/hooks.json
 cairn cron install     # hourly light sync + nightly embed; LaunchAgents on macOS, crontab elsewhere
 ```
 
-Then the recall-first note from step 2. Show the diff first:
+Then the recall-first note from step 2 (Claude Code and Codex only: `cairn instructions`
+exits 2 for `--harness antigravity`, so skip to the hook check). Show the diff first:
 
 ```bash
 cairn instructions install --harness HOST --dry-run   # prints a unified diff, writes nothing
