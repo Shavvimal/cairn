@@ -63,7 +63,7 @@ Seven collections and one search index:
 - [QMD](https://github.com/tobi/qmd): `npm install -g @tobilu/qmd`
 - [uv](https://docs.astral.sh/uv/) (for the `cairn` CLI)
 - Optional: [ripgrep](https://github.com/BurntSushi/ripgrep) (`brew install ripgrep`) for exact-match and regex search in `/search` and `/recall`
-- Claude Code or Codex CLI (for the plugin + skills). See [acceptance evidence](docs/codex-acceptance.md) for tested clients and remaining desktop checks.
+- Claude Code or Codex CLI (for the plugin + skills). See [acceptance evidence](docs/codex-acceptance.md) for tested clients and remaining desktop checks. The plugin also installs in Antigravity (`agy`): the install is checked, a live session is not yet ([record](docs/antigravity-acceptance.md)).
 
 ## Installation
 
@@ -102,12 +102,27 @@ Collection registration is automatic and self-healing: every `cairn sync` idempo
 > expansion) and takes a few minutes — `/cairn:setup` waits for it. Every run
 > after that is incremental — only new or changed documents need embedding.
 
+For Antigravity (`agy`; install checked on 1.5.32):
+
+```sh
+agy plugin install https://github.com/shavvimal/cairn
+```
+
+Start a new session and run `/setup`: Antigravity names a skill without the plugin name.
+Setup runs `cairn hook install --harness antigravity`, which registers agy's `Stop` hook,
+because Antigravity does not load the hook file of the plugin. This is an install path, not
+full host support yet: the engine does not detect a session that runs in Antigravity, there
+is no recall-first block for it, and no skill has run in a live Antigravity session for the
+[acceptance record](docs/antigravity-acceptance.md). Whether setup stays explicit-only
+there is also not checked.
+
 ### Updating cairn
 
 Run the [setup skill](skills/setup/SKILL.md) again and ask it to update Cairn:
 
 - **Claude Code:** `/cairn:setup`
 - **Codex:** select **cairn:setup** in `/skills` or the `$` picker and explicitly run it.
+- **Antigravity:** `/setup`
 
 Setup detects existing installations and follows its [update workflow](skills/setup/references/updating.md):
 upgrade the engine and plugin, preserve your configuration, refresh hooks and any existing
@@ -126,6 +141,16 @@ cairn hook install --harness codex
 Then restart Codex. On Codex 0.165.x the install refreshes the trust entry for the changed
 command; on another version, review the changed hook in `/hooks`.
 
+For a manual Antigravity update from your terminal:
+
+```sh
+uv tool upgrade cairn
+agy plugin install https://github.com/shavvimal/cairn
+cairn hook install --harness antigravity
+```
+
+The install line replaces the installed copy. Then start a new agy session.
+
 For a manual Claude Code update, in a session:
 
 ```text
@@ -142,8 +167,8 @@ If you use the Rex add-on, run `cairn rex status` after an update. When it says 
 run `cairn rex install`, then `rex config reload`.
 
 If your installed setup skill still says “fresh setup only”, refresh the plugin using
-the [Claude](references/harnesses/claude.md) or [Codex](references/harnesses/codex.md)
-instructions, then reload/restart the host to load the updated skill.
+the [Claude](references/harnesses/claude.md), [Codex](references/harnesses/codex.md) or
+[Antigravity](references/harnesses/antigravity.md) instructions, then reload/restart the host to load the updated skill.
 
 **Existing stores need no conversion or full re-index for 2.4.0.** Keep your Markdown
 and QMD database. The setup skill explains optional historical metadata backfill and
@@ -162,7 +187,8 @@ codex plugin remove cairn@cairn
 codex plugin marketplace remove cairn
 ```
 
-Claude removal uses `/plugin uninstall cairn@cairn`. Shared exported data, annotations,
+Claude removal uses `/plugin uninstall cairn@cairn`. Antigravity removal uses
+`cairn hook uninstall --harness antigravity`, then `agy plugin uninstall cairn`. Shared exported data, annotations,
 QMD collections, and the other host's launcher/configuration are preserved. To remove all
 automatic maintenance intentionally, also run `cairn cron uninstall` and `cairn hook uninstall`.
 For the Rex add-on, delete its two lines from `init.lua`, then run `cairn rex remove`.
@@ -171,6 +197,8 @@ Public-directory submission is deferred; this release is distributed through Git
 ### Developing cairn
 
 Clone the repo and `uv pip install -e .`. The editable install finds `cairn.config.json` at the repo root via the dev fallback, so live edits are picked up — no global install.
+
+`agy plugin install` refuses a checkout that holds a `.venv`, because its interpreter link points outside the folder. To try the plugin in Antigravity from a branch, install a copy that `git archive` made: `git archive HEAD | tar -x -C "$DIR"`, then `agy plugin install "$DIR"`.
 
 Retrieval quality has its own test: `tests/test_recall_qrels.py` runs fixed queries over an invented exported store and gates recall@5 and top-1 per query family. See [the recall qrels spec](docs/recall-qrels-spec.md), including how to add a query when a retrieval bug is fixed.
 
@@ -820,7 +848,7 @@ skills/                    # plugin skills (setup, cairn, recall, search, invoke
 plugin.json                # portable manifest (authoritative OpenAI settings)
 .agents/plugins/           # Codex GitHub marketplace
 .codex-plugin/             # generated compatibility manifest
-references/harnesses/      # shared skill execution contract + host tool references
+references/harnesses/      # shared skill execution contract + host tool references (claude, codex, antigravity)
 references/peer-review.md  # adversarial review doctrine shared by the invoke skills
 docs/                      # design plans, research and acceptance evidence (index: docs/README.md)
 scripts/                   # manifest sync; check-test-discriminates.py (make discriminates)

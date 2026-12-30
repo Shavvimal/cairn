@@ -9,6 +9,7 @@ moment they diverge, so `make check`/CI catch it before release.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -76,7 +77,7 @@ class TestPortablePackage(unittest.TestCase):
             self.assertEqual(extension["hooks"], "./hooks/codex.json")
             for skill in (cache / "skills").glob("*/SKILL.md"):
                 self.assertTrue((skill.parent / "../../references/harnesses/contract.md").is_file())
-            for name in ("contract", "claude", "codex"):
+            for name in ("contract", "claude", "codex", "antigravity"):
                 self.assertTrue((cache / f"references/harnesses/{name}.md").is_file())
             policy = (cache / "skills/setup/agents/openai.yaml").read_text()
             self.assertIn("allow_implicit_invocation: false", policy)
@@ -121,6 +122,86 @@ class TestPortablePackage(unittest.TestCase):
             self.assertIn("--harness " + host, hook["command"])
             self.assertLessEqual(hook["timeout"], 3)
             self.assertNotIn("async", hook)
+
+
+# `agy plugin validate` (agy 1.5.32) reports "the body is N bytes; only the first 24000 are
+# loaded" for a longer skill. The body is the text after the frontmatter.
+_ANTIGRAVITY_BODY_LIMIT = 24_000
+_HARNESS_REFERENCES = _REPO_ROOT / "references" / "harnesses"
+
+
+def _skill_files() -> list[Path]:
+    return sorted((_REPO_ROOT / "skills").glob("*/SKILL.md"))
+
+
+class TestAntigravityHost(unittest.TestCase):
+    """The same skills load in Antigravity. It installs the package from root
+    `plugin.json` and names each skill by its folder, with no plugin name."""
+
+    def test_every_skill_sends_an_antigravity_session_to_its_reference(self):
+        self.assertTrue((_HARNESS_REFERENCES / "antigravity.md").is_file())
+        contract = (_HARNESS_REFERENCES / "contract.md").read_text(encoding="utf-8")
+        for name in ("claude", "codex", "antigravity"):
+            self.assertIn(f"]({name}.md)", contract)
+        skills = _skill_files()
+        self.assertGreaterEqual(len(skills), 7)
+        for skill in skills:
+            head = skill.read_text(encoding="utf-8")[:1800]
+            self.assertIn("references/harnesses/contract.md", head, skill.parent.name)
+            self.assertIn("Claude, Codex or Antigravity reference", head, skill.parent.name)
+
+    def test_antigravity_reference_names_every_skill_as_antigravity_does(self):
+        # Antigravity drops the plugin name: `cairn:recall` is `/recall` there. A skill
+        # added later must get its name into the list of the "Skills" section, or a session
+        # cannot map `/cairn:NAME` in skill text to a command that exists.
+        reference = (_HARNESS_REFERENCES / "antigravity.md").read_text(encoding="utf-8")
+        section = reference.split("\n## Skills\n", 1)[1].split("\n## ", 1)[0]
+        listed = section.split("Skill text that", 1)[0]
+        missing = [s.parent.name for s in _skill_files() if f"`/{s.parent.name}`" not in listed]
+        self.assertEqual(missing, [])
+        self.assertNotIn("`/cairn:", listed)
+
+    def test_update_workflow_names_the_antigravity_adapter(self):
+        path = _REPO_ROOT / "skills/setup/references/updating.md"
+        updating = path.read_text(encoding="utf-8")
+        link = re.search(r"\[Antigravity\]\(([^)]+)\)", updating)
+        self.assertIsNotNone(link)
+        assert link is not None
+        target = (path.parent / link.group(1)).resolve()
+        self.assertEqual(target, (_HARNESS_REFERENCES / "antigravity.md").resolve())
+        self.assertTrue(target.is_file())
+        self.assertIn("# replace HOST with claude, codex or antigravity", updating)
+        self.assertIn("Antigravity has no recall-first block", updating)
+
+    def test_setup_skips_the_recall_first_block_in_antigravity(self):
+        # `cairn instructions` takes claude and codex. A setup run in Antigravity that
+        # reached `cairn instructions install --harness antigravity` would exit 2.
+        setup = (_REPO_ROOT / "skills/setup/SKILL.md").read_text(encoding="utf-8")
+        question = setup.split("- **recall-first note?**", 1)[1][:260]
+        self.assertIn("in Antigravity skip", question)
+        step = setup.split("Then the recall-first note from step 2", 1)[1][:200]
+        self.assertIn("--harness antigravity", step)
+        self.assertIn("skip", step)
+
+    def test_each_skill_body_fits_what_antigravity_loads(self):
+        # A characterisation test: every body fits today. It fails when a skill grows past
+        # the limit, and the end of its text would then not load in Antigravity.
+        for skill in _skill_files():
+            raw = skill.read_bytes()
+            body = raw[raw.index(b"\n---\n", 4) + 5 :].lstrip(b"\n")
+            self.assertLessEqual(len(body), _ANTIGRAVITY_BODY_LIMIT, skill.parent.name)
+
+    def test_no_second_skill_file_below_a_skill(self):
+        # A characterisation test: none exists today. Codex CLI 0.180.0 reads every SKILL.md
+        # below skills/, six folders deep, as a skill of its own, and skips only a folder
+        # whose name starts with a dot. A stored copy of another skill would load there.
+        skills = _REPO_ROOT / "skills"
+        extra = []
+        for path in skills.rglob("SKILL.md"):
+            folders = path.relative_to(skills).parts[:-1]
+            if len(folders) != 1 and not any(part.startswith(".") for part in folders):
+                extra.append(str(path.relative_to(_REPO_ROOT)))
+        self.assertEqual(extra, [])
 
 
 if __name__ == "__main__":

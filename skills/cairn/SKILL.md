@@ -5,7 +5,8 @@ allowed-tools: Bash, Read
 ---
 
 Read [the harness contract](../../references/harnesses/contract.md) and its relevant
-Claude or Codex reference from this installed package before host-specific operations.
+Claude, Codex or Antigravity reference from this installed package before host-specific
+operations.
 
 
 # Cairn
