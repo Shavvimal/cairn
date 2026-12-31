@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 716" width="1200" height="716" role="img" aria-labelledby="title desc">
+<title id="title">cairn memory: one store on your disk</title>
+<desc id="desc">Seven sources flow into one markdown store on your disk. A session-end hook exports Claude Code, Codex and Antigravity sessions, and an hourly sync exports all seven sources. The store holds one document per session, with provenance, notes and decisions, and one folder per session for subagents, peer rounds and images. A QMD index on the device gets keywords after each export and vectors each night. Claude Code, Codex or any shell reads the files by date, exact text, digest and decisions, and reads the index by topic. Four guards report what is missing or wrong.</desc>
+<style>
+text { font: 14.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #9da7b3 }
+.m { font: 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; fill: #e6edf3 }
+.t { font-size: 27px; font-weight: 600; fill: #e6edf3 }
+.h { font-size: 17px; font-weight: 600; fill: #e6edf3 }
+.k { font-size: 15px; font-weight: 600 }
+.act { fill: #39c5cf; font-weight: 700 }
+.box { fill: #161b22; stroke: #3d444d }
+.frame { fill: none; stroke: #39c5cf; stroke-width: 1.5 }
+.w { fill: none; stroke: #768390; stroke-width: 1.5 }
+.rule { fill: none; stroke: #3d444d }
+.hook { fill: none; stroke: #e6edf3; stroke-width: 1.5 }
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#768390"/></marker>
+<marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e6edf3"/></marker>
+</defs>
+<rect width="1200" height="716" rx="14" fill="#0d1117"/>
+<text x="40" y="56" class="t">One store on your disk, read from Claude Code, Codex or any shell</text>
+
+<!-- sources -->
+<text x="40" y="102" class="k">Seven sources</text>
+<text x="40" y="138" class="m">Claude Code</text>
+<text x="40" y="159">sessions, subagents, images</text>
+<path d="M238 141H252" class="w"/>
+<text x="40" y="200" class="m">Codex</text>
+<text x="40" y="221">sessions, subagents</text>
+<path d="M238 203H252" class="w"/>
+<text x="40" y="262" class="m">Antigravity</text>
+<text x="40" y="283">conversations</text>
+<path d="M238 265H252" class="w"/>
+<text x="40" y="324" class="m">Cursor</text>
+<text x="40" y="345">its SQLite databases</text>
+<path d="M238 327H252" class="w"/>
+<text x="40" y="386" class="m">Granola</text>
+<text x="40" y="407">meetings, with summaries</text>
+<path d="M238 389H252" class="w"/>
+<text x="40" y="448" class="m">Service docs</text>
+<text x="40" y="469">markdown from your repos</text>
+<path d="M238 451H252" class="w"/>
+<text x="40" y="510" class="m">Notes</text>
+<text x="40" y="531">a directory of yours</text>
+<path d="M238 513H252" class="w"/>
+
+<!-- exports: the top three leave by the hook, all seven leave each hour -->
+<path d="M252 141V513" class="w"/>
+<path d="M238 141H252V265H238M238 203H434" class="hook" marker-end="url(#h)"/>
+<text x="266" y="192" class="k">at session end</text>
+<text x="266" y="225">hook, the first three</text>
+<path d="M252 420H434" class="w" marker-end="url(#a)"/>
+<text x="266" y="409" class="k">every hour</text>
+<text x="266" y="442">sync, all seven</text>
+
+<!-- the store and the index -->
+<rect x="436" y="96" width="368" height="482" rx="18" class="frame"/>
+<rect x="456" y="86" width="102" height="20" fill="#0d1117"/>
+<text x="466" y="101" class="m act">your disk</text>
+<rect x="448" y="118" width="344" height="308" rx="6" class="box"/>
+<text x="464" y="146" class="h">Markdown store</text>
+<text x="464" y="176" class="m">2026-12-30-5e551000.md</text>
+<path d="M470 186V240H478M470 212H478" class="rule"/>
+<text x="486" y="196">provenance, owner, links</text>
+<text x="486" y="220" class="m">## My Notes</text>
+<text x="486" y="245" class="m">## Decisions</text>
+<text x="622" y="245">with a revisit date</text>
+<text x="464" y="276" class="m">2026-12-30-5e551000/</text>
+<path d="M470 286V346H478M470 296H478M470 321H478" class="rule"/>
+<text x="486" y="301" class="m">agent-….md</text>
+<text x="622" y="301">subagents</text>
+<text x="486" y="326" class="m">exchange-….md</text>
+<text x="622" y="326">peer rounds</text>
+<text x="486" y="351" class="m">images/</text>
+<text x="622" y="351">pasted pictures</text>
+<path d="M464 366L776 366" class="rule"/>
+<text x="464" y="389" class="m">journal/</text>
+<text x="622" y="389">written by routines</text>
+<text x="464" y="413" class="m">decisions/</text>
+<text x="622" y="413">imported memory</text>
+<path d="M476 426V484" class="w" marker-end="url(#a)"/>
+<text x="486" y="452">after each</text>
+<text x="486" y="470">export</text>
+<path d="M638 426V484" class="w" marker-end="url(#a)"/>
+<text x="648" y="452">each night</text>
+<text x="648" y="470">at 03:00</text>
+<rect x="448" y="486" width="344" height="80" rx="6" class="box"/>
+<text x="464" y="514" class="m">BM25 keywords</text>
+<text x="626" y="514" class="m">vectors</text>
+<text x="464" y="546" class="h">QMD index</text>
+<text x="560" y="546">and reranker, on the device</text>
+
+<!-- reads -->
+<text x="876" y="102" class="k">Read the files</text>
+<text x="876" y="138" class="m">/recall yesterday</text>
+<text x="876" y="159">the sessions of one day</text>
+<text x="876" y="190" class="m">/search ECONNRESET --exact</text>
+<text x="876" y="211">ripgrep: a literal or a regex</text>
+<text x="876" y="242" class="m">/recall digest yesterday</text>
+<text x="876" y="263">one day condensed, each line cited</text>
+<text x="876" y="294" class="m">cairn recall verify</text>
+<text x="876" y="315">checks each citation and quote</text>
+<text x="876" y="346" class="m">cairn recall decisions</text>
+<text x="876" y="367">what you chose, what is overdue</text>
+<text x="876" y="398" class="m">cairn resume codex:ID</text>
+<text x="876" y="419">the command that reopens a session</text>
+<path d="M792 272H862" class="w" marker-end="url(#a)"/>
+<path d="M864 122V424" class="w"/>
+<text x="876" y="482" class="k">Search the index</text>
+<text x="876" y="512" class="m">/recall auth work</text>
+<text x="876" y="533">keywords first, then one hybrid</text>
+<text x="876" y="553">search if they find too little</text>
+<path d="M792 526H862" class="w" marker-end="url(#a)"/>
+<path d="M864 470V560" class="w"/>
+
+<!-- guards -->
+<path d="M40 606L1160 606" class="rule"/>
+<text x="40" y="638" class="m">parser drift</text>
+<text x="40" y="662">A changed transcript format never</text>
+<text x="40" y="682">replaces the last good document.</text>
+<text x="326" y="638" class="m">gap check</text>
+<text x="326" y="662">Exports sessions of the last 30 days</text>
+<text x="326" y="682">that have no document.</text>
+<text x="612" y="638" class="m">cairn recall gaps</text>
+<text x="612" y="662">Names what recall cannot see now,</text>
+<text x="612" y="682">such as a late export.</text>
+<text x="898" y="638" class="m">cairn doctor</text>
+<text x="898" y="662">Checks the setup. Each error code</text>
+<text x="898" y="682">has a next step.</text>
+</svg>

@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 716" width="1200" height="716" role="img" aria-labelledby="title desc">
+<title id="title">cairn invoke: the harness and the model are two choices</title>
+<desc id="desc">A Claude Code session, a Codex session, any shell or a routine calls cairn invoke. It checks the wire API, asks whether the server answers, starts the peer and records the round. The harness claude drives anthropic-messages, codex drives openai-responses, and pi drives both and openai-chat. An endpoint such as Ollama serves these. The highlighted route, claude over anthropic-messages to ollama, is ready. Antigravity runs on its own service only and is refused on an endpoint. Below: the four states of a pair, the thread commands, the permission profiles, the keys of an endpoint entry and the record.</desc>
+<style>
+text { font: 14.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #9da7b3 }
+.m { font: 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; fill: #e6edf3 }
+.t { font-size: 27px; font-weight: 600; fill: #e6edf3 }
+.h { font-size: 17px; font-weight: 600; fill: #e6edf3 }
+.k { font-size: 15px; font-weight: 600 }
+.c { text-anchor: middle }
+.act { fill: #39c5cf; font-weight: 700 }
+.ok { fill: #56d364; font-weight: 700 }
+.warn { fill: #e3b341; font-weight: 700 }
+.box { fill: #161b22; stroke: #3d444d }
+.frame { fill: none; stroke: #39c5cf; stroke-width: 1.5 }
+.w { fill: none; stroke: #768390; stroke-width: 1.5 }
+.go { fill: none; stroke: #56d364; stroke-width: 2.5 }
+.hold { fill: none; stroke: #e3b341; stroke-width: 1.5 }
+.rule { fill: none; stroke: #3d444d }
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#768390"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#56d364"/></marker>
+<marker id="y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e3b341"/></marker>
+</defs>
+<rect width="1200" height="716" rx="14" fill="#0d1117"/>
+<text x="40" y="56" class="t">Choose the harness and the model separately</text>
+<text x="40" y="88" class="m">cairn invoke <tspan class="act">claude</tspan> --endpoint <tspan class="act">ollama</tspan> --model kimi</text>
+
+<!-- callers -->
+<text x="40" y="128" class="k">Caller</text>
+<text x="40" y="163" class="m">Claude Code</text>
+<text x="40" y="183">a skill runs it</text>
+<path d="M166 166H180" class="w"/>
+<text x="40" y="223" class="m">Codex</text>
+<text x="40" y="243">a skill runs it</text>
+<path d="M166 226H180" class="w"/>
+<text x="40" y="283" class="m">Any shell</text>
+<text x="40" y="303">the command</text>
+<path d="M166 286H180" class="w"/>
+<text x="40" y="343" class="m">A routine</text>
+<text x="40" y="363">once a day</text>
+<path d="M166 346H180" class="w"/>
+<path d="M180 166V346" class="w"/>
+<path d="M180 256H226" class="w" marker-end="url(#a)"/>
+
+<!-- cairn invoke -->
+<rect x="228" y="138" width="244" height="236" rx="10" class="frame"/>
+<text x="248" y="172" class="m act">cairn invoke</text>
+<text x="248" y="214" class="m">1</text>
+<text x="272" y="214">checks the wire API</text>
+<text x="248" y="256" class="m">2</text>
+<text x="272" y="256">asks if the server answers</text>
+<text x="248" y="298" class="m">3</text>
+<text x="272" y="298">starts the peer</text>
+<text x="248" y="340" class="m">4</text>
+<text x="272" y="340">records the round</text>
+
+<!-- harness -->
+<text x="530" y="128" class="k">Harness</text>
+<text x="746" y="128" class="k">Wire API it drives</text>
+<text x="990" y="128" class="k">Model endpoint</text>
+<path d="M472 256H500V346H528" class="w" marker-end="url(#a)"/>
+<path d="M500 226H528" class="w" marker-end="url(#a)"/>
+<path d="M500 286H528" class="w" marker-end="url(#a)"/>
+<path d="M472 256H500V166H527" class="go" marker-end="url(#g)"/>
+<rect x="530" y="146" width="132" height="40" rx="6" class="box"/>
+<text x="546" y="171" class="m act">claude</text>
+<rect x="530" y="206" width="132" height="40" rx="6" class="box"/>
+<text x="546" y="231" class="m">pi</text>
+<rect x="530" y="266" width="132" height="40" rx="6" class="box"/>
+<text x="546" y="291" class="m">codex</text>
+<rect x="530" y="326" width="132" height="40" rx="6" class="box"/>
+<text x="546" y="351" class="m">antigravity</text>
+
+<!-- wires: pi drives all three APIs, codex and claude drive one each -->
+<path d="M662 226C704 226 704 176 744 176" class="w" marker-end="url(#a)"/>
+<path d="M662 226H744" class="w" marker-end="url(#a)"/>
+<path d="M662 226C704 226 704 276 744 276" class="w" marker-end="url(#a)"/>
+<path d="M662 286H744" class="w" marker-end="url(#a)"/>
+<path d="M662 166H743" class="go" marker-end="url(#g)"/>
+<rect x="746" y="146" width="184" height="40" rx="6" class="box"/>
+<text x="838" y="171" class="m c">anthropic-messages</text>
+<rect x="746" y="206" width="184" height="40" rx="6" class="box"/>
+<text x="838" y="231" class="m c">openai-chat</text>
+<rect x="746" y="266" width="184" height="40" rx="6" class="box"/>
+<text x="838" y="291" class="m c">openai-responses</text>
+<path d="M930 226H988" class="w" marker-end="url(#a)"/>
+<path d="M930 286H988" class="w" marker-end="url(#a)"/>
+<path d="M930 166H987" class="go" marker-end="url(#g)"/>
+<rect x="990" y="146" width="170" height="160" rx="6" class="box"/>
+<text x="1006" y="171" class="m act">ollama</text>
+<text x="1144" y="171" text-anchor="end" class="m ok">✓ ready</text>
+<text x="1006" y="196">serves all three</text>
+<path d="M1006 212L1144 212" class="rule"/>
+<text x="1006" y="237">or llama.cpp, or a</text>
+<text x="1006" y="257">hosted provider: one</text>
+<text x="1006" y="277">config entry each</text>
+<path d="M662 346H988" class="w" marker-end="url(#a)"/>
+<rect x="712" y="334" width="214" height="24" fill="#0d1117"/>
+<text x="819" y="351" class="c"><tspan class="m">✗</tspan> refused on an endpoint</text>
+<rect x="990" y="326" width="170" height="40" rx="6" class="box"/>
+<text x="1006" y="351" class="m">its own service</text>
+<text x="990" y="388">the default for each peer</text>
+
+<!-- states of a pair -->
+<path d="M40 412L1160 412" class="rule"/>
+<text x="40" y="446" class="m">cairn invoke matrix</text>
+<text x="40" y="467">shows the state of each pair</text>
+<path d="M290 441H334" class="go" marker-end="url(#g)"/>
+<text x="344" y="446" class="m ok">✓ ready</text>
+<text x="344" y="467">the server answers</text>
+<path d="M508 441H552" class="hold" marker-end="url(#y)" stroke-dasharray="7 5"/>
+<text x="562" y="446" class="m warn">⚠ blocked</text>
+<text x="562" y="467">names the cause</text>
+<path d="M726 441H770" class="w" stroke-dasharray="2 5"/>
+<text x="780" y="446" class="m">✗ refused</text>
+<text x="780" y="467">no shared wire API</text>
+<path d="M944 441H988" class="w" marker-end="url(#a)" stroke-dasharray="4 4"/>
+<text x="998" y="446" class="m">○ unchecked</text>
+<text x="998" y="467">no server was asked</text>
+<path d="M40 492L1160 492" class="rule"/>
+
+<!-- second level: thread, profiles, endpoint entry, record -->
+<text x="40" y="526" class="h">One round, one thread</text>
+<text x="40" y="554" class="m">status</text>
+<text x="126" y="554">health, answer so far</text>
+<text x="40" y="579" class="m">tail</text>
+<text x="126" y="579">each tool call, live</text>
+<text x="40" y="604" class="m">wait</text>
+<text x="126" y="604">until the round ends</text>
+<text x="40" y="629" class="m">cancel</text>
+<text x="126" y="629">stops the round</text>
+<text x="40" y="654" class="m">--resume</text>
+<text x="126" y="654">days later, same thread</text>
+<text x="330" y="526" class="h">Permission profile</text>
+<text x="330" y="554" class="m">review</text>
+<text x="406" y="554">read-only</text>
+<text x="330" y="579" class="m">edit</text>
+<text x="406" y="579">writes in the workspace</text>
+<text x="330" y="604" class="m">full</text>
+<text x="406" y="604">no sandbox</text>
+<text x="330" y="629">claude and codex also take</text>
+<text x="330" y="654">named profiles from the config</text>
+<text x="600" y="526" class="h">Endpoint entry</text>
+<text x="600" y="554" class="m">apis</text>
+<text x="742" y="554">wire API to URL</text>
+<text x="600" y="579" class="m">models</text>
+<text x="742" y="579">short names</text>
+<text x="600" y="604" class="m">api_key_env</text>
+<text x="742" y="604">a name, not the key</text>
+<text x="600" y="629" class="m">context_tokens</text>
+<text x="742" y="629">the window size</text>
+<text x="600" y="654" class="m">max_profile</text>
+<text x="742" y="654">default: edit</text>
+<text x="904" y="526" class="h">Record of each round</text>
+<text x="904" y="554" class="m">exchange-codex-….md</text>
+<text x="904" y="579">prompt, progress, answer, result</text>
+<text x="904" y="604">and the exact permission flags,</text>
+<text x="904" y="629">linked to the session that called</text>
+<text x="904" y="654"><tspan class="m">/recall</tspan> finds it later</text>
+<text x="40" y="679"><tspan class="m">cairn agents wait</tspan> for a fan-out</text>
+<text x="600" y="679"><tspan class="m">/setup-endpoint</tspan> adds a server</text>
+</svg>
