@@ -1,8 +1,8 @@
 ---
 name: invoke-pi
-description: Run the Pi coding agent headlessly through `cairn invoke pi` for a second opinion, a code review, a plan review or an independent pass, on Pi's own providers or on a model endpoint of the cairn config (a local Ollama or llama.cpp server), with progress readable mid-run, the session resumable later, and the exchange recorded in cairn. Use when the user says "invoke pi", "ask pi", "run pi", "pi review", "pi agent", or asks for an open-model quality gate from Claude or Codex.
+description: Run the Pi coding agent headlessly through `cairn invoke pi` for a second opinion, a code review, a plan review or an independent pass, on Pi's own providers or on a model endpoint of the cairn config (a local Ollama or llama.cpp server), with progress readable mid-run, the session resumable later, and the exchange recorded in cairn. Use when the user says "invoke pi", "ask pi", "run pi", "pi review", "pi agent", or asks for a quality gate from Pi.
 argument-hint: "[prompt or gate name] [endpoint] [model]"
-allowed-tools: Bash(cairn:*), Bash(qmd:*), Read, AskUserQuestion, Monitor
+allowed-tools: Bash(cairn:*), Bash(qmd:*), Bash(pi --version *), Bash(pi --list-models *), Read, AskUserQuestion, Monitor
 ---
 
 Read [the harness contract](../../references/harnesses/contract.md) and its relevant
@@ -17,7 +17,8 @@ The engine is `cairn invoke pi`. This skill only drives it. The CLI is authorita
 flags: run `cairn invoke pi --help`. Every run is recorded under cairn's data root, and an
 exchange document with the prompt, progress, answer and result per round lands in the
 calling session's folder. Pi's own session file is not exported yet, so the exchange
-document is the record.
+document is the record. It needs a known caller: from a plain terminal, pass
+`--parent SOURCE:ID`, or the round stays in its run directory only (the result warns).
 
 Pi must be installed (`pi --version`). If it is not, tell the user: the install is theirs
 to approve.
@@ -28,19 +29,29 @@ Take the prompt from the user's words, or pick a gate prompt from the doctrine. 
 anything longer than a few lines to a file and pass `--prompt-file`. Always ask for the
 `VERDICT:` line when the task is a review.
 
+Pi has no shell below profile `full`, so it cannot run `git diff` or the tests itself.
+For a diff review, write the diff into the brief file (`git diff > <brief.md>`, then the
+question). For a test review, run the tests yourself and put the output in the brief.
+
 ## 2. Model
 
-Two ways, and the user's words decide:
+Two ways. If the user named a model or a server, look in this order:
 
-- **A model endpoint of the cairn config** (a local or hosted model server). Run
-  `cairn invoke endpoints --json` and pick an entry whose `peers` holds `pi`, then pass
-  `--endpoint NAME` and, if the user named a model, `--model SHORT_NAME_OR_ID`. Pi needs
-  no provider entry of its own for this. The `invoke-model` skill describes the listing.
-- **Pi's own providers** (what `pi --list-models` shows). Pass `--model` as Pi takes it,
-  or omit it for Pi's default.
+1. **A model endpoint of the cairn config** (a local or hosted model server). Run
+   `cairn invoke endpoints --json`. If a `name`, a short name in `models` or a model id
+   matches and `peers` holds `pi`, pass `--endpoint NAME` and, for a named model,
+   `--model SHORT_NAME_OR_ID`. Pi needs no provider entry of its own for this. The
+   [invoke-model](../invoke-model/SKILL.md) skill describes the listing.
+2. **Pi's own providers** (`pi --list-models`). If nothing in the config matches, pass
+   `--model` as Pi takes it.
+
+If both match, use the endpoint and say so. If the user named nothing, omit both and Pi
+uses its own default model.
 
 `--effort` is a Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-`max`. Defaults come from the config (`cairn config show --json`, key `invoke.pi`).
+`max`. cairn checks it for a round on Pi's own providers. On an endpoint Pi itself
+decides: it warns about a value it does not take and ignores it. Defaults come from the
+config (`cairn config show --json`, key `invoke.pi`).
 
 ## 3. Profile
 
@@ -54,7 +65,8 @@ account, in any directory. A profile is therefore a tool allowlist.
 | `full` | edit plus bash | the user's Pi configuration decides the rest |
 
 Ask before `edit` and before `full`. On an endpoint the engine refuses a profile above
-the endpoint's `max_profile` (default `edit`). The record stores the exact flags that ran.
+the endpoint's `max_profile` (default `edit`), and below `full` it refuses `--extra` too.
+The record stores the exact flags that ran.
 
 ## 4. Run in the background
 
@@ -85,7 +97,8 @@ from the host task is never completion.
 
 One JSON line on the task's stdout. Lead with `last_message`. Then check `status`,
 `outcome`, `exit_code`, `retryable`, `warnings`, `model` and `endpoint`. Evaluate
-critically per the doctrine, and say which model answered. Pi itself exits 0 after a
+critically per the doctrine, and say which model answered. If `model` is null, Pi's own
+default model ran. Pi itself exits 0 after a
 failed answer, so trust `status`, not the exit code of Pi. Exit codes of the command:
 0 succeeded; 2 a usage, endpoint or depth refusal; 75 thread busy; 124 wall-clock
 timeout; 125 idle timeout; 130 cancelled; 1 a failed answer.
@@ -105,11 +118,13 @@ lists.
 
 Tell the user: the session id, the exchange document path from the result, the model and
 endpoint that ran, and how to continue: `cairn invoke pi --resume <session_id> --prompt "…"`.
+A thread on an endpoint continues with `cairn invoke` only.
 
 ## Errors
 
-- Exit 2 before any run: an unknown thinking level, `--fast` (Codex only), an endpoint
-  refusal (see the `invoke-model` skill), or a nested run refused.
+- Exit 2 before any run: an unknown thinking level (Pi's own providers), `--fast` (Codex
+  only), `--output-schema` (Pi takes none), an endpoint refusal (see the `invoke-model`
+  skill), or a nested run refused.
 - A failed round with an error that names the model or a status such as 404: the model id
   is wrong for that provider. List the models and retry with one of them.
 - Exit 124 or 125: raise `--timeout-s` or `--idle-timeout-s`, or narrow the task. Never

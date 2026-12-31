@@ -41,6 +41,7 @@ from .config import (
     PeerPolicy,
     RoutineSpec,
     SyncSchedule,
+    config_path_in_effect,
     example_template_text,
     expand,
     get_config,
@@ -61,6 +62,7 @@ from .qmd import (
     read_embed_stamp,
 )
 from .registry import HOOK_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
+from .storage import atomic_write
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -468,8 +470,16 @@ def _set_routine(data: dict, key: str, parts: list[str], value: str) -> None:
 
 
 def _endpoints_of(data: dict) -> dict:
-    """The ``invoke.endpoints`` object of the config dict, created when absent."""
-    endpoints = data.setdefault("invoke", {}).setdefault(ENDPOINTS_KEY, {})
+    """The ``invoke.endpoints`` object of the config dict, created when absent (a null
+    ``invoke`` or ``endpoints`` counts as absent)."""
+    if data.get("invoke") is None:
+        data["invoke"] = {}
+    invoke = data["invoke"]
+    if not isinstance(invoke, dict):
+        raise ValueError("'invoke' in the config is not an object")
+    if invoke.get(ENDPOINTS_KEY) is None:
+        invoke[ENDPOINTS_KEY] = {}
+    endpoints = invoke[ENDPOINTS_KEY]
     if not isinstance(endpoints, dict):
         raise ValueError(f"invoke.{ENDPOINTS_KEY} in the config is not an object")
     return endpoints
@@ -477,10 +487,12 @@ def _endpoints_of(data: dict) -> dict:
 
 def _endpoint_field(parts: list[str]) -> tuple[str | None, str]:
     """``(map, key)`` for the tail of an endpoint key: ``("apis", "openai-chat")`` for
-    one entry of a map field, ``(None, "model")`` for a scalar. Raises on any other."""
+    one entry of a map field, ``(None, "model")`` for a scalar. Raises on any other.
+    The key of a map entry is everything after the field, so a short model name may
+    hold a dot (``models.k2.7``)."""
     tail = parts[3:]
-    if len(tail) == 2 and tail[0] in _ENDPOINT_MAPS:
-        return tail[0], tail[1]
+    if len(tail) >= 2 and tail[0] in _ENDPOINT_MAPS:
+        return tail[0], ".".join(tail[1:])
     if len(tail) == 1 and tail[0] in _ENDPOINT_SCALARS:
         return None, tail[0]
     raise ValueError(f"unknown endpoint field {'.'.join(tail)!r}; use {_ENDPOINT_KEY_HINT}")
@@ -661,7 +673,7 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
     if parts[0] == "routines" and 2 <= len(parts) <= 4:
         _set_routine(data, key, parts, value)
         return []
-    if parts[0] == "invoke" and len(parts) in (3, 4, 5) and parts[1] == ENDPOINTS_KEY:
+    if parts[0] == "invoke" and len(parts) >= 3 and parts[1] == ENDPOINTS_KEY:
         _set_endpoint(data, key, parts, value)
         return []
     if parts[0] == "invoke" and len(parts) in (4, 5) and parts[2] == "profiles":
@@ -753,7 +765,7 @@ def _unset_dotted(data: dict, key: str) -> str:
             raise ValueError(f"{key} is not set")
         del index[parts[1]]
         return f"Removed {key}; the default applies"
-    if parts[0] == "invoke" and len(parts) in (3, 4, 5) and parts[1] == ENDPOINTS_KEY:
+    if parts[0] == "invoke" and len(parts) >= 3 and parts[1] == ENDPOINTS_KEY:
         return _unset_endpoint(data, key, parts)
     if parts[0] == "invoke" and len(parts) == 4 and parts[2] == "profiles":
         profiles = ((data.get("invoke") or {}).get(parts[1]) or {}).get("profiles")
@@ -801,11 +813,11 @@ def _edit_config(apply) -> int:
     fail loud and undo). Shared by ``set`` / ``add-service-doc`` / ``remove-service-doc``.
     """
     try:
-        target = get_config().config_path
-    except ConfigError:
-        target = user_config_path()
-    if not target.is_file():
-        print(f"No config at {target}. Run 'cairn config init' first.", file=sys.stderr)
+        # The file in effect, also when its contents do not load: an edit can be the
+        # fix. Never another file: with $CAIRN_CONFIG set, the per-user file is not ours.
+        target = config_path_in_effect()
+    except ConfigError as exc:
+        print(f"{exc} Run 'cairn config init' first.", file=sys.stderr)
         return 1
 
     original = target.read_text(encoding="utf-8")
@@ -821,13 +833,19 @@ def _edit_config(apply) -> int:
         print(str(e), file=sys.stderr)
         return 1
 
-    target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    # Validate a copy beside the live file, then replace the live file in one step: a
+    # reader never sees a half-written or an invalid config.
+    proposed = json.dumps(data, indent=2) + "\n"
+    draft = target.with_name(f".{target.name}.draft")
     try:
-        load_config_from(target)
+        atomic_write(draft, proposed)
+        load_config_from(draft)
     except ConfigError as e:
-        target.write_text(original, encoding="utf-8")
         print(f"Rejected: that change made the config invalid ({e}). Restored.", file=sys.stderr)
         return 1
+    finally:
+        draft.unlink(missing_ok=True)
+    atomic_write(target, proposed, mode=target.stat().st_mode & 0o777, follow_symlinks=True)
     get_config.cache_clear()  # so later reads in this process see the change
     print(message)
     return 0
@@ -1383,24 +1401,29 @@ def _check_invoke(config: CairnConfig) -> None:
 
 
 def _check_endpoints(config: CairnConfig) -> None:
-    """Report each model endpoint: the peers that can run on it, and whether its
-    server answers (the same probe ``cairn invoke`` runs before a spawn). Warn-only: a
-    local server is often off."""
-    from .endpoints import describe
+    """Report each model endpoint: the peers that can run on it, and whether the server
+    each would use answers (the same probe ``cairn invoke`` runs before a spawn).
+    Warn-only: a local server is often off."""
+    from .endpoints import describe_all
 
-    for name, endpoint in sorted(config.invoke.endpoints.items()):
-        label = f"endpoint {name}"
-        view = describe(endpoint, check=True)
-        peers = ", ".join(view["peers"]) or "no peer drives an API it serves"
-        if view["problems"]:
-            hint = f"; {endpoint.hint}" if endpoint.hint else ""
-            _warn(label, f"{view['problems'][0]}{hint} (for {peers})")
-        elif endpoint.api_key_env and not os.environ.get(endpoint.api_key_env):
-            _warn(
-                label, f"answers, for {peers}; the key variable {endpoint.api_key_env} is not set"
-            )
+    for view in describe_all(config.invoke.endpoints, check=True):
+        label = f"endpoint {view['name']}"
+        peers = view["peers"]
+        if not peers:
+            _warn(label, "no peer drives a wire API it serves")
+            continue
+        up = [peer for peer, use in peers.items() if use["reachable"]]
+        down = [peer for peer in peers if peer not in up]
+        hint = f"; {view['hint']}" if view["hint"] else ""
+        key_env = view["api_key_env"]
+        if down:
+            problems = "; ".join(view["problems"].values())
+            ready = f"answers for {', '.join(up)}; " if up else ""
+            _warn(label, f"{ready}{problems}{hint} (no answer for {', '.join(down)})")
+        elif key_env and not os.environ.get(key_env):
+            _warn(label, f"answers for {', '.join(up)}; the key variable {key_env} is not set")
         else:
-            _ok(label, f"answers, for {peers}")
+            _ok(label, f"answers for {', '.join(up)}")
 
 
 def _check_routines(config: CairnConfig) -> None:
@@ -1423,7 +1446,7 @@ def _check_antigravity_billing(config: CairnConfig) -> None:
         resolved_project,
     )
 
-    billing = config.invoke.antigravity.billing
+    billing = config.invoke.for_peer("antigravity").billing
     if billing is None:
         return
     if billing.route == "gcp":

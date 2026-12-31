@@ -1,9 +1,9 @@
 {"intent":"use the kimi model to check this diff","expected":"invoke-model"}
 {"intent":"can you ask the muse server what it thinks of this plan","expected":"invoke-model"}
-{"intent":"send this prompt to a model that ollama serves","expected":"invoke-model"}
-{"intent":"get an open weights model to check the migration","expected":"invoke-model"}
-{"intent":"try the model that is local to my GPU box for this","expected":"invoke-model"}
+{"intent":"run this prompt on the ollama server in the background","expected":"invoke-model"}
+{"intent":"ask a model that is local to my GPU box about the migration","expected":"invoke-model"}
 {"intent":"which endpoint serves a model I can start here","expected":"invoke-model"}
-{"intent":"send it to another provider and its model instead","expected":"invoke-model"}
+{"intent":"which of my models can I run from this session","expected":"invoke-model"}
 {"intent":"point claude code at kimi and use it for this check","expected":"invoke-model"}
+{"intent":"I want to use qwen through the endpoint for a model check","expected":"invoke-model"}
 {"intent":"have codex run it and make it use the kimi model on the diff","expected":"invoke-model","ambiguous_with":["invoke-codex"]}

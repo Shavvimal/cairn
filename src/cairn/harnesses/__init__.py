@@ -48,17 +48,6 @@ def get_harness(name: str) -> Harness:
     return adapter
 
 
-def endpoint_router(name: str) -> EndpointRouter:
-    """The adapter of ``name`` as the router of model endpoints. Raises ``ValueError``
-    for a harness whose registry row names no ``endpoint_apis``."""
-    spec = HARNESS_BY_NAME.get(name)
-    if spec is None or not spec.endpoint_apis:
-        raise ValueError(f"{name} cannot run on a model endpoint")
-    module, _, class_name = spec.adapter.partition(":")
-    router: EndpointRouter = getattr(importlib.import_module(module), class_name)()
-    return router
-
-
 def detect_harness() -> str | None:
     # Compatibility PLUGIN_ROOT variables say where a plugin lives, not which
     # harness is executing it. Mixed session hints are deliberately ambiguous.
@@ -85,7 +74,6 @@ __all__ = [
     "clip",
     "decode_event",
     "detect_harness",
-    "endpoint_router",
     "get_harness",
     "is_client_error",
 ]

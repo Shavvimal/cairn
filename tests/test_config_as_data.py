@@ -67,11 +67,11 @@ class TestSyncPolicyParsing(unittest.TestCase):
 class TestInvokePolicyParsing(unittest.TestCase):
     def test_defaults_when_block_omitted(self):
         policy = _build({}).invoke
-        self.assertEqual(policy.codex, config.PeerPolicy())
+        self.assertEqual(policy.for_peer("codex"), config.PeerPolicy())
         self.assertEqual(policy.for_peer("claude"), config.PeerPolicy())
-        self.assertEqual(policy.codex.profile, "review")
-        self.assertEqual(policy.codex.timeout_s, 1800)
-        self.assertIsNone(policy.codex.model)
+        self.assertEqual(policy.for_peer("codex").profile, "review")
+        self.assertEqual(policy.for_peer("codex").timeout_s, 1800)
+        self.assertIsNone(policy.for_peer("codex").model)
 
     def test_explicit_values_parsed(self):
         policy = _build(
@@ -96,7 +96,7 @@ class TestInvokePolicyParsing(unittest.TestCase):
             policy.for_peer("codex"),
             config.PeerPolicy("gpt-6-astra", "high", "edit", 60, 30, 5, 10),
         )
-        self.assertEqual(policy.claude, config.PeerPolicy())
+        self.assertEqual(policy.for_peer("claude"), config.PeerPolicy())
         with self.assertRaises(config.ConfigError):
             policy.for_peer("cursor")
 
@@ -122,9 +122,12 @@ class TestInvokePolicyParsing(unittest.TestCase):
     def test_example_config_block_parses(self):
         data = json.loads(config.example_template_text())
         policy = config._build(data, Path("/tmp/x.json"), None).invoke
-        self.assertEqual((policy.codex.model, policy.codex.effort), ("gpt-6-astra", "high"))
-        self.assertEqual(replace(policy.claude, profiles={}), config.PeerPolicy())
-        self.assertEqual(policy.claude.profiles["scheduled"].base, "edit")
+        self.assertEqual(
+            (policy.for_peer("codex").model, policy.for_peer("codex").effort),
+            ("gpt-6-astra", "high"),
+        )
+        self.assertEqual(replace(policy.for_peer("claude"), profiles={}), config.PeerPolicy())
+        self.assertEqual(policy.for_peer("claude").profiles["scheduled"].base, "edit")
 
 
 class TestSyncPlan(unittest.TestCase):
@@ -237,4 +240,4 @@ class TestInvokeBlockShape(unittest.TestCase):
         # null and absent both mean "defaults".
         for ok in ({**base, "invoke": None}, base):
             built = cfg._build(ok, Path("/tmp/config.json"), None)
-            self.assertEqual(built.invoke.codex.profile, "review")
+            self.assertEqual(built.invoke.for_peer("codex").profile, "review")

@@ -92,7 +92,7 @@ _ENTRIES = (
         ("cairn", "config", "path"),
         1,
         False,
-        ("src/cairn/config.py:_config_path",),
+        ("src/cairn/config.py:config_path_in_effect",),
         "stderr code line; --json failure object; doctor [CODE] suffix",
         _CONFIG_EXITS,
     ),
@@ -587,7 +587,7 @@ _ENTRIES = (
         ("cairn", "doctor"),
         2,
         False,
-        ("src/cairn/invoke.py:_route",),
+        ("src/cairn/invoke.py:_bind",),
         "stderr code line; --json failure object",
     ),
     ErrorCode(

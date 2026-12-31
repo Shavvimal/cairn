@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 # The variable that holds the endpoint's key in the environment of a peer that runs on
 # a model endpoint. A route names the variable; the key itself never goes into an argv.
@@ -23,6 +23,9 @@ CLIENT_ERROR_MARKERS: tuple[str, ...] = (
     "invalid_request_error",
     "model is not support",
     "authentication",
+    # An OpenAI- or Anthropic-style error body of a model server (seen from Ollama
+    # through Pi 1.11.0: an unknown model).
+    "not_found_error",
     # agy: an unknown --model, or no cached login (verified live on 1.4.6)
     "invalid model selection",
     "not logged into antigravity",
@@ -119,7 +122,7 @@ class EndpointTarget:
     api: str
     url: str
     model: str
-    key: str
+    key: str = field(repr=False)
     context_tokens: int | None = None
 
 
@@ -130,16 +133,29 @@ class EndpointRoute:
     never recorded; the round keeps the endpoint's name, API and URL."""
 
     argv: tuple[str, ...] = ()
-    env: Mapping[str, str] = field(default_factory=dict)
+    env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
+@runtime_checkable
 class EndpointRouter(Protocol):
     """The part of an adapter that turns a model endpoint into its own CLI's form.
-    A harness has it when its registry row names an ``endpoint_apis`` entry."""
+    A harness has it when its registry row names an ``endpoint_apis`` entry.
+
+    ``redirect_env`` names the variables that send the CLI to another server when the
+    shell sets them (``ANTHROPIC_BASE_URL`` for Claude Code). The runner warns when a
+    round on the peer's own service starts with one of them set, because that round
+    runs elsewhere while its record says it did not.
+    """
+
+    redirect_env: tuple[str, ...]
 
     def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
         """The route to ``target``. The runner puts ``target.key`` in the peer's
-        environment as :data:`ENDPOINT_KEY_ENV`, so a route can name that variable."""
+        environment as :data:`ENDPOINT_KEY_ENV`, so a route names that variable and
+        never holds the key in its argv. The adapter's own ``exec_argv`` must put
+        ``InvokeRequest.route_argv`` in every argv it builds (fresh, resume, fork); a
+        route may name the model, and ``exec_argv`` then leaves out its own model flag.
+        """
         ...
 
 

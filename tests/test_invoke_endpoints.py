@@ -21,16 +21,16 @@ from pathlib import Path
 
 from cairn import config, endpoints
 from cairn.config import INVOKE_PEERS, ConfigError, EndpointSpec
+from cairn.exchange import native_resume_argv
 from cairn.harnesses import (
     ENDPOINT_KEY_ENV,
+    EndpointRouter,
     EndpointTarget,
     InvokeRequest,
-    endpoint_router,
     get_harness,
 )
-from cairn.harnesses.claude import ENDPOINT_MODEL_TIERS
-from cairn.harnesses.pi import ENDPOINT_ENV, ENDPOINT_EXTENSION, PI_API_NAMES, STDIN_MESSAGE
-from cairn.invoke import replay_file
+from cairn.harnesses.pi import ENDPOINT_ENV, ENDPOINT_EXTENSION, PI_API_NAMES
+from cairn.invoke import ENDPOINT_VARS_ENV, Replay, replay_file
 from cairn.registry import HARNESS_BY_NAME, HARNESSES, HOOK_NAMES, WIRE_APIS
 from tests.test_invoke import FIXTURES, InvokeFixture
 from tests.test_shared_store import StoreFixture
@@ -56,6 +56,13 @@ def target(api="openai-chat", **fields) -> EndpointTarget:
         "key": "sekret-key",
     }
     return EndpointTarget(**{**values, **fields})
+
+
+def router(name: str) -> EndpointRouter:
+    """The adapter of ``name``, which must be able to route to an endpoint."""
+    adapter = get_harness(name)
+    assert isinstance(adapter, EndpointRouter), name
+    return adapter
 
 
 def request(peer: str, **fields) -> InvokeRequest:
@@ -168,6 +175,15 @@ class TestEndpointConfig(StoreFixture):
             r"models\.kimi must be a non-empty string": {**good, "models": {"kimi": ""}},
             "env name '1X' is invalid": {**good, "env": {"1X": "1"}},
             r"env\.X must be a string": {**good, "env": {"X": 1}},
+            "env may not set CAIRN_INVOKE_DEPTH": {**good, "env": {"CAIRN_INVOKE_DEPTH": "0"}},
+            "must be plain ASCII with no space": {"apis": {"openai-chat": "http://bad host/v1"}},
+            r"apis\.openai-chat must be a non-empty string with no control": {
+                "apis": {"openai-chat": "http://h/v1\x00"}
+            },
+            "model must be a non-empty string with no control character": {
+                **good,
+                "model": "a\x00b",
+            },
         }
         for message, entry in cases.items():
             with self.subTest(message), self.assertRaisesRegex(ConfigError, message):
@@ -269,13 +285,34 @@ class TestHarnessRowsAndRouters(unittest.TestCase):
         for harness in HARNESSES:
             for api in harness.endpoint_apis:
                 with self.subTest(harness.name, api=api):
-                    route = endpoint_router(harness.name).endpoint_route(target(api))
+                    route = router(harness.name).endpoint_route(target(api))
                     self.assertTrue(route.argv or route.env)
 
     def test_a_row_with_no_api_has_no_router(self):
         self.assertEqual(HARNESS_BY_NAME["antigravity"].endpoint_apis, ())
-        with self.assertRaisesRegex(ValueError, "antigravity cannot run on a model endpoint"):
-            endpoint_router("antigravity")
+        self.assertNotIsInstance(get_harness("antigravity"), EndpointRouter)
+
+    def test_every_argv_an_adapter_builds_carries_its_route(self):
+        """A route that ``exec_argv`` leaves out sends the peer to its own service while
+        the record names the endpoint. Fresh, resumed and forked runs all carry it."""
+        cases: dict[str, dict[str, object]] = {
+            "fresh": {"session_id": "s-1"},
+            "resume": {"resume": "t-1"},
+            "fork": {"resume": "t-1", "fork": True},
+        }
+        for harness in HARNESSES:
+            for api in harness.endpoint_apis:
+                route = router(harness.name).endpoint_route(target(api))
+                if not route.argv:
+                    continue  # the route is environment only
+                for label, fields in cases.items():
+                    with self.subTest(harness.name, api=api, run=label):
+                        argv = get_harness(harness.name).exec_argv(
+                            request(
+                                harness.name, model="orchard-1", route_argv=route.argv, **fields
+                            )
+                        )
+                        self.assertIn("\x00".join(route.argv), "\x00".join(argv))
 
     def test_pi_names_each_api_of_its_row_in_its_own_words(self):
         self.assertEqual(set(PI_API_NAMES), set(HARNESS_BY_NAME["pi"].endpoint_apis))
@@ -296,6 +333,66 @@ class TestProbe(unittest.TestCase):
             with self.subTest(handler.status):
                 self.assertIsNone(endpoints.probe(url))
 
+    def test_a_redirect_is_an_answer_and_is_not_followed(self):
+        dead = closed_url()
+
+        class _Redirecting(_Answering):
+            status = 302
+
+            def end_headers(self):
+                self.send_header("Location", dead)
+                super().end_headers()
+
+        server, url = serve(_Redirecting)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertIsNone(endpoints.probe(url))
+
+    def test_a_gateway_error_means_the_server_behind_it_is_not_there(self):
+        for status in (502, 503, 504):
+            handler = type("_Gateway", (_Answering,), {"status": status})
+            server, url = serve(handler)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            with self.subTest(status):
+                self.assertEqual(endpoints.probe(url), f"HTTP {status} from {url}")
+
+    def test_a_listener_that_does_not_speak_http_is_a_problem_not_a_crash(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def banner():
+            connection, _ = listener.accept()
+            connection.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
+            connection.close()
+
+        threading.Thread(target=banner, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        problem = endpoints.probe(url, timeout_s=2.0) or ""
+        self.assertTrue(problem.startswith(f"no answer at {url} ("), problem)
+
+    def test_a_listener_that_never_answers_costs_one_timeout(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        problem = endpoints.probe(url, timeout_s=0.3) or ""
+        self.assertTrue(problem.startswith(f"no answer at {url} ("), problem)
+
+    def test_many_servers_are_asked_once_each(self):
+        server, up = serve()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        down = closed_url()
+        asked = endpoints.probe_all([up, down, up])
+        self.assertEqual(
+            {url: problem is None for url, problem in asked.items()}, {up: True, down: False}
+        )
+        self.assertEqual(endpoints.probe_all([]), {})
+
     def test_no_listener_is_a_problem_that_names_the_url(self):
         url = closed_url()
         problem = endpoints.probe(url, timeout_s=1.0) or ""
@@ -308,30 +405,48 @@ class TestProbe(unittest.TestCase):
 
 
 class TestRoutes(unittest.TestCase):
-    def test_claude_gets_the_environment_of_the_endpoint(self):
-        route = endpoint_router("claude").endpoint_route(target("anthropic-messages"))
+    def test_claude_gets_the_environment_of_the_endpoint_and_nothing_else(self):
+        route = router("claude").endpoint_route(target("anthropic-messages"))
         self.assertEqual(route.argv, ())
-        self.assertEqual(route.env["ANTHROPIC_BASE_URL"], "http://localhost:11434")
-        self.assertEqual(route.env["ANTHROPIC_AUTH_TOKEN"], "sekret-key")
-        self.assertEqual(route.env["ANTHROPIC_API_KEY"], "")
-        self.assertEqual(route.env["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"], "1")
-        self.assertEqual(route.env["CLAUDE_CODE_USE_BEDROCK"], "")
-        self.assertEqual(route.env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
-        for tier in ENDPOINT_MODEL_TIERS:
-            self.assertEqual(route.env[tier], "orchard-1")
-        self.assertNotIn("CLAUDE_CODE_MAX_CONTEXT_TOKENS", route.env)
+        self.assertEqual(
+            dict(route.env),
+            {
+                "ANTHROPIC_BASE_URL": "http://localhost:11434",
+                "ANTHROPIC_AUTH_TOKEN": "sekret-key",
+                "ANTHROPIC_API_KEY": "",
+                "ANTHROPIC_CUSTOM_HEADERS": "",
+                "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+                "CLAUDE_CODE_USE_BEDROCK": "",
+                "CLAUDE_CODE_USE_VERTEX": "",
+                "CLAUDE_CODE_USE_FOUNDRY": "",
+                "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
+                "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
+                "CLAUDE_CODE_USE_MANTLE": "",
+                "CLAUDE_CODE_USE_GATEWAY": "",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL": "orchard-1",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "orchard-1",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "orchard-1",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "orchard-1",
+                "ANTHROPIC_SMALL_FAST_MODEL": "orchard-1",
+                "CLAUDE_CODE_SUBAGENT_MODEL": "orchard-1",
+                "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+                "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+                "DISABLE_ERROR_REPORTING": "1",
+            },
+        )
+
+    def test_a_target_and_a_route_do_not_print_the_key(self):
+        self.assertNotIn("sekret-key", repr(target()))
+        route = router("claude").endpoint_route(target("anthropic-messages"))
+        self.assertNotIn("sekret-key", repr(route))
 
     def test_claude_is_told_the_context_window_of_the_endpoint(self):
-        route = endpoint_router("claude").endpoint_route(
-            target("anthropic-messages", context_tokens=262144)
-        )
+        route = router("claude").endpoint_route(target("anthropic-messages", context_tokens=262144))
         self.assertEqual(route.env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "262144")
 
     def test_codex_gets_one_provider_defined_on_the_command_line(self):
         codex = get_harness("codex")
-        route = endpoint_router("codex").endpoint_route(
-            target("openai-responses", context_tokens=4096)
-        )
+        route = router("codex").endpoint_route(target("openai-responses", context_tokens=4096))
         self.assertEqual(route.env, {})
         self.assertEqual(
             route.argv,
@@ -361,7 +476,7 @@ class TestRoutes(unittest.TestCase):
                 self.assertEqual(argv[argv.index("-m") + 1], "orchard-1")
 
     def test_pi_gets_the_extension_and_the_endpoint_as_data(self):
-        route = endpoint_router("pi").endpoint_route(target("openai-chat", context_tokens=4096))
+        route = router("pi").endpoint_route(target("openai-chat", context_tokens=4096))
         self.assertEqual(
             route.argv,
             (
@@ -384,12 +499,16 @@ class TestRoutes(unittest.TestCase):
                 "apiKey": "$CAIRN_ENDPOINT_KEY",
                 "model": "orchard-1",
                 "contextWindow": 4096,
-                "maxTokens": 8192,
+                "maxTokens": 1024,  # a quarter of a small window, not the 8192 default
             },
         )
 
+    def test_pi_keeps_the_default_answer_limit_in_a_large_window(self):
+        described = json.loads(router("pi").endpoint_route(target()).env[ENDPOINT_ENV])
+        self.assertEqual((described["contextWindow"], described["maxTokens"]), (128000, 8192))
+
     def test_pi_names_the_api_the_target_chose(self):
-        pi = endpoint_router("pi")
+        pi = router("pi")
         named = {
             api: json.loads(pi.endpoint_route(target(api)).env[ENDPOINT_ENV])["api"]
             for api in HARNESS_BY_NAME["pi"].endpoint_apis
@@ -407,14 +526,12 @@ class TestRoutes(unittest.TestCase):
         for harness in HARNESSES:
             for api in harness.endpoint_apis:
                 with self.subTest(harness.name, api=api):
-                    route = endpoint_router(harness.name).endpoint_route(target(api))
+                    route = router(harness.name).endpoint_route(target(api))
                     self.assertNotIn("sekret-key", " ".join(route.argv))
 
     def test_only_claude_holds_the_key_itself_the_others_name_the_variable(self):
-        self.assertNotIn(
-            "sekret-key", json.dumps(dict(endpoint_router("pi").endpoint_route(target()).env))
-        )
-        codex = endpoint_router("codex").endpoint_route(target("openai-responses"))
+        self.assertNotIn("sekret-key", json.dumps(dict(router("pi").endpoint_route(target()).env)))
+        codex = router("codex").endpoint_route(target("openai-responses"))
         self.assertIn(f'env_key="{ENDPOINT_KEY_ENV}"', codex.argv[-1])
 
 
@@ -465,10 +582,11 @@ class TestPiArgv(unittest.TestCase):
         self.assertEqual(argv.count("--model"), 1)
         self.assertEqual(argv[argv.index("--model") + 1], "p/orchard-1")
 
-    def test_a_large_prompt_goes_through_stdin_before_a_fixed_message(self):
+    def test_a_large_prompt_goes_through_stdin_with_no_message_argument(self):
         argv = self.pi.exec_argv(request("pi", prompt_via_stdin=True))
-        self.assertEqual(argv[-2:], ["--", STDIN_MESSAGE])
+        self.assertNotIn("--", argv)
         self.assertNotIn("Review the orchard plan", argv)
+        self.assertEqual(argv[-2:], ["--no-mcp", "--no-approve"])
         self.assertEqual(self.pi.stdin_payload("größer"), "größer".encode())
 
     def test_a_profile_is_a_tool_allowlist(self):
@@ -551,11 +669,28 @@ class TestPiEvents(unittest.TestCase):
         (done,) = self.parse({"type": "agent_end", "messages": [ok]})
         self.assertEqual((done.status, done.text), ("succeeded", "yes"))
 
-    def test_a_run_that_pi_retries_is_not_the_verdict(self):
-        failed = {"role": "assistant", "content": [], "stopReason": "error"}
-        self.assertEqual(
-            self.parse({"type": "agent_end", "messages": [failed], "willRetry": True}), []
-        )
+    def test_a_run_that_pi_retries_fails_until_the_next_run_replaces_it(self):
+        failed = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529"}
+        (done,) = self.parse({"type": "agent_end", "messages": [failed], "willRetry": True})
+        self.assertEqual((done.kind, done.status), ("done", "failed"))
+        self.assertEqual(done.error, "Pi was retrying the run: 529")
+        # A success before it does not survive: the last verdict of the stream stands.
+        ok = {"role": "assistant", "content": [{"type": "text", "text": "y"}], "stopReason": "stop"}
+        replay = Replay()
+        replay.feed(self.parse({"type": "agent_end", "messages": [ok]}))
+        replay.feed(self.parse({"type": "agent_end", "messages": [failed], "willRetry": True}))
+        assert replay.done is not None
+        self.assertEqual(replay.done.status, "failed")
+
+    def test_a_cost_of_zero_is_unknown_and_is_left_out(self):
+        free = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "yes"}],
+            "stopReason": "stop",
+            "usage": {"input": 5, "output": 2, "cost": {"total": 0}},
+        }
+        (done,) = self.parse({"type": "agent_end", "messages": [free]})
+        self.assertEqual(done.usage, {"input_tokens": 5, "output_tokens": 2})
 
     def test_a_run_with_no_assistant_message_fails(self):
         (done,) = self.parse({"type": "agent_end", "messages": [{"role": "user", "content": "x"}]})
@@ -722,6 +857,45 @@ class TestEndpointRounds(InvokeFixture):
             self.assertNotIn(name, call["env"])
         self.assertIsNone(self.thread_state("claude", data["thread_id"])["endpoint"])
 
+    def test_a_nested_round_drops_what_its_callers_endpoint_round_set(self):
+        """A peer on an endpoint that starts another peer passes its environment on. The
+        nested round is on the peer's own service, so it must not inherit the route."""
+        first, _ = self.run_peer("claude", "--endpoint", "local")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        inherited = {
+            name: value
+            for name, value in self.stub_calls()[0]["env"].items()
+            if name in self.stub_calls()[0]["env"][ENDPOINT_VARS_ENV].split(",")
+            or name == ENDPOINT_VARS_ENV
+        }
+        self.assertIn("ANTHROPIC_BASE_URL", inherited)
+        self.assertIn(ENDPOINT_KEY_ENV, inherited)
+        self.assertIn("ORCHARD_FLAG", inherited)
+        nested, data = self.run_peer("claude", env=inherited)
+        self.assertEqual(nested.returncode, 0, nested.stderr)
+        self.assertIsNone(data["endpoint"])
+        child = self.stub_calls()[1]["env"]
+        for name in inherited:
+            self.assertNotIn(name, child)
+
+    def test_a_base_url_of_the_shell_is_kept_and_named_in_a_warning(self):
+        """A user's own gateway is theirs to set; the round says that its record cannot
+        name where it ran."""
+        result, data = self.run_peer("claude", env={"ANTHROPIC_BASE_URL": "http://gateway.test"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stub_calls()[0]["env"]["ANTHROPIC_BASE_URL"], "http://gateway.test")
+        (warning,) = [w for w in data["warnings"] if "ANTHROPIC_BASE_URL" in w]
+        self.assertIn("claude may run on another server than its own service", warning)
+        _, data = self.run_peer("claude")
+        self.assertEqual([w for w in data["warnings"] if "ANTHROPIC_BASE_URL" in w], [])
+
+    def test_headers_of_the_shell_do_not_reach_the_endpoint(self):
+        result, _ = self.run_peer(
+            "claude", "--endpoint", "local", env={"ANTHROPIC_CUSTOM_HEADERS": "X-Corp-Token: s3"}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stub_calls()[0]["env"]["ANTHROPIC_CUSTOM_HEADERS"], "")
+
     def test_the_key_comes_from_its_variable_and_is_never_recorded(self):
         result, data = self.run_peer(
             "claude", "--endpoint", "keyed", env={"ORCHARD_KEY": "sekret-9"}
@@ -845,6 +1019,177 @@ class TestEndpointRounds(InvokeFixture):
         self.assertEqual(data["endpoint"]["name"], "local")
         self.assertEqual(self.stub_calls()[-1]["env"]["ANTHROPIC_BASE_URL"], self.url)
 
+    def test_a_fork_stays_on_the_endpoint_of_its_thread(self):
+        _, first = self.run_peer("claude", "--endpoint", "local")
+        forked, data = self.invoke(
+            "claude",
+            "--json",
+            "--no-index",
+            "--resume",
+            first["thread_id"],
+            "--fork",
+            "--prompt",
+            "x",
+        )
+        self.assertEqual(forked.returncode, 0, forked.stderr)
+        self.assertNotEqual(data["thread_id"], first["thread_id"])
+        self.assertEqual(data["endpoint"], first["endpoint"])
+        call = self.stub_calls()[-1]
+        self.assertIn("--fork-session", call["argv"])
+        self.assertEqual(call["env"]["ANTHROPIC_BASE_URL"], self.url)
+        self.assertEqual(self.thread_state("claude", data["thread_id"])["endpoint"], "local")
+
+    def test_an_endpoint_that_moved_needs_one_explicit_yes(self):
+        """The config can point an endpoint at another server between rounds. The
+        thread's history must not follow it there silently."""
+        _, first = self.run_peer("claude", "--endpoint", "local")
+        other, elsewhere = serve()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        endpoints_now = json.loads(self.config.read_text())["invoke"]["endpoints"]
+        endpoints_now["local"]["apis"]["anthropic-messages"] = elsewhere
+        self.write_config(endpoints=endpoints_now)
+        silent, data = self.invoke(
+            "claude", "--json", "--no-index", "--resume", first["thread_id"], "--prompt", "x"
+        )
+        self.assertEqual(silent.returncode, 2)
+        self.assertIn(
+            f"endpoint local now resolves to anthropic-messages at {elsewhere}", data["error"]
+        )
+        self.assertIn(f"used anthropic-messages at {self.url}", data["error"])
+        self.assertEqual(len(self.stub_calls()), 1)
+        stated, data = self.invoke(
+            "claude",
+            "--json",
+            "--no-index",
+            "--resume",
+            first["thread_id"],
+            "--endpoint",
+            "local",
+            "--prompt",
+            "x",
+        )
+        self.assertEqual(stated.returncode, 0, stated.stderr)
+        self.assertEqual(data["endpoint"]["url"], elsewhere)
+
+    def test_a_recorded_model_id_is_not_read_as_a_short_name_again(self):
+        endpoints_now = json.loads(self.config.read_text())["invoke"]["endpoints"]
+        endpoints_now["local"]["models"] = {"orchard": "v1", "v1": "v2"}
+        self.write_config(endpoints=endpoints_now)
+        _, first = self.run_peer("claude", "--endpoint", "local")
+        self.assertEqual(first["model"], "v1")
+        again, data = self.invoke(
+            "claude", "--json", "--no-index", "--resume", first["thread_id"], "--prompt", "x"
+        )
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(data["model"], "v1")
+        # A thread that chose another model keeps it, not the endpoint's default.
+        _, other = self.run_peer("claude", "--endpoint", "local", "--model", "glm-5.3-flash")
+        kept, data = self.invoke(
+            "claude", "--json", "--no-index", "--resume", other["thread_id"], "--prompt", "x"
+        )
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(data["model"], "glm-5.3-flash")
+        # A model named again on the resume is a new choice, and a short name resolves.
+        _, data = self.invoke(
+            "claude",
+            "--json",
+            "--no-index",
+            "--resume",
+            first["thread_id"],
+            "--model",
+            "v1",
+            "--prompt",
+            "x",
+        )
+        self.assertEqual(data["model"], "v2")
+
+    def test_the_peers_default_model_and_effort_stay_with_its_own_service(self):
+        self.write_config(
+            endpoints=json.loads(self.config.read_text())["invoke"]["endpoints"],
+            claude={"model": "opus", "effort": "high"},
+        )
+        result, data = self.run_peer("claude", "--endpoint", "local")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((data["model"], data["effort"]), ("orchard-1:cloud", None))
+        self.assertNotIn("--effort", self.stub_calls()[0]["argv"])
+        _, data = self.run_peer("claude")
+        self.assertEqual((data["model"], data["effort"]), ("opus", "high"))
+
+    def test_a_key_the_peer_echoes_is_redacted_in_what_cairn_derives(self):
+        """cairn puts the key in no record. A server or a tool can still print it; then
+        the raw stream holds it, and everything cairn reads from the stream does not."""
+        key = "sekret-key-0123456789"
+        result, data = self.run_peer(
+            "claude",
+            "--endpoint",
+            "keyed",
+            env={"ORCHARD_KEY": key, "STUB_ANSWER": f"401: bad key {key}"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(data["last_message"], "401: bad key <endpoint key>")
+        self.assertNotIn(key, result.stdout + result.stderr)
+        run_dir = self.root / "data/logs/invoke/claude" / data["thread_id"]
+        for name in ("thread.json", "result-01.json", "answer-01.md"):
+            with self.subTest(name):
+                self.assertNotIn(key, (run_dir / name).read_text())
+        self.assertIn(key, (run_dir / "events-01.jsonl").read_text())  # the peer's own output
+        # A later reader redacts too, when its own shell holds the key variable.
+        status, _ = self.invoke(
+            "status", data["thread_id"], "--json", check_json=False, env={"ORCHARD_KEY": key}
+        )
+        self.assertNotIn(key, status.stdout)
+        self.assertIn("401: bad key <endpoint key>", status.stdout)
+
+    def test_the_resume_command_of_an_endpoint_thread_is_the_cairn_one(self):
+        _, on_endpoint = self.run_peer("claude", "--endpoint", "local")
+        _, on_own = self.run_peer("claude")
+        self.assertEqual(
+            self.thread_state("claude", on_endpoint["thread_id"])["resume_command"],
+            f"cairn invoke claude --resume {on_endpoint['thread_id']} --prompt '...'",
+        )
+        self.assertEqual(
+            self.thread_state("claude", on_own["thread_id"])["resume_command"],
+            f"claude --resume {on_own['thread_id']}",
+        )
+
+    def test_a_native_resume_of_an_endpoint_thread_is_refused(self):
+        _, on_endpoint = self.run_peer("claude", "--endpoint", "local")
+        _, on_own = self.run_peer("claude")
+        cfg = config.load_config_from(self.config)
+        with self.assertRaisesRegex(
+            ValueError, "ran on the model endpoint 'local'; a native resume"
+        ):
+            native_resume_argv(cfg, "claude", on_endpoint["thread_id"], False)
+        self.assertEqual(
+            native_resume_argv(cfg, "claude", on_own["thread_id"], False),
+            ["claude", "--resume", on_own["thread_id"]],
+        )
+        self.assertEqual(
+            native_resume_argv(cfg, "claude", "no-such-session", True),
+            ["claude", "--resume", "no-such-session", "--fork-session"],
+        )
+
+    def test_a_pi_round_with_no_caller_says_that_it_leaves_no_document(self):
+        result, data = self.run_peer("pi", "--endpoint", "local")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (warning,) = [w for w in data["warnings"] if "no document" in w]
+        self.assertIn("pi sessions are not exported and no caller is known", warning)
+        self.assertIsNone(data["exchange_doc"])
+        _, data = self.run_peer("claude", "--endpoint", "local")
+        self.assertEqual([w for w in data["warnings"] if "no document" in w], [])
+
+    def test_a_large_pi_prompt_is_the_whole_stdin(self):
+        big = "Review the orchard plan. " + "x" * 70_000
+        result, _ = self.invoke(
+            "pi", "--json", "--no-index", "--cd", self.cwd, "--endpoint", "local", "--prompt", big
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (call,) = self.stub_calls()
+        self.assertNotIn("--", call["argv"])
+        self.assertEqual(call["prompt"], "")
+        self.assertTrue(call["stdin"].endswith(big), call["stdin"][-80:])
+
     def test_a_server_that_is_off_refuses_with_the_hint_and_starts_nothing(self):
         result, data = self.run_peer("claude", "--endpoint", "down")
         self.assertEqual(result.returncode, 2)
@@ -883,21 +1228,58 @@ class TestEndpointRounds(InvokeFixture):
         over, data = self.run_peer("claude", "--endpoint", "local", "--profile", "full")
         self.assertEqual(over.returncode, 2)
         self.assertIn("profile 'full' is above max_profile 'edit' of endpoint local", data["error"])
-        native, data = self.run_peer("claude", "--endpoint", "local", "--permission-mode", "plan")
-        self.assertEqual(native.returncode, 2)
-        self.assertIn(
-            "--permission-mode plan replaces the profile's permission flags", data["error"]
-        )
         self.assertEqual(self.stub_calls(), [])
         at_cap, _ = self.run_peer("claude", "--endpoint", "local", "--profile", "edit")
         self.assertEqual(at_cap.returncode, 0, at_cap.stderr)
         raised, _ = self.run_peer("claude", "--endpoint", "open", "--profile", "full")
         self.assertEqual(raised.returncode, 0, raised.stderr)
 
-    def test_an_env_entry_that_fights_the_route_is_refused(self):
+    def test_below_full_a_round_takes_nothing_native(self):
+        """A native flag, a config profile's own args and --extra can each widen what
+        the peer may do, and the cap cannot read them."""
+        self.write_config(
+            endpoints=json.loads(self.config.read_text())["invoke"]["endpoints"],
+            claude={
+                "profiles": {
+                    "shell": {"base": "edit", "extra_args": ["--allowedTools", "Bash"]},
+                    "plain": {"base": "edit"},
+                }
+            },
+        )
+        cases = {
+            "--permission-mode plan passes native flags": ("--permission-mode", "plan"),
+            "the config profile 'shell' (its extra_args) passes native flags": (
+                "--profile",
+                "shell",
+            ),
+            "--extra passes native flags": ("--extra", "--allowedTools", "Bash"),
+        }
+        for message, flags in cases.items():
+            with self.subTest(message):
+                result, data = self.run_peer("claude", "--endpoint", "local", *flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, data["error"])
+                self.assertIn("max_profile 'edit' of endpoint local cannot bound", data["error"])
+        self.assertEqual(self.stub_calls(), [])
+        # A config profile with no args of its own is its base, and passes.
+        plain, _ = self.run_peer("claude", "--endpoint", "local", "--profile", "plain")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        # With the cap raised to full, the same flags run.
+        for flags in cases.values():
+            with self.subTest(open=flags):
+                result, _ = self.run_peer("claude", "--endpoint", "open", *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_env_entry_that_fights_the_route_or_the_engine_is_refused(self):
         result, data = self.run_peer("claude", "--endpoint", "clash")
         self.assertEqual(result.returncode, 2)
         self.assertIn("invoke.endpoints.clash.env sets ANTHROPIC_BASE_URL", data["error"])
+        endpoints_now = json.loads(self.config.read_text())["invoke"]["endpoints"]
+        endpoints_now["clash"]["env"] = {"CLAUDE_CODE_SESSION_ID": "another-session"}
+        self.write_config(endpoints=endpoints_now)
+        result, data = self.run_peer("claude", "--endpoint", "clash")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invoke.endpoints.clash.env sets CLAUDE_CODE_SESSION_ID", data["error"])
         self.assertEqual(self.stub_calls(), [])
 
     def test_fast_is_refused_on_an_endpoint(self):
@@ -913,20 +1295,49 @@ class TestEndpointRounds(InvokeFixture):
         local = listed["local"]
         self.assertEqual(
             local["peers"],
-            {"codex": "openai-responses", "claude": "anthropic-messages", "pi": "openai-chat"},
+            {
+                "codex": {"api": "openai-responses", "url": f"{self.url}/v1", "reachable": True},
+                "claude": {"api": "anthropic-messages", "url": self.url, "reachable": True},
+                "pi": {"api": "openai-chat", "url": f"{self.url}/v1", "reachable": True},
+            },
         )
         self.assertEqual(
             (local["model"], local["models"]), ("orchard", {"orchard": "orchard-1:cloud"})
         )
-        self.assertIs(local["reachable"], True)
-        self.assertEqual(listed["chat"]["peers"], {"pi": "openai-chat"})
-        self.assertIs(listed["down"]["reachable"], False)
-        self.assertEqual(listed["down"]["hint"], "start the orchard server")
+        self.assertEqual(local["problems"], {})
+        self.assertEqual(list(listed["chat"]["peers"]), ["pi"])
+        down = listed["down"]
+        self.assertIs(down["peers"]["claude"]["reachable"], False)
+        self.assertEqual(list(down["problems"]), [self.down])
+        self.assertEqual(down["hint"], "start the orchard server")
         quick, _ = self.invoke("endpoints", "--json", "--no-check", check_json=False)
-        self.assertNotIn("reachable", json.loads(quick.stdout)["endpoints"][0])
+        first = json.loads(quick.stdout)["endpoints"][0]
+        self.assertNotIn("problems", first)
+        self.assertNotIn("reachable", next(iter(first["peers"].values())))
         text, _ = self.invoke("endpoints", check_json=False)
-        self.assertIn("down [NO ANSWER]\n", text.stdout)
+        self.assertIn(
+            f"  peer        claude on anthropic-messages at {self.down}  [NO ANSWER]\n", text.stdout
+        )
+        self.assertIn(f"  peer        pi on openai-chat at {self.url}/v1  [answers]\n", text.stdout)
         self.assertIn("  --model orchard = orchard-1:cloud\n", text.stdout)
+
+    def test_one_dead_server_does_not_hide_a_live_one(self):
+        """An endpoint whose OpenAI URL is off still runs a peer that uses its other URL."""
+        endpoints_now = json.loads(self.config.read_text())["invoke"]["endpoints"]
+        endpoints_now["split"] = {
+            "apis": {"anthropic-messages": self.url, "openai-chat": f"{self.down}/v1"},
+            "model": "orchard-1",
+        }
+        self.write_config(endpoints=endpoints_now)
+        listing, _ = self.invoke("endpoints", "--json", check_json=False)
+        split = next(v for v in json.loads(listing.stdout)["endpoints"] if v["name"] == "split")
+        self.assertIs(split["peers"]["claude"]["reachable"], True)
+        self.assertIs(split["peers"]["pi"]["reachable"], False)
+        result, _ = self.run_peer("claude", "--endpoint", "split")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        refused, data = self.run_peer("pi", "--endpoint", "split")
+        self.assertEqual(refused.returncode, 2)
+        self.assertEqual(data["code"], "INVOKE_ENDPOINT_UNREACHABLE")
 
 
 class TestEndpointCommands(StoreFixture):
@@ -979,15 +1390,71 @@ class TestEndpointCommands(StoreFixture):
         self.cairn(
             "config", "set", "invoke.endpoints.ollama", '{"apis": {"openai-chat": "http://h/v1"}}'
         )
+        before = self.config.read_text()
         bad = self.cairn("config", "set", "invoke.endpoints.ollama.apis.openai-chat", "not a url")
         self.assertEqual(bad.returncode, 1)
         self.assertIn("Rejected: that change made the config invalid", bad.stderr)
-        self.assertEqual(self.shown()["ollama"]["apis"], {"openai-chat": "http://h/v1"})
+        self.assertEqual(self.config.read_text(), before)
+        self.assertEqual(
+            sorted(p.name for p in self.config.parent.iterdir() if "draft" in p.name), []
+        )
         unknown = self.cairn("config", "set", "invoke.endpoints.ollama.base_url", "http://h")
         self.assertEqual(unknown.returncode, 1)
         self.assertIn("unknown endpoint field 'base_url'", unknown.stderr)
         missing = self.cairn("config", "set", "invoke.endpoints.nowhere.model", "x")
         self.assertIn("endpoint 'nowhere' does not exist", missing.stderr)
+
+    def test_a_short_model_name_may_hold_a_dot(self):
+        self.cairn(
+            "config", "set", "invoke.endpoints.ollama", '{"apis": {"openai-chat": "http://h/v1"}}'
+        )
+        made = self.cairn(
+            "config", "set", "invoke.endpoints.ollama.models.k2.7", "kimi-k2.7-code:cloud"
+        )
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(self.shown()["ollama"]["models"], {"k2.7": "kimi-k2.7-code:cloud"})
+        gone = self.cairn("config", "unset", "invoke.endpoints.ollama.models.k2.7")
+        self.assertEqual(gone.returncode, 0, gone.stderr)
+        self.assertEqual(self.shown()["ollama"]["models"], {})
+
+    def test_an_endpoint_can_be_added_to_a_config_whose_invoke_is_null(self):
+        data = json.loads(self.config.read_text())
+        data["invoke"] = None
+        self.config.write_text(json.dumps(data))
+        made = self.cairn(
+            "config", "set", "invoke.endpoints.ollama", '{"apis": {"openai-chat": "http://h/v1"}}'
+        )
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(list(self.shown()), ["ollama"])
+
+    def test_an_edit_never_leaves_the_config_file_in_effect(self):
+        """With $CAIRN_CONFIG set, an edit goes to that file or nowhere. A file that does
+        not load, or does not exist, must not send the edit to the per-user config."""
+        user = Path(self.env["XDG_CONFIG_HOME"]) / "cairn" / "config.json"
+        user.parent.mkdir(parents=True)
+        user.write_text(self.config.read_text())
+        untouched = user.read_text()
+        broken = self.root / "broken.json"
+        broken.write_text('{"data_root": "/tmp/x"}')  # the required keys are missing
+        for override in (broken, self.root / "absent.json"):
+            with self.subTest(override.name):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "cairn",
+                        "config",
+                        "set",
+                        "invoke.endpoints.x",
+                        '{"apis": {"openai-chat": "http://h/v1"}}',
+                    ],
+                    env={**self.env, "CAIRN_CONFIG": str(override)},
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(user.read_text(), untouched)
+        self.assertEqual(broken.read_text(), '{"data_root": "/tmp/x"}')
 
     def test_the_text_view_shows_each_endpoint(self):
         self.cairn(
@@ -1001,6 +1468,35 @@ class TestEndpointCommands(StoreFixture):
             "  endpoint ollama        openai-chat=http://h/v1 model=kimi max_profile=edit\n", text
         )
         self.assertIn("  pi                     model=(peer default)", text)
+
+    def test_doctor_reports_each_endpoint_by_the_peers_it_answers_for(self):
+        server, url = serve()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        down = closed_url()
+        self.cairn(
+            "config",
+            "set",
+            "invoke.endpoints.up",
+            json.dumps({"apis": {"anthropic-messages": url, "openai-chat": url + "/v1"}}),
+        )
+        self.cairn(
+            "config",
+            "set",
+            "invoke.endpoints.half",
+            json.dumps(
+                {
+                    "apis": {"anthropic-messages": url, "openai-chat": down + "/v1"},
+                    "hint": "start it",
+                }
+            ),
+        )
+        report = self.cairn("doctor").stdout
+        up = next(line for line in report.splitlines() if "endpoint up" in line)
+        half = next(line for line in report.splitlines() if "endpoint half" in line)
+        self.assertIn("answers for claude, pi", up)
+        self.assertIn("answers for claude; no answer at", half)
+        self.assertIn("; start it (no answer for pi)", half)
 
     def test_a_harness_with_no_hook_is_no_choice_of_the_hook_commands(self):
         for command in (("hook", "install"), ("hook", "uninstall"), ("doctor",)):

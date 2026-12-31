@@ -8,7 +8,7 @@ import sys
 from functools import partial
 
 from .config import CairnConfig, ConfigError, get_config
-from .harnesses import get_harness
+from .exchange import native_resume_argv
 from .store import SessionStore
 
 
@@ -23,7 +23,7 @@ def run(args: argparse.Namespace, config: CairnConfig) -> int:
                 "cannot resume a subagent transcript; "
                 f"resume its parent {record.source}:{record.parent_id}"
             )
-        argv = get_harness(record.source).resume(record.session_id, args.fork)
+        argv = native_resume_argv(config, record.source, record.session_id, args.fork)
         if args.launch:
             if not sys.stdin.isatty():
                 raise ValueError(

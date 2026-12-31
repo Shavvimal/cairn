@@ -278,23 +278,32 @@ class PeerPolicy:
     profiles: dict[str, ProfileSpec] = field(default_factory=dict)
 
 
+def _default_policy(peer: str) -> PeerPolicy:
+    """The policy of a peer the config says nothing about."""
+    return PeerPolicy(billing=BillingPolicy()) if peer in BILLING_PEERS else PeerPolicy()
+
+
+def _default_policies() -> dict[str, PeerPolicy]:
+    return {peer: _default_policy(peer) for peer in INVOKE_PEERS}
+
+
 @dataclass(frozen=True)
 class InvokePolicy:
-    """The ``invoke`` block: one :class:`PeerPolicy` per supported peer, and the model
-    endpoints (:class:`EndpointSpec`) by name."""
+    """The ``invoke`` block: one :class:`PeerPolicy` per peer of the registry, by name,
+    and the model endpoints (:class:`EndpointSpec`) by name. A peer added to the registry
+    gets its policy here with no new field."""
 
-    codex: PeerPolicy = PeerPolicy()
-    claude: PeerPolicy = PeerPolicy()
-    antigravity: PeerPolicy = PeerPolicy(billing=BillingPolicy())
-    pi: PeerPolicy = PeerPolicy()
+    peers: Mapping[str, PeerPolicy] = field(default_factory=_default_policies)
     endpoints: Mapping[str, EndpointSpec] = field(default_factory=dict)
 
     def for_peer(self, peer: str) -> PeerPolicy:
         """The policy for ``peer``, failing loudly for a peer cairn cannot invoke."""
-        if peer in INVOKE_PEERS:
-            policy: PeerPolicy = getattr(self, peer)
-            return policy
-        raise ConfigError(f"No invoke policy for peer {peer!r}. Known: {', '.join(INVOKE_PEERS)}")
+        try:
+            return self.peers[peer]
+        except KeyError:
+            raise ConfigError(
+                f"No invoke policy for peer {peer!r}. Known: {', '.join(INVOKE_PEERS)}"
+            ) from None
 
 
 @dataclass(frozen=True)
@@ -461,7 +470,12 @@ def example_template_text() -> str:
     return resources.files("cairn").joinpath(PACKAGED_EXAMPLE).read_text(encoding="utf-8")
 
 
-def _config_path() -> Path:
+def config_path_in_effect() -> Path:
+    """The config file this process reads, whether or not its contents load: the
+    ``$CAIRN_CONFIG`` file, else the per-user file, else the repo-root fallback. Raises
+    :class:`ConfigError` when there is none. An editor of the config writes here and
+    nowhere else: a file named by ``$CAIRN_CONFIG`` that fails to load must never send
+    an edit to the per-user file."""
     override = os.environ.get(ENV_OVERRIDE)
     if override:
         path = Path(override).expanduser()
@@ -729,6 +743,14 @@ _ENDPOINT_FIELDS = tuple(f.name for f in fields(EndpointSpec) if f.name != "name
 _ENDPOINT_TEXT = ("api_key_env", "model", "hint")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENV_NAME_RULE = "use letters, digits and '_', not starting with a digit"
+# Variables that belong to the engine (the nesting depth, the caller, the endpoint key).
+# An endpoint's ``env`` may not set one.
+_ENGINE_ENV_PREFIX = "CAIRN_"
+
+
+def _has_control(text: str) -> bool:
+    """Whether ``text`` holds a control character (a NUL ends an argv element early)."""
+    return any(ord(char) < 32 or ord(char) == 127 for char in text)
 
 
 def _endpoint_url(where: str, value: object) -> str:
@@ -736,8 +758,14 @@ def _endpoint_url(where: str, value: object) -> str:
     query. A trailing ``/`` is dropped. Raises :class:`ConfigError` otherwise."""
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{where} must be an http(s) URL, got {value!r}")
+    value = value.strip()
+    if not value.isascii() or _has_control(value) or any(char.isspace() for char in value):
+        raise ConfigError(
+            f"{where} must be plain ASCII with no space; percent-encode any other "
+            f"character, got {value!r}"
+        )
     try:
-        parts = urlsplit(value.strip())
+        parts = urlsplit(value)
         port = parts.port
     except ValueError as exc:
         raise ConfigError(f"{where} is not a URL: {exc}") from None
@@ -762,8 +790,10 @@ def _string_map(where: str, value: object) -> dict[str, str]:
     for name, text in value.items():
         if not (isinstance(name, str) and name.strip() and name == name.strip()):
             raise ConfigError(f"{where} has an invalid name {name!r}")
-        if not (isinstance(text, str) and text.strip()):
-            raise ConfigError(f"{where}.{name} must be a non-empty string, got {text!r}")
+        if not (isinstance(text, str) and text.strip()) or _has_control(text):
+            raise ConfigError(
+                f"{where}.{name} must be a non-empty string with no control character, got {text!r}"
+            )
     return dict(value)
 
 
@@ -794,8 +824,12 @@ def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
     values["apis"] = {api: _endpoint_url(f"{where}.apis.{api}", url) for api, url in apis.items()}
     for key in _ENDPOINT_TEXT:
         value = values.get(key)
-        if value is not None and not (isinstance(value, str) and value.strip()):
-            raise ConfigError(f"{where}.{key} must be a non-empty string or null")
+        if value is None:
+            continue
+        if not (isinstance(value, str) and value.strip()) or _has_control(value):
+            raise ConfigError(
+                f"{where}.{key} must be a non-empty string with no control character, or null"
+            )
     key_env = values.get("api_key_env")
     if key_env is not None and not _ENV_NAME_RE.match(key_env):
         raise ConfigError(
@@ -819,8 +853,15 @@ def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
     for variable, text in env.items():
         if not isinstance(variable, str) or not _ENV_NAME_RE.match(variable):
             raise ConfigError(f"{where}.env name {variable!r} is invalid: {_ENV_NAME_RULE}")
-        if not isinstance(text, str):
-            raise ConfigError(f"{where}.env.{variable} must be a string, got {text!r}")
+        if variable.startswith(_ENGINE_ENV_PREFIX):
+            raise ConfigError(
+                f"{where}.env may not set {variable}: {_ENGINE_ENV_PREFIX}* variables belong "
+                "to cairn"
+            )
+        if not isinstance(text, str) or _has_control(text):
+            raise ConfigError(
+                f"{where}.env.{variable} must be a string with no control character, got {text!r}"
+            )
     values["env"] = dict(env)
     return EndpointSpec(name=name, **values)
 
@@ -855,10 +896,9 @@ def _parse_invoke(spec: object) -> InvokePolicy:
             f"{ENDPOINTS_KEY}.",
             code="CONFIG_UNKNOWN_KEY",
         )
-    return InvokePolicy(
-        endpoints=endpoints,
-        **{peer: _parse_peer(peer, value) for peer, value in peers.items()},
-    )
+    policies = _default_policies()
+    policies.update({peer: _parse_peer(peer, value) for peer, value in peers.items()})
+    return InvokePolicy(peers=policies, endpoints=endpoints)
 
 
 # ---------------------------------------------------------------------------
@@ -1333,7 +1373,7 @@ def load_config_from(path: Path) -> CairnConfig:
     """Load + validate a config from a specific file - no caching, no path resolution.
 
     Used to validate a freshly written config (``cairn config set``) against the exact
-    file we just edited, independent of which path ``_config_path`` would resolve.
+    file we just edited, independent of which path ``config_path_in_effect`` would resolve.
     """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1345,7 +1385,7 @@ def load_config_from(path: Path) -> CairnConfig:
 @lru_cache(maxsize=1)
 def get_config() -> CairnConfig:
     """Load, validate, and cache the configuration (read once per process)."""
-    return load_config_from(_config_path())
+    return load_config_from(config_path_in_effect())
 
 
 __all__ = [
@@ -1384,6 +1424,7 @@ __all__ = [
     "SyncSchedule",
     "check_profile_args",
     "claude_slug",
+    "config_path_in_effect",
     "example_template_text",
     "expand",
     "expand_home",

@@ -1,8 +1,9 @@
 # Stub `pi` for tests/test_invoke_endpoints.py, mimicking `pi --mode json ...` as Pi
 # 1.11.0 wrote it in a live run: the session header, a user message, an assistant
 # message, agent_end with the run's messages, agent_settled. `--session ID` keeps the
-# id, `--fork ID` and a fresh run get a new one. The prompt is the argument after `--`,
-# with piped stdin put before it.
+# id, `--fork ID` and a fresh run get a new one. The prompt is the argument after `--`;
+# with no such argument it is the piped stdin. Pi 1.11.0 trims stdin and glues it to a
+# message with no separator, and the stub does the same.
 #
 # STUB_MODE: (unset) normal | error (the answer ends with stopReason error and an
 # errorMessage; the process still exits 0, as Pi does) | retry (a failed agent_end
@@ -58,7 +59,7 @@ def usage() -> dict:
     return {"input": 100, "output": 7, "totalTokens": 107, "cost": {"total": 0.5}}
 
 
-user = {"role": "user", "content": [{"type": "text", "text": piped + prompt}]}
+user = {"role": "user", "content": [{"type": "text", "text": piped.strip() + prompt}]}
 failed = {
     "role": "assistant",
     "content": [],

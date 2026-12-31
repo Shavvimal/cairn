@@ -187,6 +187,8 @@ class Codex:
     update_command = (
         "codex plugin marketplace upgrade cairn; codex plugin add cairn@cairn; restart Codex"
     )
+    # No variable is named: none was checked on a live Codex.
+    redirect_env: tuple[str, ...] = ()
 
     def decode(self, payload: object) -> SessionEvent:
         # Event identity is authoritative. Nested client processes can inherit
@@ -232,7 +234,8 @@ class Codex:
         if request.model:
             options += ["-m", request.model]
         if request.effort:
-            options += ["-c", f'model_reasoning_effort="{request.effort}"']
+            # json.dumps quotes it as a TOML string, so no value can end the string early.
+            options += ["-c", f"model_reasoning_effort={json.dumps(request.effort)}"]
         if request.fast:
             options += ["--enable", "fast_mode", "-c", 'service_tier="priority"']
         outputs: list[str] = []

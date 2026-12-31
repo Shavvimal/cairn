@@ -16,15 +16,25 @@ own retries and then fails with an error that names neither the endpoint nor the
 
 from __future__ import annotations
 
-import urllib.error
-import urllib.request
-from collections.abc import Mapping
+import http.client
+from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 from .config import INVOKE_PEERS, EndpointSpec
 from .harnesses import EndpointTarget
 from .registry import HARNESS_BY_NAME
 
+# How long one probe waits for a connection and for the first response bytes.
 PROBE_TIMEOUT_S = 3.0
+# How many servers a listing asks at once.
+PROBE_WORKERS = 8
+# Statuses that say the server behind a gateway is not there or not ready.
+_NOT_SERVING = (502, 503, 504)
+# A key shorter than this is not looked for in a peer's output: a short string would
+# match ordinary text.
+MIN_SECRET_CHARS = 8
+REDACTED = "<endpoint key>"
 
 
 def wire_api(peer: str, endpoint: EndpointSpec) -> str | None:
@@ -54,9 +64,10 @@ def mismatch(peer: str, endpoint: EndpointSpec) -> str:
 
 
 def resolve_model(endpoint: EndpointSpec, asked: str | None) -> str:
-    """The model id for a round: ``asked``, else the endpoint's default, with a short
-    name of ``endpoint.models`` replaced by its id. Raises ``ValueError`` when neither
-    names a model."""
+    """The model id for a new choice of model: ``asked``, else the endpoint's default,
+    with a short name of ``endpoint.models`` replaced by its id. A model id a thread
+    already recorded is not passed through here again: an id can equal a short name.
+    Raises ``ValueError`` when neither names a model."""
     name = asked or endpoint.model
     if not name:
         raise ValueError(
@@ -64,6 +75,20 @@ def resolve_model(endpoint: EndpointSpec, asked: str | None) -> str:
             f"invoke.endpoints.{endpoint.name}.model"
         )
     return endpoint.models.get(name, name)
+
+
+def secret_of(endpoint: EndpointSpec | None, env: Mapping[str, str]) -> str | None:
+    """The key of ``endpoint`` as ``env`` holds it, for redaction: ``None`` for no
+    endpoint, no ``api_key_env``, an unset variable, or a value too short to look for."""
+    if endpoint is None or not endpoint.api_key_env:
+        return None
+    key = env.get(endpoint.api_key_env) or ""
+    return key if len(key) >= MIN_SECRET_CHARS else None
+
+
+def redact(text: str, secret: str | None) -> str:
+    """``text`` with each copy of ``secret`` replaced by :data:`REDACTED`."""
+    return text.replace(secret, REDACTED) if secret else text
 
 
 def target_for(
@@ -96,29 +121,57 @@ def target_for(
 def probe(url: str, timeout_s: float = PROBE_TIMEOUT_S) -> str | None:
     """``None`` when a server answers at ``url``, else why none does.
 
-    Any HTTP response counts, an error status too: it proves a server is listening,
-    and the probe sends no key, so a hosted endpoint may well refuse it. Only a
-    request that gets no response (refused, reset, timed out, unknown host) is a
-    problem.
+    One GET, sent straight to the host of the URL. Any HTTP response counts, an error
+    status and a redirect too: it proves a server is listening, and the probe sends no
+    key, so a hosted endpoint may well refuse it. The exceptions are 502, 503 and 504,
+    which say the server behind a gateway is not there or not ready. A request that
+    gets no response (refused, reset, timed out, unknown host, a listener that does
+    not speak HTTP) is a problem. No redirect is followed and no proxy is used: either
+    would test another address. A server that only a proxy can reach therefore reads
+    as off; ``--skip-self-check`` skips the probe for it.
     """
-    request = urllib.request.Request(url, method="GET")
+    parts = urlsplit(url)
+    connect = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = connect(parts.hostname or "", parts.port, timeout=timeout_s)
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s):
-            return None
-    except urllib.error.HTTPError:
-        return None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        reason = getattr(exc, "reason", None) or exc
-        return f"no answer at {url} ({reason})"
+        connection.request("GET", parts.path or "/")
+        status = connection.getresponse().status
+    except (http.client.HTTPException, OSError, ValueError) as exc:
+        return f"no answer at {url} ({exc or type(exc).__name__})"
+    finally:
+        connection.close()
+    return f"HTTP {status} from {url}" if status in _NOT_SERVING else None
 
 
-def describe(endpoint: EndpointSpec, *, check: bool) -> dict:
-    """One endpoint for a listing: its data, the peers that can use it with the API
-    each would use, and (with ``check``) whether each of its servers answers."""
+def probe_all(urls: Iterable[str], timeout_s: float = PROBE_TIMEOUT_S) -> dict[str, str | None]:
+    """:func:`probe` for each distinct URL, asked at the same time: a listing of many
+    dead servers costs one timeout, not one per server."""
+    distinct = list(dict.fromkeys(urls))
+    if not distinct:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(distinct))) as pool:
+        return dict(
+            zip(distinct, pool.map(lambda url: probe(url, timeout_s), distinct), strict=True)
+        )
+
+
+def describe(endpoint: EndpointSpec, problems: Mapping[str, str | None] | None = None) -> dict:
+    """One endpoint for a listing: its data, and each peer that can use it with the API
+    and the URL it would use. With ``problems`` (:func:`probe_all` over the endpoint's
+    URLs) each peer also says whether its own URL answers, because one server of an
+    endpoint can be off while another is up."""
+    peers: dict[str, dict] = {}
+    for peer in peers_for(endpoint):
+        api = wire_api(peer, endpoint)
+        assert api is not None  # peers_for kept only the peers that share an API
+        entry: dict = {"api": api, "url": endpoint.apis[api]}
+        if problems is not None:
+            entry["reachable"] = problems.get(entry["url"]) is None
+        peers[peer] = entry
     view: dict = {
         "name": endpoint.name,
         "apis": dict(endpoint.apis),
-        "peers": {peer: wire_api(peer, endpoint) for peer in peers_for(endpoint)},
+        "peers": peers,
         "model": endpoint.model,
         "models": dict(endpoint.models),
         "context_tokens": endpoint.context_tokens,
@@ -126,20 +179,34 @@ def describe(endpoint: EndpointSpec, *, check: bool) -> dict:
         "api_key_env": endpoint.api_key_env,
         "hint": endpoint.hint,
     }
-    if check:
-        problems = {url: probe(url) for url in dict.fromkeys(endpoint.apis.values())}
-        view["problems"] = [problem for problem in problems.values() if problem]
-        view["reachable"] = not view["problems"]
+    if problems is not None:
+        view["problems"] = {
+            url: problems[url] for url in endpoint.apis.values() if problems.get(url)
+        }
     return view
 
 
+def describe_all(endpoints: Mapping[str, EndpointSpec], *, check: bool) -> list[dict]:
+    """Every endpoint by name, each as :func:`describe`; with ``check`` every server is
+    asked once, all at the same time."""
+    specs = [endpoints[name] for name in sorted(endpoints)]
+    problems = probe_all(url for spec in specs for url in spec.apis.values()) if check else None
+    return [describe(spec, problems) for spec in specs]
+
+
 __all__ = [
+    "MIN_SECRET_CHARS",
     "PROBE_TIMEOUT_S",
+    "REDACTED",
     "describe",
+    "describe_all",
     "mismatch",
     "peers_for",
     "probe",
+    "probe_all",
+    "redact",
     "resolve_model",
+    "secret_of",
     "target_for",
     "wire_api",
 ]

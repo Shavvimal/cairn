@@ -44,6 +44,7 @@ from .frontmatter import (
     resolve_title,
     title_line,
 )
+from .harnesses import get_harness
 from .paths import exchange_path, session_dir_of
 from .storage import atomic_write, document_lock, locked
 from .timeutil import now_iso
@@ -57,6 +58,11 @@ TITLE_PROMPT_CHARS = 60
 # ---------------------------------------------------------------------------
 # Thread state (thread.json)
 # ---------------------------------------------------------------------------
+
+
+def invoke_root(config: CairnConfig) -> Path:
+    """Where ``cairn invoke`` keeps its run directories: ``<peer>/<thread_id>/`` below it."""
+    return config.data_root / "logs" / "invoke"
 
 
 @dataclass
@@ -145,6 +151,31 @@ class ThreadState:
         if last is None or not last.get("finished_at"):
             return "running"
         return str(last.get("outcome") or "unknown")
+
+
+def thread_endpoint(config: CairnConfig, peer: str, thread_id: str) -> str | None:
+    """The model endpoint a recorded thread runs on. ``None`` for the peer's own service
+    and for a session ``cairn invoke`` never ran."""
+    if not thread_id or "/" in thread_id:
+        return None
+    try:
+        return ThreadState.load(invoke_root(config) / peer / thread_id / "thread.json").endpoint
+    except (OSError, ValueError):
+        return None
+
+
+def native_resume_argv(config: CairnConfig, source: str, session_id: str, fork: bool) -> list[str]:
+    """The harness's own command that resumes a session. Refused (``ValueError``) for a
+    session that ``cairn invoke`` ran on a model endpoint: the native command would
+    send its history to the harness's own service, which nobody chose for it."""
+    endpoint = thread_endpoint(config, source, session_id)
+    if endpoint is not None:
+        raise ValueError(
+            f"{source}:{session_id} ran on the model endpoint {endpoint!r}; a native resume "
+            f"would send its history to {source}'s own service. Continue it with: "
+            f"cairn invoke {source} --resume {session_id} --prompt '...'"
+        )
+    return get_harness(source).resume(session_id, fork)
 
 
 # ---------------------------------------------------------------------------
@@ -480,6 +511,8 @@ __all__ = [
     "endpoint_text",
     "exchange_destination",
     "exchange_document_path",
+    "invoke_root",
+    "native_resume_argv",
     "peer_short_id",
     "render_exchange",
     "validate_head",

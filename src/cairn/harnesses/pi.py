@@ -12,15 +12,23 @@ Headless mode is ``pi --mode json``: one JSON object per line on stdout, diagnos
 stderr. The first record is the session header (``type: session``, with the session
 ``id``). ``message_end`` carries each finished message, ``tool_execution_start`` and
 ``tool_execution_end`` each tool call, and ``agent_end`` closes one agent run with the
-messages it made. A run that Pi retries by itself (``willRetry``) is followed by
-another, so the last ``agent_end`` is the verdict; ``agent_settled`` ends the stream.
-JSON mode exits 0 after a failed answer (seen live with an unknown model), so the
-verdict is read from the stream: the ``stopReason`` of the last assistant message
-(``stop`` is the only success; a failure carries ``errorMessage``).
+messages it made. JSON mode exits 0 after a failed answer (seen live with an unknown
+model), so the verdict is read from the stream: the ``stopReason`` of the last
+assistant message of the last ``agent_end`` (``stop`` is the only success; a failure
+carries ``errorMessage``). A run that Pi retries by itself (``willRetry``) counts as
+failed until the next ``agent_end`` replaces it, so a stream that stops in between is
+not a success.
+
+Limits of reading one line at a time: Pi may go on after an ``agent_end`` (a
+compaction, then another run) and ends the stream with ``agent_settled``, so
+``cairn invoke tail`` can print its last line before Pi has settled, while the round's
+record waits for the process. The usage of a round is that of its last run; a retried
+run's tokens are not added.
 
 A session is continued with ``--session <id>`` (same id) and forked with ``--fork <id>``
 (a new id). The prompt is one argument after ``--``. A prompt too large for the command
-line goes through stdin, which Pi puts before the first message.
+line goes through stdin with no message argument (Pi glues stdin to a first message
+with no separator, so the two are never used together).
 
 Permissions: Pi has no sandbox and asks for no approval. A tool call runs with the
 rights of the account, and the working directory limits nothing. So a profile is a
@@ -33,8 +41,11 @@ not load, whatever the saved trust decision says).
 Model endpoints: Pi takes a provider from an extension (``pi.registerProvider``). cairn
 ships one, ``pi_endpoint.mjs``, loads it with ``-e`` and hands it the endpoint in
 ``CAIRN_PI_ENDPOINT``; the provider is named after the endpoint with a ``cairn-``
-prefix, so it never replaces one of the user's own, and nothing is written to Pi's
-configuration. Pi reads a bare ``provider/id`` model as a hint only, so the route names
+prefix, so it does not replace a provider of the user's own, and nothing is written
+to Pi's configuration. A credential that Pi has stored under that same provider name
+would win over the endpoint's key; cairn creates none. Pi is told that the model can
+reason, reads text only and costs nothing, because the endpoint states none of it:
+a reported cost of zero means unknown, and is left out of the usage. Pi reads a bare ``provider/id`` model as a hint only, so the route names
 the provider too: ``--provider NAME --model NAME/ID`` (the form of Ollama's launcher,
 ``ollama/ollama cmd/launch/pi.go``). The three wire APIs ran live against Ollama.
 """
@@ -66,9 +77,11 @@ PI_API_NAMES: dict[str, str] = {
     "anthropic-messages": "anthropic-messages",
 }
 # What Pi is told of a model whose server states no limit: the window when the endpoint
-# has no ``context_tokens``, and the longest answer.
+# has no ``context_tokens``, and the longest answer. Pi asks for almost no output when
+# the answer limit does not fit in the window, so the limit is at most a quarter of it.
 DEFAULT_CONTEXT_TOKENS = 128_000
 DEFAULT_MAX_OUTPUT_TOKENS = 8_192
+_OUTPUT_SHARE = 4
 
 _READ_TOOLS = "read,grep,find,ls"
 # ``--no-approve`` and ``--no-mcp``: see the module docstring.
@@ -79,8 +92,6 @@ TOOLS_BY_PROFILE: dict[str, tuple[str, ...]] = {
     "full": ("--tools", f"{_READ_TOOLS},edit,write,bash"),
 }
 PI_THINKING: tuple[str, ...] = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-# The first message of a run whose prompt arrives on stdin (Pi puts stdin before it).
-STDIN_MESSAGE = "The text above is your whole task. Carry it out."
 # ``stopReason`` of an assistant message that ends a run well. Every other value
 # (``error``, ``aborted``, ``length``, ``toolUse``, ``deferred``) leaves no full answer.
 _STOP_OK = "stop"
@@ -110,8 +121,9 @@ def _assistant(messages: object) -> list[dict]:
 
 
 def _usage(messages: list[dict]) -> dict:
-    """Tokens and cost of one agent run: the sum over its assistant messages."""
-    totals = {"input_tokens": 0, "output_tokens": 0, "total_cost_usd": 0.0}
+    """Tokens and cost of one agent run: the sum over its assistant messages. A cost
+    of zero is left out: Pi reports zero for a model whose price it does not know."""
+    totals: dict[str, float] = {"input_tokens": 0, "output_tokens": 0, "total_cost_usd": 0.0}
     for message in messages:
         usage = message.get("usage")
         if not isinstance(usage, dict):
@@ -124,13 +136,25 @@ def _usage(messages: list[dict]) -> dict:
         ):
             if isinstance(value, int | float) and not isinstance(value, bool):
                 totals[key] += value
+    if not totals["total_cost_usd"]:
+        del totals["total_cost_usd"]
     return totals
 
 
 def _agent_end(data: dict) -> list[Event]:
-    if data.get("willRetry"):
-        return []  # Pi runs the turn again; that run's agent_end is the verdict
     made = _assistant(data.get("messages"))
+    if data.get("willRetry"):
+        # Pi runs the turn again and that run's agent_end replaces this verdict. Until
+        # then the round has no answer: a stream that stops here did not succeed.
+        detail = made[-1].get("errorMessage") if made else None
+        return [
+            Event(
+                "done",
+                status="failed",
+                error=clip(f"Pi was retrying the run: {detail or 'no reason given'}", 500),
+                raw_type="agent_end:retry",
+            )
+        ]
     if not made:
         return [
             Event(
@@ -199,6 +223,7 @@ class Pi:
     executable = "pi"
     manifest_paths: tuple[str, ...] = ()
     update_command = "pi update"
+    redirect_env: tuple[str, ...] = ()
 
     def decode(self, payload: object) -> SessionEvent:
         raise ValueError("pi sends cairn no session event; it is a peer of cairn invoke only")
@@ -240,12 +265,13 @@ class Pi:
         if request.effort:
             argv += ["--thinking", request.effort]
         argv += request.extra
-        # ``--`` ends option parsing, so a prompt may start with ``-``.
-        argv += ["--", STDIN_MESSAGE if request.prompt_via_stdin else request.prompt]
+        if not request.prompt_via_stdin:
+            # ``--`` ends option parsing, so a prompt may start with ``-``.
+            argv += ["--", request.prompt]
         return argv
 
     def stdin_payload(self, prompt: str) -> bytes:
-        """Pi puts piped stdin before the first message (:data:`STDIN_MESSAGE`)."""
+        """With no message argument, Pi takes piped stdin as the whole first prompt."""
         return prompt.encode("utf-8")
 
     def parse_event(self, line: str) -> list[Event]:
@@ -328,6 +354,7 @@ class Pi:
     def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
         """Load cairn's provider extension, hand it ``target`` and select its model."""
         provider = f"cairn-{target.name}"
+        window = target.context_tokens or DEFAULT_CONTEXT_TOKENS
         described = {
             "provider": provider,
             "name": f"{target.name} (cairn endpoint)",
@@ -335,8 +362,8 @@ class Pi:
             "api": PI_API_NAMES[target.api],
             "apiKey": "$" + ENDPOINT_KEY_ENV,  # Pi reads the variable; the key stays out
             "model": target.model,
-            "contextWindow": target.context_tokens or DEFAULT_CONTEXT_TOKENS,
-            "maxTokens": DEFAULT_MAX_OUTPUT_TOKENS,
+            "contextWindow": window,
+            "maxTokens": min(DEFAULT_MAX_OUTPUT_TOKENS, max(1, window // _OUTPUT_SHARE)),
         }
         return EndpointRoute(
             argv=(

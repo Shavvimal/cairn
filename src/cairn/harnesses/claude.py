@@ -87,10 +87,13 @@ ENDPOINT_PROVIDER_SWITCHES: tuple[str, ...] = (
 )
 # Claude Code asks for a model per tier (a small one for titles and summaries, one for
 # subagents). The endpoint serves none of Anthropic's, so every tier gets the round's.
+# The names are those the 2.1.358 binary reads.
 ENDPOINT_MODEL_TIERS: tuple[str, ...] = (
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
     "CLAUDE_CODE_SUBAGENT_MODEL",
 )
 
@@ -268,6 +271,7 @@ class Claude:
     executable = "claude"
     manifest_paths: tuple[str, ...] = (".claude-plugin/plugin.json",)
     update_command = "/plugin update cairn@cairn, then /reload-plugins"
+    redirect_env: tuple[str, ...] = ("ANTHROPIC_BASE_URL",)
 
     def decode(self, payload: object) -> SessionEvent:
         return decode_event(self.name, payload)
@@ -414,7 +418,9 @@ class Claude:
         """The environment that sends ``claude -p`` to ``target`` and nowhere else.
 
         ``CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`` keeps a base URL or a credential in a
-        Claude settings file from replacing the route. The claude.ai connectors and
+        Claude settings file from replacing the route. Headers the shell adds to every
+        Anthropic request (``ANTHROPIC_CUSTOM_HEADERS``, a gateway token for example) are
+        cleared: they were written for another server. The claude.ai connectors and
         error reports stay off: neither belongs in a run on another party's model. The
         attribution header changes with each request, which defeats the prompt cache
         of a local server. Claude Code assumes its own context window for a model name
@@ -424,6 +430,7 @@ class Claude:
             "ANTHROPIC_BASE_URL": target.url,
             "ANTHROPIC_AUTH_TOKEN": target.key,
             "ANTHROPIC_API_KEY": "",
+            "ANTHROPIC_CUSTOM_HEADERS": "",
             "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
             **dict.fromkeys(ENDPOINT_PROVIDER_SWITCHES, ""),
             **dict.fromkeys(ENDPOINT_MODEL_TIERS, target.model),

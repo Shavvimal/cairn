@@ -117,7 +117,7 @@ exit; the command decides it.
 - Exit: 1 (cairn routine: 2)
 - Retryable: no
 - Shown in: stderr code line; --json failure object; doctor [CODE] suffix
-- Raised at: `src/cairn/config.py:_config_path`
+- Raised at: `src/cairn/config.py:config_path_in_effect`
 
 ## CONFIG_UNKNOWN_KEY
 
@@ -293,7 +293,7 @@ exit; the command decides it.
 - Exit: 2
 - Retryable: no
 - Shown in: stderr code line; --json failure object
-- Raised at: `src/cairn/invoke.py:_route`
+- Raised at: `src/cairn/invoke.py:_bind`
 
 ## INVOKE_FAILED
 

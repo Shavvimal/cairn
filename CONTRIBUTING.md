@@ -184,14 +184,18 @@ Each source is a thin adapter over the shared renderer. Adding one is typically:
 A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 
 1. One `HarnessSpec(...)` row in `src/cairn/registry.py`: its label, its adapter class and
-   what it can do (host, profiles, routines, budget, billing, hook, the wire APIs its CLI
-   can be pointed at). Every list of harness names derives from the rows.
+   what it can do (host, profiles, routines, budget, billing, hook, output schema, the
+   wire APIs its CLI can be pointed at). Every list of harness names derives from the
+   rows, and so do the peer's policy (`invoke.<peer>` in the config) and its
+   `cairn invoke <peer>` subcommand.
 2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
    `harnesses/base.py`.
-3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
+3. Only when the CLI has a native permission flag of its own to expose: its subparser in
+   `build_parser` of `src/cairn/invoke.py`.
 4. When its CLI can be pointed at another model server: the wire APIs in the row's
-   `endpoint_apis`, most preferred first, and an `endpoint_route` method on the adapter
-   (the `EndpointRouter` protocol). See "Model endpoints" below.
+   `endpoint_apis`, most preferred first, and an `endpoint_route` method and a
+   `redirect_env` tuple on the adapter (the `EndpointRouter` protocol). See "Model
+   endpoints" below.
 
 ## Model endpoints
 
@@ -209,10 +213,14 @@ for a new provider and a new harness:
 - An adapter turns the target into its own flags and variables in `endpoint_route`. It
   reads no config and no environment there, puts the key in no argv (the runner sets
   `CAIRN_ENDPOINT_KEY` for the peer), and writes nothing to the CLI's own configuration.
+  Its `exec_argv` puts `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
+- The runner tests no peer name for an endpoint. What a round may not do on an endpoint
+  (the profile cap, the thread's server, the environment) is checked once, in the runner,
+  for every harness.
 
 `tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
-that names an unknown wire API, or one its adapter cannot route, and `TestRoutes` fails
-when a route puts the key in an argv. A new wire API is a name in `WIRE_APIS` of
+that names an unknown wire API, one its adapter cannot route, or an argv that leaves the
+route out, and `TestRoutes` fails when a route puts the key in an argv. A new wire API is a name in `WIRE_APIS` of
 `src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
 
 ## Adding a multiplexer
