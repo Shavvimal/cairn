@@ -115,7 +115,7 @@ use kimi to review this plan         # the invoke-model skill picks the endpoint
 
 ## How it fits together
 
-### Memory: one store that every harness reads
+### Memory: one store for every session
 
 <p align="center">
   <img src="docs/images/memory.svg" width="900" alt="Seven sources (Claude Code, Codex, Antigravity, Cursor, Granola, service docs and notes) flow into one markdown store on your disk. A hook exports the first three when a session ends, and an hourly sync covers all seven. The store keeps one document per session, with provenance, notes and decisions, and a folder for subagents, peer rounds and images. A QMD index on the device gets keywords after each export and vectors each night. Claude Code, Codex or any shell reads the files by date, exact text, digest and decisions, and searches the index by topic. Below: the parser-drift guard, the gap check, cairn recall gaps and cairn doctor.">
@@ -191,7 +191,7 @@ sequenceDiagram
     cairn->>Store: exchange document, both sessions linked
     cairn-->>Host: result line with the thread id
     Host-->>You: accepted, dismissed, unresolved
-    Note over Store: next week, /recall finds the exchange from any harness
+    Note over Store: next week, /recall finds the exchange in Claude Code or Codex
 ```
 
 Details: [the invoke guide](docs/guides/invoke.md).
