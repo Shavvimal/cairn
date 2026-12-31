@@ -5,6 +5,114 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.0]
+
+### Added
+- **Model endpoints**: the harness and the model are now two separate choices. A peer of
+  `cairn invoke` can run on another model server (a local Ollama or llama.cpp server, a
+  hosted provider) in place of its own service, with `--endpoint NAME`, so an open-weight
+  model can work inside the Claude Code, Codex or Pi harness. The design, the rules, the
+  limits, the live evidence and the record of three review rounds are in
+  `docs/model-endpoints-spec.md`.
+  - An endpoint is one entry under `invoke.endpoints` in the config. `apis` maps each wire
+    API its server speaks (`anthropic-messages`, `openai-responses`, `openai-chat`) to its
+    URL. It also takes a default `model`, short model names (`models`), `api_key_env` (the
+    name of the variable that holds the key), `context_tokens`, `max_profile`, `hint` and
+    `env`. `cairn config set` and `unset` edit it, `cairn config show` and `cairn doctor`
+    report it.
+  - Each harness row in the registry names the wire APIs its CLI can drive. cairn works
+    out the pairs: Claude Code runs on `anthropic-messages`, Codex on `openai-responses`,
+    Pi on all three. Antigravity is refused, with the reason: `agy` has no setting for
+    another model server. A peer and an endpoint that share no API are refused before
+    anything starts, and the message names the peers that can use the endpoint.
+  - `cairn invoke endpoints [--json] [--no-check]` lists each endpoint: the peers that can
+    run on it, with the API and the URL each would use and whether that URL answers, and
+    its models. Every server is asked at the same time.
+  - Before a round starts, cairn asks the server whether it answers: one request, sent
+    straight to the host, with no redirect followed and no proxy. No answer, or a 502,
+    503 or 504, ends the command with exit 2 and the new code
+    `INVOKE_ENDPOINT_UNREACHABLE`, with the endpoint's `hint`. `--skip-self-check` skips
+    the request.
+  - A thread stays on the server it started on. A resume or a fork runs on the recorded
+    endpoint, `--endpoint` with another name is refused, and an endpoint that the config
+    moved to another URL needs `--endpoint NAME` stated again. `cairn resume` and the
+    Claude picker refuse a thread that ran on an endpoint, because the harness's own
+    resume would send its history to the harness's own service.
+  - cairn puts the key in the peer's environment (`CAIRN_ENDPOINT_KEY`) and in no argv and
+    no record, and redacts it from the answer, the progress, the error, the result line
+    and the exchange document. It takes the key out of each stream line before the
+    harness adapter reads the line, so a cut or a JSON escape cannot hide a part of it.
+    A key has 8 characters or more and no white space. The raw stream files (now readable by their owner
+    only) and the peer's exported transcript keep what the peer printed. A `status`, a
+    `tail` or the adoption of a dead round in a shell that does not hold the key variable
+    withholds the text of the peer and says so: the output, `cairn invoke status --json`,
+    the result line and the exchange document carry `redaction`. So does a shell whose
+    variable holds another key: a round records a check value of its key (`key_check`,
+    four hex digits of a salted hash). Nothing is written to
+    the configuration of Claude Code, Codex or Pi.
+  - A round on an endpoint takes no `--extra` and cannot use a profile above the
+    endpoint's `max_profile` (default `edit`). Below `full` it takes a built-in profile
+    only: a native permission flag and a config profile with arguments of its own are
+    refused. The peer's own model check, default model and default effort are not used
+    there, an effort is checked against the CLI's own list, and `--fast` is refused.
+  - An endpoint's `env` may not set a `CAIRN_*` variable, `PATH`, `HOME` or a variable the
+    engine or the route sets. A nested peer does not inherit what an endpoint round set,
+    its key included. A round on the
+    peer's own service warns when the shell sets a variable that sends its CLI to
+    another server (`ANTHROPIC_BASE_URL`).
+  - The result line, `cairn invoke status --json`, the thread record and the exchange
+    document carry `endpoint` (name, API and URL).
+- **Pi as a peer**: `cairn invoke pi` runs the Pi coding agent headlessly
+  (`pi --mode json`), on Pi's own providers or on a model endpoint. cairn reads the verdict
+  from the stream, because Pi exits 0 after a failed answer. Pi has no sandbox, so a
+  profile is a tool allowlist: `review` reads and searches, `edit` also writes files,
+  `full` adds the shell. `review` and `edit` load no MCP server and no project extension.
+  A `context_tokens` below 16,384 is refused for Pi, which keeps 4,096 tokens free.
+  Pi is a peer only: no hook, no host support and no export of Pi's own session files. A
+  Pi round is kept as its exchange document when the caller is known, and the result
+  warns when it is not.
+- Two skills: `invoke-pi` (the Pi harness) and `invoke-model` (a request that names a
+  model or a model server, such as "use kimi" or "codex with kimi": it reads
+  `cairn invoke endpoints --json` and picks the endpoint and a harness that can run it).
+  The Claude, Codex and Antigravity invoke skills and the harness references name them.
+
+### Changed
+- `cairn hook install`, `cairn hook uninstall`, `cairn hook status`, `cairn hook handle`
+  and `cairn doctor` take for `--harness` only a harness that sends a session-end event
+  (`claude`, `codex`, `antigravity`). The choices derive from a new `hook` field of the
+  registry row. The accepted values are the same as before this release.
+- A fork is part of the request an adapter receives (`InvokeRequest.fork`). The Claude and
+  Codex adapters now write `--fork-session` and `codex exec fork` themselves, where the
+  runner used to edit their argv. The commands that run are the same.
+- The peer policies of the config are a table by registry name (`InvokePolicy.peers`), and
+  a peer with no native flag of its own gets its `cairn invoke` subcommand from its
+  registry row. A new harness needs no config field and no parser entry.
+- `cairn config show --json`: `invoke` has two more keys, `pi` (the peer's defaults) and
+  `endpoints` (the endpoints by name).
+- `--output-schema` is refused for a harness that cannot pass a schema on (Pi).
+- For contributors: `make test` runs the suite with `HOME` and the `XDG_*` directories
+  set to an empty temporary directory, and fails when a test leaves a file there. Three
+  fixtures that left a per-user directory pointing at the real home are fixed
+  (`tests/homes.py` gives a fixture all five variables).
+- `cairn invoke status` shows the recorded progress of a finished round, where it
+  read the stream again. The result line and `cairn invoke status --json` have one more
+  key, `redaction` (null unless text was withheld on an endpoint round).
+
+### Fixed
+- `cairn config set` and `unset` edit the config file in effect and no other. With
+  `$CAIRN_CONFIG` naming a file that did not load, they wrote the per-user config. They
+  now validate the data in memory and replace the file in one step, so an invalid or
+  half-written config is never on disk. Each edit holds one lock from its read to its
+  replace, so two cairn editors do not lose each other's edit, and a write by another
+  program in that time is refused when the replace sees it. A null `invoke` block or
+  peer block is filled in by an edit. A config that is not a JSON object, or whose
+  `invoke` block is not one, gets a message where `unset` gave a traceback.
+- A resume whose thread got another round between its checks and the thread lock is
+  refused, where it ran with settings resolved against the older record.
+- The stream files of a round (`events-NN.jsonl`, `stderr-NN.log`) are created readable by
+  their owner only.
+- The Codex effort value is quoted as a TOML string in every case.
+
 ## [2.26.0]
 
 ### Added

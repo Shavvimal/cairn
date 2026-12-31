@@ -24,13 +24,15 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .images import DEFAULT_IMAGE_MODE, IMAGE_MODES
-from .registry import BY_NAME, HARNESS_BY_NAME, HARNESSES, SOURCES
+from .registry import BY_NAME, HARNESS_BY_NAME, HARNESSES, SOURCES, WIRE_APIS
 
 CONFIG_FILENAME = "cairn.config.json"
 EXAMPLE_FILENAME = "cairn.config.example.json"
@@ -64,6 +66,10 @@ INVOKE_PEERS = tuple(h.name for h in sorted(HARNESSES, key=lambda h: h.invoke_ra
 PROFILE_PEERS = tuple(h.name for h in HARNESSES if h.profiles)
 ROUTINE_PEERS = tuple(h.name for h in HARNESSES if h.routines)
 BILLING_PEERS = tuple(h.name for h in HARNESSES if h.billing)
+
+# The key under ``invoke`` that holds the model endpoints. It sits beside the peers,
+# so no peer may take the name.
+ENDPOINTS_KEY = "endpoints"
 
 # A profile or routine name: lower-case, digits and '-', 1 to 64 characters.
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -216,6 +222,39 @@ class ProfileSpec:
 
 
 @dataclass(frozen=True)
+class EndpointSpec:
+    """One ``invoke.endpoints.<name>`` entry: a model server that a peer can run on
+    in place of its own service (``cairn invoke <peer> --endpoint <name>``).
+
+    An endpoint is data and names no harness. ``apis`` maps each wire API the server
+    speaks (:data:`cairn.registry.WIRE_APIS`) to the URL a client of that API is given:
+    for Ollama, ``anthropic-messages`` is ``http://localhost:11434`` and the two OpenAI
+    APIs are ``http://localhost:11434/v1``. A harness can use the endpoint when its
+    registry row names one of those APIs (:mod:`cairn.endpoints`).
+
+    ``api_key_env`` names the environment variable that holds the key; the key itself
+    never goes in the config, and ``None`` means the server needs none. ``models``
+    gives short names to model ids (``kimi`` for ``kimi-k2.7-code:cloud``), and
+    ``model`` is the model (a short name or an id) of a round that passes no
+    ``--model``. ``context_tokens`` is the context window the server gives a model,
+    passed on to a harness that would otherwise assume its own. ``max_profile`` is the
+    highest built-in profile a round on this endpoint may use: a model served here has
+    none of the checks of the peer's own service. ``hint`` is shown when the server
+    does not answer (how to start it). ``env`` holds more variables for the peer.
+    """
+
+    name: str
+    apis: Mapping[str, str]
+    api_key_env: str | None = None
+    model: str | None = None
+    models: Mapping[str, str] = field(default_factory=dict)
+    context_tokens: int | None = None
+    max_profile: str = "edit"
+    hint: str | None = None
+    env: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class PeerPolicy:
     """Defaults for ``cairn invoke <peer>``: one peer agent's model, profile and clocks.
 
@@ -239,20 +278,32 @@ class PeerPolicy:
     profiles: dict[str, ProfileSpec] = field(default_factory=dict)
 
 
+def _default_policy(peer: str) -> PeerPolicy:
+    """The policy of a peer the config says nothing about."""
+    return PeerPolicy(billing=BillingPolicy()) if peer in BILLING_PEERS else PeerPolicy()
+
+
+def _default_policies() -> dict[str, PeerPolicy]:
+    return {peer: _default_policy(peer) for peer in INVOKE_PEERS}
+
+
 @dataclass(frozen=True)
 class InvokePolicy:
-    """The ``invoke`` block: one :class:`PeerPolicy` per supported peer."""
+    """The ``invoke`` block: one :class:`PeerPolicy` per peer of the registry, by name,
+    and the model endpoints (:class:`EndpointSpec`) by name. A peer added to the registry
+    gets its policy here with no new field."""
 
-    codex: PeerPolicy = PeerPolicy()
-    claude: PeerPolicy = PeerPolicy()
-    antigravity: PeerPolicy = PeerPolicy(billing=BillingPolicy())
+    peers: Mapping[str, PeerPolicy] = field(default_factory=_default_policies)
+    endpoints: Mapping[str, EndpointSpec] = field(default_factory=dict)
 
     def for_peer(self, peer: str) -> PeerPolicy:
         """The policy for ``peer``, failing loudly for a peer cairn cannot invoke."""
-        if peer in INVOKE_PEERS:
-            policy: PeerPolicy = getattr(self, peer)
-            return policy
-        raise ConfigError(f"No invoke policy for peer {peer!r}. Known: {', '.join(INVOKE_PEERS)}")
+        try:
+            return self.peers[peer]
+        except KeyError:
+            raise ConfigError(
+                f"No invoke policy for peer {peer!r}. Known: {', '.join(INVOKE_PEERS)}"
+            ) from None
 
 
 @dataclass(frozen=True)
@@ -419,7 +470,12 @@ def example_template_text() -> str:
     return resources.files("cairn").joinpath(PACKAGED_EXAMPLE).read_text(encoding="utf-8")
 
 
-def _config_path() -> Path:
+def config_path_in_effect() -> Path:
+    """The config file this process reads, whether or not its contents load: the
+    ``$CAIRN_CONFIG`` file, else the per-user file, else the repo-root fallback. Raises
+    :class:`ConfigError` when there is none. An editor of the config writes here and
+    nowhere else: a file named by ``$CAIRN_CONFIG`` that fails to load must never send
+    an edit to the per-user file."""
     override = os.environ.get(ENV_OVERRIDE)
     if override:
         path = Path(override).expanduser()
@@ -679,19 +735,183 @@ def _describe(value: object) -> str:
     return type(value).__name__
 
 
+# ---------------------------------------------------------------------------
+# Model endpoints
+# ---------------------------------------------------------------------------
+
+_ENDPOINT_FIELDS = tuple(f.name for f in fields(EndpointSpec) if f.name != "name")
+_ENDPOINT_TEXT = ("api_key_env", "model", "hint")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_NAME_RULE = "use letters, digits and '_', not starting with a digit"
+# Variables that belong to the engine (the nesting depth, the caller, the endpoint key).
+# An endpoint's ``env`` may not set one, and its ``api_key_env`` may not name one.
+_ENGINE_ENV_PREFIX = "CAIRN_"
+# Variables every process needs. An endpoint round's own variables are dropped for a
+# peer it starts, with no earlier value put back, so these may not be among them.
+_PROCESS_ENV = ("PATH", "HOME")
+
+
+def _has_control(text: str) -> bool:
+    """Whether ``text`` holds a control character (a NUL ends an argv element early)."""
+    return any(ord(char) < 32 or ord(char) == 127 for char in text)
+
+
+def _endpoint_url(where: str, value: object) -> str:
+    """``value`` as an endpoint URL: ``http`` or ``https``, a host, no credentials, no
+    query. A trailing ``/`` is dropped. Raises :class:`ConfigError` otherwise."""
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where} must be an http(s) URL, got {value!r}")
+    value = value.strip()
+    if not value.isascii() or _has_control(value) or any(char.isspace() for char in value):
+        raise ConfigError(
+            f"{where} must be plain ASCII with no space; percent-encode any other "
+            f"character, got {value!r}"
+        )
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError as exc:
+        raise ConfigError(f"{where} is not a URL: {exc}") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ConfigError(f"{where} must be an http(s) URL with a host, got {value!r}")
+    if parts.username or parts.password:
+        raise ConfigError(
+            f"{where} must not hold credentials; name the variable that holds the key "
+            "in api_key_env"
+        )
+    if parts.query or parts.fragment:
+        raise ConfigError(f"{where} must not have a query or a fragment")
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}"
+
+
+def _string_map(where: str, value: object) -> dict[str, str]:
+    """``value`` as an object of non-empty strings by non-empty name."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be an object, got {type(value).__name__}")
+    for name, text in value.items():
+        if not (isinstance(name, str) and name.strip() and name == name.strip()):
+            raise ConfigError(f"{where} has an invalid name {name!r}")
+        if not (isinstance(text, str) and text.strip()) or _has_control(text):
+            raise ConfigError(
+                f"{where}.{name} must be a non-empty string with no control character, got {text!r}"
+            )
+    return dict(value)
+
+
+def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
+    where = f"invoke.{ENDPOINTS_KEY}.{name}"
+    if not isinstance(spec, dict):
+        raise ConfigError(f"{where} must be an object, got {type(spec).__name__}")
+    values = {k: v for k, v in spec.items() if not k.startswith("//")}
+    unknown = set(values) - set(_ENDPOINT_FIELDS)
+    if unknown:
+        raise ConfigError(
+            f"{where} has unknown keys: {', '.join(sorted(unknown))}. "
+            f"Allowed keys: {', '.join(_ENDPOINT_FIELDS)}.",
+            code="CONFIG_UNKNOWN_KEY",
+        )
+    apis = _string_map(f"{where}.apis", values.get("apis", {}))
+    if not apis:
+        raise ConfigError(
+            f"{where}.apis is required: the URL per wire API the server speaks "
+            f"({', '.join(WIRE_APIS)})"
+        )
+    unknown_apis = set(apis) - set(WIRE_APIS)
+    if unknown_apis:
+        raise ConfigError(
+            f"{where}.apis has unknown APIs: {', '.join(sorted(unknown_apis))}. "
+            f"Known: {', '.join(WIRE_APIS)}."
+        )
+    values["apis"] = {api: _endpoint_url(f"{where}.apis.{api}", url) for api, url in apis.items()}
+    for key in _ENDPOINT_TEXT:
+        value = values.get(key)
+        if value is None:
+            continue
+        if not (isinstance(value, str) and value.strip()) or _has_control(value):
+            raise ConfigError(
+                f"{where}.{key} must be a non-empty string with no control character, or null"
+            )
+    key_env = values.get("api_key_env")
+    if key_env is not None and not _ENV_NAME_RE.match(key_env):
+        raise ConfigError(
+            f"{where}.api_key_env must be the name of an environment variable "
+            f"({_ENV_NAME_RULE}), not the key itself"
+        )
+    if key_env is not None and key_env.startswith(_ENGINE_ENV_PREFIX):
+        raise ConfigError(
+            f"{where}.api_key_env may not name {key_env}: {_ENGINE_ENV_PREFIX}* variables "
+            "belong to cairn"
+        )
+    values["models"] = _string_map(f"{where}.models", values.get("models", {}))
+    tokens = values.get("context_tokens")
+    if tokens is not None and (
+        isinstance(tokens, bool) or not isinstance(tokens, int) or tokens <= 0
+    ):
+        raise ConfigError(
+            f"{where}.context_tokens must be a positive integer or null, got {tokens!r}"
+        )
+    cap = values.get("max_profile", "edit")
+    if cap not in PROFILES:
+        raise ConfigError(f"{where}.max_profile must be one of {', '.join(PROFILES)}, got {cap!r}")
+    env = values.get("env", {})
+    if not isinstance(env, dict):
+        raise ConfigError(f"{where}.env must be an object of variables, got {type(env).__name__}")
+    for variable, text in env.items():
+        if not isinstance(variable, str) or not _ENV_NAME_RE.match(variable):
+            raise ConfigError(f"{where}.env name {variable!r} is invalid: {_ENV_NAME_RULE}")
+        if variable.startswith(_ENGINE_ENV_PREFIX):
+            raise ConfigError(
+                f"{where}.env may not set {variable}: {_ENGINE_ENV_PREFIX}* variables belong "
+                "to cairn"
+            )
+        if variable in _PROCESS_ENV:
+            raise ConfigError(
+                f"{where}.env may not set {variable}: a peer that this round starts would "
+                "run without it"
+            )
+        if not isinstance(text, str) or _has_control(text):
+            raise ConfigError(
+                f"{where}.env.{variable} must be a string with no control character, got {text!r}"
+            )
+    values["env"] = dict(env)
+    return EndpointSpec(name=name, **values)
+
+
+def _parse_endpoints(spec: object) -> dict[str, EndpointSpec]:
+    if not isinstance(spec, dict):
+        raise ConfigError(
+            f"invoke.{ENDPOINTS_KEY} must be an object of named endpoints, "
+            f"got {type(spec).__name__}"
+        )
+    endpoints: dict[str, EndpointSpec] = {}
+    for name, value in spec.items():
+        if name.startswith("//"):
+            continue
+        if not NAME_RE.match(name):
+            raise ConfigError(f"invoke.{ENDPOINTS_KEY} name {name!r} is invalid: {NAME_RULE}")
+        endpoints[name] = _parse_endpoint(name, value)
+    return endpoints
+
+
 def _parse_invoke(spec: object) -> InvokePolicy:
     """Parse the optional ``invoke`` block; every omitted peer or field takes its default."""
     if not isinstance(spec, dict):
         raise ConfigError(f"'invoke' must be an object, got {type(spec).__name__}")
     peers = {k: v for k, v in spec.items() if not k.startswith("//")}
+    endpoints = _parse_endpoints(peers.pop(ENDPOINTS_KEY, {}))
     unknown = set(peers) - set(INVOKE_PEERS)
     if unknown:
         raise ConfigError(
             f"invoke has unknown peers: {', '.join(sorted(unknown))}. "
-            f"Allowed peers: {', '.join(INVOKE_PEERS)}.",
+            f"Allowed peers: {', '.join(INVOKE_PEERS)}; model endpoints go under "
+            f"{ENDPOINTS_KEY}.",
             code="CONFIG_UNKNOWN_KEY",
         )
-    return InvokePolicy(**{peer: _parse_peer(peer, value) for peer, value in peers.items()})
+    policies = _default_policies()
+    policies.update({peer: _parse_peer(peer, value) for peer, value in peers.items()})
+    return InvokePolicy(peers=policies, endpoints=endpoints)
 
 
 # ---------------------------------------------------------------------------
@@ -1162,23 +1382,31 @@ def _build(data: dict, config_path: Path, repo_root: Path | None) -> CairnConfig
     )
 
 
+def validate_config(data: object, path: Path) -> CairnConfig:
+    """Validate config ``data`` as if it were the contents of ``path``, without a file.
+    An editor checks the exact data it is about to write."""
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must hold a JSON object, got {type(data).__name__}")
+    return _build(data, path, find_repo_root())
+
+
 def load_config_from(path: Path) -> CairnConfig:
     """Load + validate a config from a specific file - no caching, no path resolution.
 
     Used to validate a freshly written config (``cairn config set``) against the exact
-    file we just edited, independent of which path ``_config_path`` would resolve.
+    file we just edited, independent of which path ``config_path_in_effect`` would resolve.
     """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise ConfigError(f"Failed to read config at {path}: {e}") from e
-    return _build(data, path, find_repo_root())
+    return validate_config(data, path)
 
 
 @lru_cache(maxsize=1)
 def get_config() -> CairnConfig:
     """Load, validate, and cache the configuration (read once per process)."""
-    return load_config_from(_config_path())
+    return load_config_from(config_path_in_effect())
 
 
 __all__ = [
@@ -1188,6 +1416,7 @@ __all__ = [
     "DEFAULT_CRON_SCHEDULE",
     "EMBED_MODES",
     "EMBED_ON_BATTERY",
+    "ENDPOINTS_KEY",
     "ENV_OVERRIDE",
     "EXAMPLE_FILENAME",
     "INVOKE_PEERS",
@@ -1204,6 +1433,7 @@ __all__ = [
     "Collection",
     "ConfigError",
     "DeepRecall",
+    "EndpointSpec",
     "IndexPolicy",
     "InvokePolicy",
     "PeerPolicy",
@@ -1215,6 +1445,7 @@ __all__ = [
     "SyncSchedule",
     "check_profile_args",
     "claude_slug",
+    "config_path_in_effect",
     "example_template_text",
     "expand",
     "expand_home",
@@ -1230,4 +1461,5 @@ __all__ = [
     "routine_paths",
     "state_home",
     "user_config_path",
+    "validate_config",
 ]

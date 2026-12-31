@@ -1,4 +1,4 @@
-"""``cairn invoke``: run Codex, Claude or Antigravity headlessly as a peer agent (plan Part B, Part D).
+"""``cairn invoke``: run Codex, Claude, Antigravity or Pi headlessly as a peer agent (plan Part B, Part D).
 
 One invocation runs one round of one thread in the foreground; the host runs it
 in the background and reads progress with ``cairn invoke status`` (D2), one line per
@@ -15,6 +15,11 @@ Round lifecycle:
    built-in (``review``, ``edit``, ``full``) or a config profile
    (``invoke.<peer>.profiles``: a base plus native ``extra_args``); a resume without
    ``--profile`` reuses the recorded base and args verbatim, never today's config.
+   ``--endpoint`` runs the round on a model endpoint of ``invoke.endpoints`` in place
+   of the peer's own service (:mod:`cairn.endpoints`): the peer must share a wire API
+   with the endpoint, its adapter turns the endpoint into its CLI's flags and
+   environment, cairn checks that the server answers, and the thread stays on that
+   endpoint for every later round.
 2. Take the per-thread lock (D19) without blocking; a second caller gets
    ``busy`` (exit 75) and nothing is spawned. The lock is held until the round,
    including the post-run pipeline, is finalised. A thread whose id is not known
@@ -70,13 +75,28 @@ from .config import (
     BillingPolicy,
     CairnConfig,
     ConfigError,
+    EndpointSpec,
     PeerPolicy,
     check_profile_args,
     get_config,
     resolve_profile,
 )
-from .exchange import ThreadState, billing_text, write_exchange
+from .endpoints import (
+    Redactor,
+    describe_all,
+    key_mark,
+    mismatch,
+    probe,
+    resolve_model,
+    target_for,
+    wire_api,
+)
+from .exchange import ThreadState, billing_text, endpoint_text, invoke_root, write_exchange
 from .harnesses import (
+    ENDPOINT_KEY_ENV,
+    EndpointRoute,
+    EndpointRouter,
+    EndpointTarget,
     Event,
     Harness,
     InvokeRequest,
@@ -106,7 +126,7 @@ from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .multiplexers import PEER_SCRUB_ENV
 from .mutations import invalid_owner_message, valid_owner
-from .registry import BY_NAME, HOST_NAMES
+from .registry import BY_NAME, HARNESS_BY_NAME, HOST_NAMES
 from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
 from .timeutil import now_iso
@@ -167,6 +187,11 @@ SCRUBBED_ENV = (
 )
 DEPTH_ENV = "CAIRN_INVOKE_DEPTH"
 CALLER_ENV = "CAIRN_INVOKE_CALLER"
+# The names of the variables an endpoint round set for its peer (the key, the route's,
+# the endpoint's own ``env``), comma-joined. A peer that starts another peer passes its
+# environment on; the nested round drops these, so it never runs on the endpoint of
+# its caller while its record says the peer's own service.
+ENDPOINT_VARS_ENV = "CAIRN_ENDPOINT_VARS"
 
 PUBLICATION_STEPS = ("exported", "caller_exported", "linked", "exchange_written", "indexed")
 _CALLER_REF = re.compile(rf"^({'|'.join(HOST_NAMES)}):\S+$")
@@ -188,10 +213,6 @@ class UsageError(Exception):
 # ---------------------------------------------------------------------------
 
 
-def invoke_root(config: CairnConfig) -> Path:
-    return config.data_root / "logs" / "invoke"
-
-
 def _nn(number: int) -> str:
     return f"{number:02d}"
 
@@ -207,21 +228,33 @@ def _round_files(run_dir: Path, number: int) -> dict[str, Path]:
     }
 
 
+# The redactor of a round that ran with no endpoint key.
+_NO_KEY = Redactor()
+
 # Round files whose path is only recorded once the file exists.
 _LATE_FILES = ("result_path", "peer_log_path")
 
 
-def _tail(path: Path | None, limit: int = STDERR_TAIL) -> str:
+def _stderr_tail(path: Path | None, redactor: Redactor) -> tuple[str, str]:
+    """The end of a round's stderr, twice: as the peer wrote it (to classify the failure,
+    never to record) and safe for a record. The read takes ``redactor.reach`` bytes more
+    than the limit, and a read that began inside the file drops as many characters
+    again from the safe text: the cut cannot leave the end of a key at its start."""
     if path is None:
-        return ""
+        return "", ""
+    extra = redactor.reach
     try:
         with path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - limit))
-            return handle.read().decode("utf-8", errors="replace")
+            start = max(0, handle.tell() - STDERR_TAIL - extra)
+            handle.seek(start)
+            raw = handle.read().decode("utf-8", errors="replace")
     except OSError:
-        return ""
+        return "", ""
+    safe = redactor.text(raw)
+    if start > 0:
+        safe = safe[extra:]
+    return raw[-STDERR_TAIL:], safe[-STDERR_TAIL:]
 
 
 def _read_text(path: Path | None) -> str:
@@ -319,6 +352,11 @@ class Replay:
             self.last_event = clip(f"{label} {detail}".strip(), 160)
             if event.kind == "thread_started" and event.thread_id:
                 self.thread_id = event.thread_id
+            elif event.kind == "run_started":
+                # The peer started the round's work again (a retry, a compaction): the
+                # verdict and the answer of the run before it no longer stand.
+                self.done = None
+                self.last_message = None
             elif event.kind == "message" and event.text:
                 self.last_message = event.text
                 self.add_progress(f"message: {event.text}")
@@ -366,12 +404,15 @@ class Replay:
         return merged
 
 
-def replay_file(harness: Harness, path: Path) -> Replay:
-    """Re-parse an ``events-NN.jsonl`` tee with the peer's adapter."""
+def replay_file(harness: Harness, path: Path, redactor: Redactor = _NO_KEY) -> Replay:
+    """Re-parse an ``events-NN.jsonl`` tee with the peer's adapter. ``redactor`` takes
+    the endpoint key out of each line before the adapter reads it, so nothing derived
+    from the stream holds it; the tee itself is the peer's own output and is left as
+    written."""
     replay = Replay()
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            replay.feed(harness.parse_event(line))
+            replay.feed(redactor.parse(harness.parse_event, line))
     return replay
 
 
@@ -972,7 +1013,16 @@ def _finish(
             # not): a rejected credential needs a login, a transport failure a retry.
             # A failure that is not about authentication keeps its own error.
             error, retryable = failure
-    answer = _read_text(answer_path).strip()
+    # This is the one place a round's answer and error become records, for a live
+    # runner and for an adopted round. The answer file a peer wrote itself loses the
+    # endpoint key here (or is withheld by a finisher that cannot read the key, and the
+    # round then says so). The error was built from parts that are already safe.
+    redactor = _redactor(round_)
+    if redactor.note:
+        round_["redaction"] = redactor.note
+    written = _read_text(answer_path).strip()
+    answer = redactor.text(written)
+    error = redactor.sweep(error) if error else error
     done = replay.done
     if target is None or not answer:
         # Only Codex writes an answer file (-o); the others end with the answer in
@@ -981,8 +1031,8 @@ def _finish(
         answer = (done.text if done and done.text else None) or replay.last_message or ""
         if outcome == "denied":
             answer = ""
-        if answer:
-            atomic_write(answer_path, answer + "\n")
+    if answer and answer != written:
+        atomic_write(answer_path, answer + "\n")
     harness = get_harness(state.peer)
     reports_files = bool(getattr(harness, "reports_files", False))
     round_.update(
@@ -1016,8 +1066,9 @@ def adopt(config: CairnConfig, state: ThreadState, round_: dict, *, outcome: str
     """
     harness = get_harness(state.peer)
     files = _round_files(state.path.parent if state.path else Path("."), int(round_["round"]))
+    redactor = _redactor(round_)
     try:
-        replay = replay_file(harness, files["events_path"])
+        replay = replay_file(harness, files["events_path"], redactor)
         replay.observed = _soft_denials(harness, _round_log(round_, files))
         derived = stream_outcome(replay) or "aborted"
     except OSError:
@@ -1028,10 +1079,10 @@ def adopt(config: CairnConfig, state: ThreadState, round_: dict, *, outcome: str
         ended = files["events_path"].stat().st_mtime
     except OSError:
         ended = time.time()
-    stderr = _tail(files["stderr_path"])
+    stderr, shown = _stderr_tail(files["stderr_path"], redactor)
     error = None
     if final != "succeeded":
-        error = (replay.done.error if replay.done else None) or stderr.strip() or None
+        error = (replay.done.error if replay.done else None) or shown.strip() or None
         if final == "aborted":
             error = error or "the runner died and the stream has no final event"
         if final == "denied":
@@ -1074,6 +1125,19 @@ class Observation:
     elapsed_s: float | None
     budget_s: int | None
     last_event: str | None
+    # Why the text of the peer is withheld in this view (``Redactor.note``), else None.
+    redaction: str | None
+
+    def progress(self) -> tuple[list[str], int]:
+        """The progress bullets to show and how many older ones were dropped. A finished
+        round's record is authoritative: its finisher held the endpoint key, and this
+        reader might not."""
+        round_ = self.round_ or {}
+        if round_.get("finished_at") and round_.get("progress") is not None:
+            return list(round_["progress"]), int(round_.get("progress_dropped") or 0)
+        if self.replay.progress:
+            return self.replay.progress, self.replay.dropped
+        return list(round_.get("progress") or []), 0
 
 
 def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Observation:
@@ -1089,7 +1153,9 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
     round_ = state.last_round
     if round_ is None:
         health = Health("pending", "none", None, None)
-        return Observation(state, None, health, False, False, Replay(), None, None, None, None)
+        return Observation(
+            state, None, health, False, False, Replay(), None, None, None, None, None
+        )
     runner_alive = identity_alive(round_.get("runner_pid"), round_.get("runner_started"))
     peer_alive = identity_alive(round_.get("peer_pid"), round_.get("peer_started"))
     if settle and not round_.get("finished_at") and not runner_alive and not peer_alive:
@@ -1107,17 +1173,23 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
             finally:
                 lock.release()
     files = _round_files(run_dir, int(round_["round"]))
+    redactor = _redactor(round_)
     try:
-        replay = replay_file(harness, files["events_path"])
+        replay = replay_file(harness, files["events_path"], redactor)
         replay.observed = _soft_denials(harness, _round_log(round_, files))
     except OSError:
         replay = Replay()
     transcript = _transcript(config, harness, state, round_)
+    # A finished round's record is what its finisher wrote, with the key it could read.
+    # This reader's replay comes second there, and first for a round still running.
+    last = (round_.get("last_event"), replay.last_event)
+    if not round_.get("finished_at"):
+        last = last[::-1]
     beat = heartbeat(
         files["events_path"],
         transcript,
         round_.get("heartbeat_at"),
-        replay.last_event or round_.get("last_event"),
+        last[0] or last[1],
     )
     now = time.time()
     health = classify(
@@ -1143,6 +1215,7 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
         elapsed_s=elapsed,
         budget_s=round_.get("timeout_s"),
         last_event=beat.last_event,
+        redaction=round_.get("redaction") if round_.get("finished_at") else redactor.note,
     )
 
 
@@ -1175,7 +1248,7 @@ def health_line(obs: Observation) -> str:
 
 def observation_json(obs: Observation) -> dict:
     round_ = obs.round_ or {}
-    progress = obs.replay.progress or round_.get("progress") or []
+    progress, _dropped = obs.progress()
     return {
         "peer": obs.state.peer,
         "thread_id": obs.state.thread_id,
@@ -1203,6 +1276,8 @@ def observation_json(obs: Observation) -> dict:
         if round_.get("finished_at")
         else obs.replay.refusals(),
         "billing": round_.get("billing"),
+        "endpoint": round_.get("endpoint"),
+        "redaction": obs.redaction,
         "publication": round_.get("publication") or {},
         "events_path": round_.get("events_path"),
         "transcript_path": round_.get("transcript_path"),
@@ -1255,6 +1330,8 @@ def round_result(
         "denied": round_.get("denied") or [],
         "usage": round_.get("usage"),
         "billing": round_.get("billing"),
+        "endpoint": round_.get("endpoint"),
+        "redaction": round_.get("redaction"),
         "indexed": "indexed" in publication,
         "publication": publication,
         "error": round_.get("error"),
@@ -1342,15 +1419,74 @@ def resolve_caller(parent: str | None) -> tuple[str | None, list[str]]:
     return None, ["caller unknown: no single host session detected; pass --parent SOURCE:ID"]
 
 
+def _open_private(path: Path) -> Any:
+    """Open a file for a peer's stream, readable by its owner only: a peer can print a
+    credential, and the stream is kept as the peer wrote it."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab")
+
+
+def _engine_owned(name: str) -> bool:
+    """Whether the engine removes or sets the variable ``name`` for every peer."""
+    return (
+        name in SCRUBBED_ENV
+        or name.endswith("PLUGIN_ROOT")
+        or name in (DEPTH_ENV, CALLER_ENV, ENDPOINT_KEY_ENV, ENDPOINT_VARS_ENV)
+    )
+
+
 def scrubbed_env(depth: int, caller: str | None) -> dict[str, str]:
+    """The environment a peer starts from: the caller's, without its identity hints and
+    without what an endpoint round of the caller set (:data:`ENDPOINT_VARS_ENV`)."""
+    inherited = {name for name in os.environ.get(ENDPOINT_VARS_ENV, "").split(",") if name}
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in SCRUBBED_ENV and not key.endswith("PLUGIN_ROOT")
+        if not _engine_owned(key) and key not in inherited
     }
     env[DEPTH_ENV] = str(depth + 1)
     env[CALLER_ENV] = caller or "unknown"
     return env
+
+
+@dataclass(frozen=True)
+class EndpointBinding:
+    """A round's model endpoint, fully resolved: the config entry, the target for this
+    peer, and the adapter's route to it. A round has one or none, never a part."""
+
+    spec: EndpointSpec
+    target: EndpointTarget
+    route: EndpointRoute
+
+    @property
+    def record(self) -> dict:
+        """What a round keeps of it: the name, the wire API, the URL, and the name of the
+        variable that held the key (so a later reader can still redact). Never the key:
+        for a key, a check value that tells a reader when its variable holds another."""
+        kept = {
+            "name": self.target.name,
+            "api": self.target.api,
+            "url": self.target.url,
+            "key_env": self.spec.api_key_env,
+        }
+        if self.spec.api_key_env:
+            kept["key_check"] = key_mark(self.target.key)
+        return kept
+
+    def apply(self, env: dict[str, str]) -> dict[str, str]:
+        """``env`` with the endpoint's variables, the key and the route's variables,
+        and the list of their names for a nested round to drop."""
+        added = {**self.spec.env, ENDPOINT_KEY_ENV: self.target.key, **self.route.env}
+        return {**env, **added, ENDPOINT_VARS_ENV: ",".join(sorted(added))}
+
+
+def _redactor(round_: dict) -> Redactor:
+    """What this process does about the key of the endpoint a round ran on, for every
+    text it reads back from the peer's output. The round names the key variable and
+    holds a check value of the key, so this works after the endpoint left the config. A
+    process whose variable does not hold that key withholds the text
+    (:class:`cairn.endpoints.Redactor`)."""
+    endpoint = round_.get("endpoint") or {}
+    return Redactor.of(endpoint.get("key_env"), os.environ, endpoint.get("key_check"))
 
 
 def _positive(value: str) -> int:
@@ -1377,6 +1513,12 @@ class Runner:
         self.run_dir: Path
         self.thread_id: str | None = None
         self.billing: BillingPolicy | None = None
+        self.endpoint: EndpointSpec | None = None
+        self.binding: EndpointBinding | None = None
+        # The peer's environment before the round adds to it. Set once in run(); the
+        # endpoint key, the redirect warning and the spawn all read this one, never the
+        # caller's raw environment.
+        self.env: dict[str, str] = {}
 
     # ---- settings -------------------------------------------------------
 
@@ -1399,6 +1541,180 @@ class Runner:
             return None
         route = getattr(self.args, "billing", None)
         return replace(self.policy.billing, route=route) if route else self.policy.billing
+
+    def _endpoint(self, recorded: ThreadState | None) -> EndpointSpec | None:
+        """The model endpoint of this round, or ``None`` for the peer's own service.
+
+        A fresh thread takes ``--endpoint``. A resumed or forked thread stays where it
+        started: its history was written by that model, and sending it to another
+        service is a decision nobody made.
+        """
+        asked = getattr(self.args, "endpoint", None)
+        name = asked
+        if recorded is not None:
+            if asked is not None and asked != recorded.endpoint:
+                home = (
+                    f"endpoint {recorded.endpoint!r}"
+                    if recorded.endpoint
+                    else f"{self.peer}'s own service"
+                )
+                raise UsageError(
+                    f"thread {recorded.thread_id} runs on {home}; a thread stays on the "
+                    "service it started on (omit --endpoint, or start a new thread)"
+                )
+            name = recorded.endpoint
+            ran_on = (recorded.last_round or {}).get("endpoint")
+            if name is None and isinstance(ran_on, dict) and ran_on.get("name"):
+                raise UsageError(
+                    f"the record of thread {recorded.thread_id} names no endpoint, but its "
+                    f"last round ran on {ran_on['name']!r}; it is not continued on another "
+                    "service. Start a new thread"
+                )
+        if name is None:
+            return None
+        spec = self.config.invoke.endpoints.get(name)
+        if spec is None:
+            known = ", ".join(sorted(self.config.invoke.endpoints)) or "none"
+            raise UsageError(
+                f"unknown endpoint {name!r}; configured: {known} "
+                f"(add invoke.endpoints.{name} to the config)"
+            )
+        # Said here, before the model and the profile are looked at: a peer that cannot
+        # use the endpoint at all needs no other message.
+        if wire_api(self.peer, spec) is None:
+            raise UsageError(mismatch(self.peer, spec))
+        if self.args.fast:
+            raise UsageError("--fast is a tier of Codex's own service; drop it with --endpoint")
+        return spec
+
+    def _check_cap(
+        self,
+        endpoint: EndpointSpec,
+        profile: str,
+        base: str,
+        native: tuple[str, ...],
+        profile_args: tuple[str, ...] | None,
+    ) -> None:
+        """Refuse a round whose flags go past what an endpoint round may carry.
+
+        ``--extra`` is refused on every endpoint round: raw native flags can name
+        another provider, model or session, so the round would run elsewhere than its
+        record says, and no profile gives that right. A profile above ``max_profile``
+        is refused. Below ``full`` a round takes a built-in profile only: a native
+        permission flag and a config profile's own args can each widen what the peer
+        may do, and the cap cannot bound what it cannot read.
+        """
+        cap = endpoint.max_profile
+        allowed = ", ".join(PROFILES[: PROFILES.index(cap) + 1])
+        if self.args.extra:
+            raise UsageError(
+                f"--extra is not taken on an endpoint: native flags can send the round to "
+                f"another server than {endpoint.name}. Use --profile ({allowed}) and --model"
+            )
+        if PROFILES.index(base) > PROFILES.index(cap):
+            raise UsageError(
+                f"profile {profile!r} is above max_profile {cap!r} of endpoint "
+                f"{endpoint.name}; choose {allowed}, or raise "
+                f"invoke.endpoints.{endpoint.name}.max_profile"
+            )
+        if cap == PROFILES[-1]:
+            return
+        unbounded = (
+            (" ".join(native), native),
+            (f"the config profile {profile!r} (its extra_args)", profile_args),
+        )
+        for label, given in unbounded:
+            if given:
+                raise UsageError(
+                    f"{label} passes native flags that max_profile {cap!r} of endpoint "
+                    f"{endpoint.name} cannot bound; use a built-in profile ({allowed}) with "
+                    f"no native flags, or raise invoke.endpoints.{endpoint.name}.max_profile "
+                    "to full"
+                )
+
+    def _bind(
+        self,
+        endpoint: EndpointSpec,
+        model: str,
+        effort: str | None,
+        recorded: ThreadState | None,
+    ) -> None:
+        """Resolve ``endpoint`` for this peer, check that its server answers, and ask
+        the adapter for the route to it (``self.binding``)."""
+        try:
+            target = target_for(self.peer, endpoint, model, self.env)
+        except ValueError as exc:
+            raise UsageError(str(exc)) from None
+        self._check_destination(target, recorded)
+        if not self.args.skip_self_check:
+            problem = probe(target.url)
+            if problem:
+                hint = f"; {endpoint.hint}" if endpoint.hint else ""
+                raise UsageError(
+                    f"endpoint {endpoint.name} is not reachable: {problem}{hint}",
+                    code="INVOKE_ENDPOINT_UNREACHABLE",
+                )
+        if not isinstance(self.harness, EndpointRouter):
+            raise RuntimeError(
+                f"the registry row of {self.peer} names endpoint_apis, but its adapter has "
+                "no endpoint_route"
+            )
+        if effort and self.harness.efforts and effort not in self.harness.efforts:
+            raise UsageError(
+                f"effort {effort!r} is not a value {self.peer} takes; supported: "
+                f"{', '.join(self.harness.efforts)}"
+            )
+        try:
+            route = self.harness.endpoint_route(target)
+        except ValueError as exc:
+            raise UsageError(f"endpoint {endpoint.name}: {exc}") from None
+        clash = sorted(name for name in endpoint.env if name in route.env or _engine_owned(name))
+        if clash:
+            raise UsageError(
+                f"invoke.endpoints.{endpoint.name}.env sets {', '.join(clash)}, which cairn "
+                f"or the {self.peer} route to an endpoint sets itself; remove it from env"
+            )
+        self.binding = EndpointBinding(endpoint, target, route)
+
+    def _check_destination(self, target: EndpointTarget, recorded: ThreadState | None) -> None:
+        """Refuse to continue a thread on another server than its last round used, unless
+        ``--endpoint`` names the endpoint again. The config can move an endpoint to a new
+        URL between rounds; the thread's history then goes to a server nobody chose for
+        it, so the move needs one explicit yes."""
+        if recorded is None or not recorded.rounds or getattr(self.args, "endpoint", None):
+            return
+        last = (recorded.last_round or {}).get("endpoint")
+        before = (last.get("api"), last.get("url")) if isinstance(last, dict) else (None, None)
+        if before == (target.api, target.url):
+            return
+        used = f"{before[0]} at {before[1]}" if before[1] else "a server its record does not name"
+        raise UsageError(
+            f"endpoint {target.name} now resolves to {target.api} at {target.url}; the "
+            f"last round of this thread used {used}. Pass --endpoint {target.name} to "
+            "continue it there, or start a new thread"
+        )
+
+    def _warn_redirected(self) -> None:
+        """Warn when a round on the peer's own service starts in an environment that
+        sends its CLI to another server: the round runs there, and its record cannot
+        say so."""
+        if not isinstance(self.harness, EndpointRouter):
+            return
+        found = [name for name in self.harness.redirect_env if self.env.get(name)]
+        if found:
+            self.warnings.append(
+                f"{', '.join(found)} is set in this environment, so {self.peer} may run on "
+                "another server than its own service; this round records no endpoint. "
+                "Use --endpoint to choose and record one"
+            )
+
+    def _resume_command(self, thread_id: str) -> str:
+        """How a person continues the thread. A native resume of a thread on an endpoint
+        would move its history to the peer's own service, so that thread gets the
+        cairn command."""
+        if self.endpoint is not None:
+            return f"cairn invoke {self.peer} --resume {thread_id} --prompt '...'"
+        return " ".join(self.harness.resume(thread_id))
 
     def _resolve_profile(self, name: str) -> tuple[str, tuple[str, ...] | None]:
         """``(base, args)`` for profile ``name`` from today's config; ``args`` is
@@ -1486,10 +1802,28 @@ class Runner:
                 )
         if base not in PROFILES:
             raise UsageError(f"unknown profile {profile!r}; choose {', '.join(PROFILES)}")
+        if self.endpoint is not None:
+            # The peer's default model and effort belong to its own service. An endpoint
+            # round takes --model (a short name or an id), else the id the thread
+            # recorded, as it is, else the endpoint's default.
+            if args.model or recorded is None or not recorded.model:
+                try:
+                    model = resolve_model(self.endpoint, args.model)
+                except ValueError as exc:
+                    raise UsageError(str(exc)) from None
+            else:
+                model = recorded.model
+            if recorded is None:
+                effort = args.effort
+            self._check_cap(self.endpoint, profile, base, native, profile_args)
         if not cwd.is_dir():
             raise UsageError(f"working directory does not exist: {cwd}")
         schema = None
         if args.output_schema:
+            if not HARNESS_BY_NAME[self.peer].output_schema:
+                raise UsageError(
+                    f"{self.peer} takes no --output-schema; ask for the shape in the prompt"
+                )
             schema = Path(args.output_schema).expanduser().resolve()
             if not schema.is_file():
                 raise UsageError(f"--output-schema file not found: {schema}")
@@ -1539,6 +1873,7 @@ class Runner:
         if owner is not None and not valid_owner(owner):
             raise UsageError(invalid_owner_message(owner))
         caller, caller_warnings = resolve_caller(args.parent)
+        self.env = scrubbed_env(depth, caller)
         prompt = _read_prompt(args)
 
         recorded: ThreadState | None = None
@@ -1561,11 +1896,21 @@ class Runner:
                 if caller:
                     caller_warnings = []
         self.warnings += caller_warnings
+        self.endpoint = self._endpoint(recorded)
         settings = self.settings(recorded)
-        if recorded is None and not args.skip_self_check:
-            problems = self.harness.self_check(settings.model, settings.effort, settings.fast)
-            if problems:
-                raise UsageError("self-check failed: " + "; ".join(problems))
+        if self.endpoint is not None:
+            # The model is the endpoint's, so the peer's own catalogue has nothing to
+            # say about it. ``_bind`` checks instead that the server answers and that the
+            # effort is one the adapter's own list holds.
+            if settings.model is None:
+                raise RuntimeError("settings() left an endpoint round with no model")
+            self._bind(self.endpoint, settings.model, settings.effort, recorded)
+        else:
+            if recorded is None and not args.skip_self_check:
+                problems = self.harness.self_check(settings.model, settings.effort, settings.fast)
+                if problems:
+                    raise UsageError("self-check failed: " + "; ".join(problems))
+            self._warn_redirected()
         # The billing check is never skipped: a run on the wrong credits is not recoverable.
         self.billing = self._billing()
         if self.billing is not None:
@@ -1646,6 +1991,7 @@ class Runner:
             caller_session=caller,
             forked_from=recorded.thread_id if recorded is not None else None,
             owner=self.args.owner or (recorded.owner if recorded is not None else None),
+            endpoint=self.endpoint.name if self.endpoint else None,
         )
         state.path = self.run_dir / "thread.json"
         return state, None
@@ -1661,6 +2007,18 @@ class Runner:
     ) -> tuple[dict, int]:
         state, blocked = self._new_state(recorded, settings, caller)
         self.state = state
+        if (
+            recorded is not None
+            and not self.args.fork
+            and len(state.rounds) != len(recorded.rounds)
+        ):
+            # Another round of this thread finished between the checks above and the
+            # lock. The model, the profile and the endpoint's server were all decided
+            # against a record that is no longer the last one.
+            raise UsageError(
+                f"thread {state.thread_id} got another round while this one was starting; "
+                "run the command again"
+            )
         if blocked:
             return self.result(
                 "busy",
@@ -1699,9 +2057,6 @@ class Runner:
             if recorded_args:
                 # codex exec resume takes no --add-dir: record the policy as emitted.
                 recorded_args = split_profile_args(recorded_args)[0]
-        extra = settings.extra
-        if self.args.fork and self.peer == "claude":
-            extra = ("--fork-session", *extra)
         # Codex writes ``-o`` at the end of the run. The target lives outside the run
         # directory, which may be renamed mid-run, and moves to answer-NN.md once the
         # peer has exited (by the runner, or by whoever adopts the round).
@@ -1736,16 +2091,13 @@ class Runner:
             output_schema=settings.output_schema,
             last_message_path=answer_target,
             prompt_via_stdin=via_stdin,
-            extra=extra,
+            extra=settings.extra,
             log_path=log_target,
             profile_args=settings.profile_args,
+            fork=bool(self.args.fork),
+            route_argv=self.binding.route.argv if self.binding else (),
         )
         argv = self.harness.exec_argv(request)
-        if self.args.fork and self.peer == "codex":
-            # ``codex exec fork`` takes exactly the options of ``codex exec resume``.
-            if argv[1:3] != ["exec", "resume"]:
-                raise RuntimeError(f"unexpected codex resume argv: {argv[:3]}")
-            argv[2] = "fork"
         # The round keeps the prompt once, under "prompt"; mask it in the recorded
         # argv whether it rides as a bare argument (codex, claude) or glued to a
         # flag (agy -p=...).
@@ -1785,12 +2137,13 @@ class Runner:
             "answer_target": str(answer_target) if answer_target else None,
             "log_target": str(log_target) if log_target else None,
             "billing": billing,
+            "endpoint": self.binding.record if self.binding else None,
             "permissions": permissions,
             "publication": {"pending": {}},
         }
         state.rounds.append(self.round)
         if state.thread_id:
-            state.resume_command = " ".join(self.harness.resume(state.thread_id))
+            state.resume_command = self._resume_command(state.thread_id)
         self._lookup_caller_doc(state, caller)
         state.save(self.run_dir / "thread.json")
         return self._spawn_and_pump(argv, request, depth, caller)
@@ -1844,8 +2197,8 @@ class Runner:
         process: subprocess.Popen[bytes] | None = None
         try:
             with (
-                files["events_path"].open("ab") as events,
-                files["stderr_path"].open("ab") as stderr,
+                _open_private(files["events_path"]) as events,
+                _open_private(files["stderr_path"]) as stderr,
             ):
                 try:
                     if self.thread_id:
@@ -1856,9 +2209,11 @@ class Runner:
                             file=sys.stderr,
                             flush=True,
                         )
-                    env = scrubbed_env(depth, caller)
+                    env = dict(self.env)
                     if self.billing is not None:
                         env = billing_env(self.billing, env)
+                    if self.binding is not None:
+                        env = self.binding.apply(env)
                     process = subprocess.Popen(
                         argv,
                         cwd=str(request.cwd),
@@ -1922,7 +2277,7 @@ class Runner:
             key: self.round[key] for key in _round_files(pending, number) if key in self.round
         }
         self.state.thread_id = thread_id
-        self.state.resume_command = " ".join(self.harness.resume(thread_id))
+        self.state.resume_command = self._resume_command(thread_id)
         for key, path in _round_files(target, number).items():
             if key not in _LATE_FILES:
                 self.round[key] = str(path)
@@ -1985,8 +2340,12 @@ class Runner:
         outcome: str | None = None
         dirty = False
 
+        redactor = _redactor(self.round)
+
         def handle(line: bytes) -> bool:
-            parsed = self.harness.parse_event(line.decode("utf-8", errors="replace"))
+            parsed = redactor.parse(
+                self.harness.parse_event, line.decode("utf-8", errors="replace")
+            )
             replay.feed(parsed)
             message = False
             for event in parsed:
@@ -2114,7 +2473,7 @@ class Runner:
         duration: float,
     ) -> tuple[dict, int]:
         files = _round_files(self.run_dir, int(self.round["round"]))
-        stderr = _tail(files["stderr_path"])
+        stderr, shown = _stderr_tail(files["stderr_path"], _redactor(self.round))
         done = replay.done
         error: str | None = self.round.get("error")
         # The peer's own log (still at its pre-move path) names the soft denials the
@@ -2129,7 +2488,7 @@ class Runner:
         if outcome == "denied":
             error = denial_text(replay.refusals(), self.round.get("permissions"))
         elif outcome == "failed":
-            error = error or (done.error if done and done.error else None) or stderr.strip()
+            error = error or (done.error if done and done.error else None) or shown.strip()
             if not error:
                 error = f"peer exited with code {rc} and no final event"
         elif outcome == "timeout":
@@ -2184,6 +2543,12 @@ class Runner:
             self.warnings.append(
                 f"{BY_NAME[self.peer].collection} is not configured; the peer session was "
                 "not exported or linked"
+            )
+        if self.peer not in BY_NAME and not self.round.get("caller_session"):
+            self.warnings.append(
+                f"{self.peer} sessions are not exported and no caller is known, so this "
+                "round has no document: the answer is in its run directory only. Pass "
+                "--parent SOURCE:ID to record an exchange document"
             )
         self.state.save()
         if self.state.thread_id:
@@ -2273,6 +2638,8 @@ def _print_status(obs: Observation, as_json: bool) -> None:
     data = observation_json(obs)
     print(f"{obs.state.peer} thread {obs.state.thread_id} round {data['round']}")
     print(health_line(obs))
+    if obs.redaction:
+        print(f"redaction: {obs.redaction}")
     progress = data["progress"]
     if progress:
         print("progress:")
@@ -2309,8 +2676,8 @@ def cmd_status(config: CairnConfig, thread_id: str, follow: bool, as_json: bool)
             if line != last_line:
                 print(line, flush=True)
                 last_line = line
-            dropped = obs.replay.dropped if obs.replay.progress else 0
-            fresh, seen = unseen_progress(observation_json(obs)["progress"], dropped, seen)
+            progress, dropped = obs.progress()
+            fresh, seen = unseen_progress(progress, dropped, seen)
             for item in fresh:
                 print(f"  - {item}", flush=True)
         if obs.health.execution in ("exited", "unknown"):
@@ -2385,11 +2752,23 @@ def cmd_tail(
     replay = (
         Replay()
     )  # the same classification the runner applies, for a stream it has not finalised
+    redactor = _redactor(round_)
+    if redactor.note:
+        notice = f"redaction: {redactor.note}"
+        print(
+            json.dumps({"kind": "notice", "text": notice}, ensure_ascii=False)
+            if as_json
+            else f"NOTICE {notice}",
+            flush=True,
+        )
 
     def emit(line: bytes) -> None:
         nonlocal done
-        for event in harness.parse_event(line.decode("utf-8", errors="replace")):
+        for event in redactor.parse(harness.parse_event, line.decode("utf-8", errors="replace")):
             replay.feed([event])
+            if event.kind == "run_started":
+                done = None
+                continue
             if event.kind == "done":
                 done = event
                 continue
@@ -2642,13 +3021,45 @@ def cmd_list_models(config: CairnConfig, as_json: bool) -> int:
             f"Error: no Codex model cache at {models_cache_path()}; run codex once", file=sys.stderr
         )
         return EXIT_FATAL
-    print(format_models(catalog, config.invoke.codex.model, as_json))
+    print(format_models(catalog, config.invoke.for_peer("codex").model, as_json))
     print(
         "note: claude has no model catalogue; pass any model name it accepts "
         "(efforts: low, medium, high, xhigh, max). antigravity lists its slugs with "
-        "'agy models' (efforts: low, medium, high, xhigh, max)",
+        "'agy models' (efforts: low, medium, high, xhigh, max). pi lists its models with "
+        "'pi --list-models' (efforts: off, minimal, low, medium, high, xhigh, max)",
         file=sys.stderr,
     )
+    return EXIT_OK
+
+
+def cmd_endpoints(config: CairnConfig, as_json: bool, check: bool) -> int:
+    """List the model endpoints: for each, the peers that can run on it (with the wire
+    API and the URL each would use, and whether that URL answers), its default model
+    and its short model names. The skills read the JSON form to turn "use kimi" into a
+    command."""
+    views = describe_all(config.invoke.endpoints, check=check)
+    if as_json:
+        print(json.dumps({"endpoints": views}, ensure_ascii=False))
+        return EXIT_OK
+    if not views:
+        print("no model endpoints configured (invoke.endpoints in the config)")
+        return EXIT_OK
+    for view in views:
+        print(view["name"])
+        if not view["peers"]:
+            print("  peer        none: no peer drives an API it serves")
+        for peer, use in view["peers"].items():
+            state = ""
+            if check:
+                state = "  [answers]" if use["reachable"] else "  [NO ANSWER]"
+            print(f"  peer        {peer} on {use['api']} at {use['url']}{state}")
+        print(f"  model       {view['model'] or '(pass --model)'}")
+        for short, model in sorted(view["models"].items()):
+            print(f"  --model {short} = {model}")
+        print(f"  max_profile {view['max_profile']}")
+        for problem in (view.get("problems") or {}).values():
+            hint = f"; {view['hint']}" if view["hint"] else ""
+            print(f"  problem     {problem}{hint}")
     return EXIT_OK
 
 
@@ -2661,7 +3072,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cairn invoke",
         description=(
-            "Run Codex, Claude or Antigravity headlessly as a peer agent, one round per call."
+            "Run Codex, Claude, Antigravity or Pi headlessly as a peer agent, one round per call."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2695,8 +3106,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fork", action="store_true", help="with --resume: fork into a new thread")
     run.add_argument("--parent", metavar="SOURCE:ID", help="the calling session")
     run.add_argument("--output-schema", metavar="FILE", help="JSON schema for the final answer")
+    run.add_argument(
+        "--endpoint",
+        metavar="NAME",
+        help="run on this model endpoint of invoke.endpoints in place of the peer's own "
+        "service (a fresh thread only; a resumed thread keeps its own). "
+        "'cairn invoke endpoints' lists them",
+    )
     run.add_argument("--allow-nested", action="store_true", help="permit invoke inside a peer")
-    run.add_argument("--skip-self-check", action="store_true", help="skip the model check")
+    run.add_argument(
+        "--skip-self-check",
+        action="store_true",
+        help="skip the model check and the check that a model endpoint answers",
+    )
     run.add_argument("--no-index", action="store_true", help="do not refresh the QMD index")
     run.add_argument("--json", action="store_true", help="print one JSON result line")
     codex = sub.add_parser("codex", parents=[run], help="run codex exec as a peer")
@@ -2727,6 +3149,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="start an accept-edits run even when agy has no command allow rule",
     )
     antigravity.add_argument("--extra", nargs=argparse.REMAINDER, default=[], help="native args")
+    # A peer with no native flag of its own needs no parser here: the registry row is
+    # enough (Pi today).
+    for peer in INVOKE_PEERS:
+        if peer not in sub.choices:
+            plain = sub.add_parser(
+                peer, parents=[run], help=f"run {HARNESS_BY_NAME[peer].label} as a peer"
+            )
+            plain.add_argument("--extra", nargs=argparse.REMAINDER, default=[], help="native args")
     for name, text in (
         ("status", "health, progress and answer of a thread"),
         ("tail", "one line per tool call of a round, until its final event"),
@@ -2746,6 +3176,13 @@ def build_parser() -> argparse.ArgumentParser:
             )
     models = sub.add_parser("list-models", help="the Codex model catalogue")
     models.add_argument("--json", action="store_true")
+    listing = sub.add_parser(
+        "endpoints", help="the model endpoints, the peers that can use each, and its models"
+    )
+    listing.add_argument("--json", action="store_true")
+    listing.add_argument(
+        "--no-check", action="store_true", help="do not ask each server whether it answers"
+    )
     return parser
 
 
@@ -2762,6 +3199,8 @@ def _summary(result: dict, run_dir: Path | None) -> str:
         lines += ["", str(result["last_message"]), ""]
     if isinstance(result.get("billing"), dict):
         lines.append(f"billing: {billing_text(result['billing'])}")
+    if isinstance(result.get("endpoint"), dict):
+        lines.append(f"endpoint: {endpoint_text(result['endpoint'])} model {result.get('model')}")
     files = result.get("files_written")
     if files:
         lines.append(f"files_written: {', '.join(str(f) for f in files)}")
@@ -2799,6 +3238,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_cancel(config, args.thread_id, args.json)
         if args.command == "publish":
             return cmd_publish(config, args.thread_id, args.json)
+        if args.command == "endpoints":
+            return cmd_endpoints(config, args.json, not args.no_check)
         return cmd_list_models(config, args.json)
     except UsageError as exc:
         return errors.fail(
@@ -2836,7 +3277,6 @@ __all__ = [
     "Replay",
     "adopt",
     "drain_publications",
-    "invoke_root",
     "iter_run_dirs",
     "locate",
     "main",

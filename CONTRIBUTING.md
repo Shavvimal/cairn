@@ -97,6 +97,28 @@ A pipe reports the exit status of its last command, so `make check | tail` exits
 the tests fail. `tail` also drops the start of the log, where the first error is. Read
 the whole file, and report the number that `echo` printed.
 
+### Tests never touch the real home
+
+No test reads or writes the home directory of the person or the runner that runs it.
+Two things hold this:
+
+- A fixture takes every per-user directory from `tests.homes.home_env(root)`: `HOME`
+  and the four `XDG_*` directories, all under the test's own temporary directory. It
+  puts them in `os.environ` for code that runs in the test process, and in the `env` of
+  every process it starts. The engine keeps lock files under `HOME` and its receipts,
+  catalogs and stamps under the `XDG_*` directories, so a fixture that sets only some of
+  the five leaves the rest in the real home.
+- `make test` (and so `make check`) runs the suite with the same five variables set to
+  an empty temporary directory, and fails with `tests left files in HOME:` and the paths
+  when a test leaves anything there. CI runs the suite in the runner's own home and
+  checks afterwards that `~/.local/state/cairn` and `~/.cache/cairn` do not exist. A fixture that forgot a variable shows
+  as that error, not as files in a real home. The private-terms list of the hygiene
+  test is the one file read from the real home; `make test` passes its path in
+  `CAIRN_PRIVATE_TERMS`.
+
+A single test run by hand (`python -m unittest tests.test_x`) has only the first of the
+two, so write the fixture first.
+
 ### Recording harness evidence
 
 An acceptance document for a harness (`docs/codex-acceptance.md`) opens with a dated
@@ -184,11 +206,53 @@ Each source is a thin adapter over the shared renderer. Adding one is typically:
 A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 
 1. One `HarnessSpec(...)` row in `src/cairn/registry.py`: its label, its adapter class and
-   what it can do (host, profiles, routines, budget, billing). Every list of harness
-   names derives from the rows.
+   what it can do (host, profiles, routines, budget, billing, hook, output schema, the
+   wire APIs its CLI can be pointed at). Every list of harness names derives from the
+   rows, and so do the peer's policy (`invoke.<peer>` in the config) and its
+   `cairn invoke <peer>` subcommand.
 2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
    `harnesses/base.py`.
-3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
+3. Only when the CLI has a native permission flag of its own to expose: its subparser in
+   `build_parser` of `src/cairn/invoke.py`.
+4. When its CLI can be pointed at another model server: the wire APIs in the row's
+   `endpoint_apis`, most preferred first, and an `endpoint_route` method and a
+   `redirect_env` tuple on the adapter (the `EndpointRouter` protocol). See "Model
+   endpoints" below.
+
+## Model endpoints
+
+A peer can run on a model endpoint (`cairn invoke <peer> --endpoint <name>`) in place of
+its own service. The design is in `docs/model-endpoints-spec.md`. Five rules keep it open
+for a new provider and a new harness:
+
+- An endpoint is data (`EndpointSpec`, from `invoke.endpoints` in the config). It lists
+  the wire APIs its server speaks and names no harness. A new provider or model is a
+  config entry and no code.
+- A harness row lists the wire APIs its CLI can drive and names no endpoint.
+  `src/cairn/endpoints.py` is the only module that joins the two: it picks the API they
+  share and builds an `EndpointTarget`. Do not test a peer name or an endpoint name
+  anywhere else.
+- An adapter turns the target into its own flags and variables in `endpoint_route`. It
+  reads no config and no environment there, puts the key in no argv (the runner sets
+  `CAIRN_ENDPOINT_KEY` for the peer), and writes nothing to the CLI's own configuration.
+  It raises `ValueError` for a wire API outside its row. Its `exec_argv` puts
+  `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
+- The runner tests no peer name for an endpoint. What a round may not do on an endpoint
+  (the profile cap, the thread's server, the environment) is checked once, in the runner,
+  for every harness.
+- An adapter never holds the endpoint key. `Redactor` in `src/cairn/endpoints.py` takes
+  the key out of each stream line before `parse_event` reads it, calls the adapter once
+  for each line, and withholds the text in a process that does not hold the round's key. Every text of a peer that becomes a
+  record or an output goes through it (`Redactor.parse`, `replay_file`, `_stderr_tail`,
+  `_finish`). Do not parse a stream line for a record in any other way, and do not add
+  key handling to an adapter.
+
+`tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
+that names an unknown wire API, one its adapter cannot route, an argv that leaves the
+route out, or a peer with no policy or subcommand, and `TestRoutes` fails when a route
+puts the key in an argv or an adapter routes an API outside its row. `TestRedactor` fails
+when a part of the key reaches an event's text through a cut or an escape of an adapter. A new wire API is a name in `WIRE_APIS` of
+`src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
 
 ## Adding a multiplexer
 

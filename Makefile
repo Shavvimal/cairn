@@ -20,8 +20,22 @@ format:
 typecheck:
 	uv run mypy
 
+# The tests never touch the developer's home. The suite runs with HOME and the XDG
+# directories set to an empty temporary directory, and it fails when a test leaves
+# anything there. So a fixture that forgets to point HOME at its own temp root shows as
+# an error here, not as files in a real home. The one file read from the real home is
+# the private-terms list of the hygiene test, passed by path.
 test:
-	uv run python -m unittest discover -s tests
+	@terms="$${XDG_CONFIG_HOME:-$$HOME/.config}/cairn/private-terms"; \
+	home="$$(mktemp -d)"; \
+	uv run env -u CAIRN_CONFIG -u CODEX_HOME -u CLAUDE_CONFIG_DIR \
+		HOME="$$home" XDG_CONFIG_HOME="$$home/.config" XDG_STATE_HOME="$$home/.local/state" \
+		XDG_CACHE_HOME="$$home/.cache" XDG_DATA_HOME="$$home/.local/share" \
+		CAIRN_PRIVATE_TERMS="$$terms" \
+		python -m unittest discover -s tests; code=$$?; \
+	left="$$(find "$$home" -mindepth 1 | head -20)"; rm -rf "$$home"; \
+	if [ -n "$$left" ]; then echo "tests left files in HOME:" >&2; echo "$$left" >&2; exit 1; fi; \
+	exit $$code
 
 check: lint typecheck test
 

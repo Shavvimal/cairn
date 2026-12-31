@@ -225,7 +225,7 @@ def claude_rows(config: CairnConfig, session_id: str) -> list[Row]:
     parent = find_session_jsonl(store, session_id)
     if parent is None:
         return []
-    policy = config.invoke.claude
+    policy = config.invoke.for_peer("claude")
     notes = task_notifications(parent)
     parent_mtime = parent.stat().st_mtime
     now = time.time()
@@ -356,7 +356,7 @@ def codex_rows(config: CairnConfig, thread_id: str) -> list[Row]:
     if not store.is_dir():
         return []
     lineage = rollout_lineage(store)
-    policy = config.invoke.codex
+    policy = config.invoke.for_peer("codex")
     now = time.time()
     # A resumed child thread spans several rollout files: one row per thread.
     threads: dict[str, list[Path]] = {}

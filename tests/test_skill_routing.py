@@ -50,6 +50,7 @@ DECLARED_OVERLAPS: frozenset[tuple[str, str]] = frozenset(
         ("cairn", "recall"),
         ("invoke-claude", "invoke-codex"),
         ("invoke-antigravity", "invoke-codex"),
+        ("invoke-codex", "invoke-model"),
         ("recall", "search"),
     }
 )

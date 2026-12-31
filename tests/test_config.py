@@ -36,12 +36,12 @@ class TestConfigPrecedence(unittest.TestCase):
             p = Path(d) / "my.json"
             p.write_text("{}", encoding="utf-8")
             os.environ["CAIRN_CONFIG"] = str(p)
-            self.assertEqual(config._config_path(), p)
+            self.assertEqual(config.config_path_in_effect(), p)
 
     def test_env_override_missing_raises(self):
         os.environ["CAIRN_CONFIG"] = "/nonexistent/cairn-xyz.json"
         with self.assertRaises(config.ConfigError):
-            config._config_path()
+            config.config_path_in_effect()
 
     def test_missing_config_carries_code(self):
         with tempfile.TemporaryDirectory() as d:
@@ -51,7 +51,7 @@ class TestConfigPrecedence(unittest.TestCase):
                 mock.patch.object(config, "find_repo_root", return_value=None),
                 self.assertRaises(config.ConfigError) as caught,
             ):
-                config._config_path()
+                config.config_path_in_effect()
         self.assertEqual(caught.exception.code, "CONFIG_NOT_FOUND")
         self.assertTrue(str(caught.exception).startswith("No cairn config found"))
 
@@ -103,7 +103,7 @@ class TestConfigPrecedence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.environ["CAIRN_CONFIG"] = str(Path(d) / "none.json")
             with self.assertRaises(config.ConfigError) as caught:
-                config._config_path()
+                config.config_path_in_effect()
         self.assertEqual(caught.exception.code, "CONFIG_NOT_FOUND")
         self.assertIn("is set but no such file exists", str(caught.exception))
 
@@ -123,7 +123,7 @@ class TestConfigPrecedence(unittest.TestCase):
             target.parent.mkdir(parents=True)
             target.write_text("{}", encoding="utf-8")
             self.assertEqual(config.user_config_path(), target)
-            self.assertEqual(config._config_path(), target)
+            self.assertEqual(config.config_path_in_effect(), target)
 
 
 class TestScheduleAndRecallBlocks(unittest.TestCase):

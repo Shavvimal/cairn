@@ -57,6 +57,12 @@ SOURCES = (
 BY_NAME = {source.source: source for source in SOURCES}
 
 
+# The wire protocols a model server can speak and a harness can drive. A model endpoint
+# (``invoke.endpoints``) lists the ones it serves, a harness row the ones its CLI can be
+# pointed at; a harness can run on an endpoint when the two lists share one.
+WIRE_APIS = ("anthropic-messages", "openai-responses", "openai-chat")
+
+
 @dataclass(frozen=True)
 class HarnessSpec:
     """One agent CLI that cairn works with. A host runs cairn's skills and hooks, so a
@@ -76,6 +82,12 @@ class HarnessSpec:
     routines: bool = False  # can run a routine
     budget: bool = False  # reports a cost, so a routine can cap its spend per day
     billing: bool = False  # has a billing route to choose
+    hook: bool = False  # sends cairn a session-end event (cairn hook, cairn doctor --harness)
+    output_schema: bool = False  # takes a JSON schema for the final answer (--output-schema)
+    # The wire APIs (:data:`WIRE_APIS`) its CLI can be pointed at, most preferred first.
+    # Empty: the CLI has no setting for another model server. A harness that names one
+    # has an ``endpoint_route`` method (:class:`cairn.harnesses.EndpointRouter`).
+    endpoint_apis: tuple[str, ...] = ()
 
 
 HARNESSES = (
@@ -89,6 +101,9 @@ HARNESSES = (
         profiles=True,
         routines=True,
         budget=True,
+        hook=True,
+        output_schema=True,
+        endpoint_apis=("anthropic-messages",),
     ),
     HarnessSpec(
         "codex",
@@ -99,6 +114,9 @@ HARNESSES = (
         skills=("$recall", "$search"),
         profiles=True,
         routines=True,
+        hook=True,
+        output_schema=True,
+        endpoint_apis=("openai-responses",),
     ),
     HarnessSpec(
         "antigravity",
@@ -106,9 +124,19 @@ HARNESSES = (
         "cairn.harnesses.antigravity:Antigravity",
         invoke_rank=3,
         billing=True,
+        hook=True,
+        output_schema=True,
+    ),
+    HarnessSpec(
+        "pi",
+        "Pi",
+        "cairn.harnesses.pi:Pi",
+        invoke_rank=4,
+        endpoint_apis=("openai-chat", "openai-responses", "anthropic-messages"),
     ),
 )
 HARNESS_BY_NAME = {harness.name: harness for harness in HARNESSES}
 HARNESS_NAMES = tuple(HARNESS_BY_NAME)
 HOST_NAMES = tuple(harness.name for harness in HARNESSES if harness.host)
+HOOK_NAMES = tuple(harness.name for harness in HARNESSES if harness.hook)
 SOURCE_COLLECTIONS = {source.source: source.collection for source in SOURCES}

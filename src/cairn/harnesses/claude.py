@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -5,7 +7,15 @@ from datetime import datetime
 from pathlib import Path
 
 from ..jsonl import find_session_jsonl
-from .base import Event, InvokeRequest, SessionEvent, clip, decode_event
+from .base import (
+    EndpointRoute,
+    EndpointTarget,
+    Event,
+    InvokeRequest,
+    SessionEvent,
+    clip,
+    decode_event,
+)
 
 # Shared profile -> Claude permission flags. These are tool-permission guarantees
 # only, not an OS sandbox: Claude's own sandbox settings govern process isolation.
@@ -59,6 +69,33 @@ PROFILE_FULL_ONLY_FLAGS = frozenset(
 _TOOL_LIST_FLAGS = ("--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools")
 _DISALLOWED_FLAGS = ("--disallowedTools", "--disallowed-tools")
 _PAIRED_FLAGS = ("--permission-mode", *_TOOL_LIST_FLAGS)
+
+# Model endpoints (``invoke.endpoints``): the variables that send Claude Code to another
+# server that speaks the Anthropic Messages API. The set follows Ollama's own launcher
+# (``ollama/ollama cmd/launch/claude.go``, read 2026-12-31) and ran live on Claude Code
+# 2.1.358 against Ollama 0.40.26 that day.
+# Other providers a shell or a settings file may have switched on: an empty value
+# switches each off for this run.
+ENDPOINT_PROVIDER_SWITCHES: tuple[str, ...] = (
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_GATEWAY",
+)
+# Claude Code asks for a model per tier (a small one for titles and summaries, one for
+# subagents). The endpoint serves none of Anthropic's, so every tier gets the round's.
+# The names are those the 2.1.358 binary reads.
+ENDPOINT_MODEL_TIERS: tuple[str, ...] = (
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+)
 
 # Inside the Codex macOS sandbox ``claude -p`` cannot read its login keychain and
 # reports one of these. The runner matches them in stderr or the result text.
@@ -234,6 +271,8 @@ class Claude:
     executable = "claude"
     manifest_paths: tuple[str, ...] = (".claude-plugin/plugin.json",)
     update_command = "/plugin update cairn@cairn, then /reload-plugins"
+    redirect_env: tuple[str, ...] = ("ANTHROPIC_BASE_URL",)
+    efforts: tuple[str, ...] = CLAUDE_EFFORTS
 
     def decode(self, payload: object) -> SessionEvent:
         return decode_event(self.name, payload)
@@ -277,7 +316,8 @@ class Claude:
         return _with_mode(merge_profile_args(base, profile_args), native)
 
     def exec_argv(self, request: InvokeRequest) -> list[str]:
-        """The ``claude -p`` argv: ``--session-id`` for a fresh run, ``--resume`` otherwise.
+        """The ``claude -p`` argv: ``--session-id`` for a fresh run, ``--resume`` otherwise
+        (with ``--fork-session`` for a fork).
 
         A resume re-sends the permission flags, because ``claude -p`` does not keep
         them with the session.
@@ -303,6 +343,8 @@ class Claude:
             argv += ["--effort", request.effort]
         if request.output_schema is not None:
             argv += ["--json-schema", request.output_schema.read_text(encoding="utf-8")]
+        if request.fork:
+            argv += ["--fork-session"]
         argv += request.extra
         if not request.prompt_via_stdin:
             # ``--disallowedTools`` (and any variadic flag in ``extra``) would swallow a
@@ -372,6 +414,36 @@ class Claude:
         if fast:
             problems.append("fast mode is Codex-only")
         return problems
+
+    def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
+        """The environment that sends ``claude -p`` to ``target`` and nowhere else.
+
+        ``CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`` keeps a base URL or a credential in a
+        Claude settings file from replacing the route. Headers the shell adds to every
+        Anthropic request (``ANTHROPIC_CUSTOM_HEADERS``, a gateway token for example) are
+        cleared: they were written for another server. The claude.ai connectors and
+        error reports stay off: neither belongs in a run on another party's model. The
+        attribution header changes with each request, which defeats the prompt cache
+        of a local server. Claude Code assumes its own context window for a model name
+        it does not know, so the endpoint's ``context_tokens`` replaces that.
+        """
+        if target.api != "anthropic-messages":
+            raise ValueError(f"claude speaks anthropic-messages, not {target.api}")
+        env = {
+            "ANTHROPIC_BASE_URL": target.url,
+            "ANTHROPIC_AUTH_TOKEN": target.key,
+            "ANTHROPIC_API_KEY": "",
+            "ANTHROPIC_CUSTOM_HEADERS": "",
+            "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+            **dict.fromkeys(ENDPOINT_PROVIDER_SWITCHES, ""),
+            **dict.fromkeys(ENDPOINT_MODEL_TIERS, target.model),
+            "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+            "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+            "DISABLE_ERROR_REPORTING": "1",
+        }
+        if target.context_tokens:
+            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(target.context_tokens)
+        return EndpointRoute(env=env)
 
 
 def keychain_failure(text: str) -> bool:

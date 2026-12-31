@@ -92,7 +92,7 @@ _ENTRIES = (
         ("cairn", "config", "path"),
         1,
         False,
-        ("src/cairn/config.py:_config_path",),
+        ("src/cairn/config.py:config_path_in_effect",),
         "stderr code line; --json failure object; doctor [CODE] suffix",
         _CONFIG_EXITS,
     ),
@@ -575,6 +575,19 @@ _ENTRIES = (
         2,
         False,
         ("src/cairn/invoke.py:run",),
+        "stderr code line; --json failure object",
+    ),
+    ErrorCode(
+        "INVOKE_ENDPOINT_UNREACHABLE",
+        "No server answers at the address of the model endpoint (--endpoint).",
+        "A peer started against a server that is off retries for minutes, then fails "
+        "with an error that names neither the endpoint nor the fix.",
+        "Start the server or open the tunnel (the message carries the endpoint's hint), "
+        "then run the command again.",
+        ("cairn", "doctor"),
+        2,
+        False,
+        ("src/cairn/invoke.py:_bind",),
         "stderr code line; --json failure object",
     ),
     ErrorCode(

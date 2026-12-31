@@ -300,7 +300,7 @@ class TestProfileParsing(unittest.TestCase):
         self.assertEqual(str(caught.exception), message)
 
     def test_profiles_parse(self):
-        policy = _build(invoke=SCHEDULED).invoke.claude
+        policy = _build(invoke=SCHEDULED).invoke.for_peer("claude")
         self.assertEqual(
             policy.profiles["scheduled"],
             config.ProfileSpec(
@@ -321,7 +321,7 @@ class TestProfileParsing(unittest.TestCase):
             "unknown profile 'nightly' for claude; choose review, edit, full, scheduled",
         )
         empty = _build(invoke={"codex": {"profiles": {"plain": {"base": "edit"}}}})
-        self.assertEqual(empty.invoke.codex.profiles["plain"].extra_args, ())
+        self.assertEqual(empty.invoke.for_peer("codex").profiles["plain"].extra_args, ())
 
     def test_profiles_parse_and_shadow_rejected(self):
         self.assertConfigError(
@@ -376,7 +376,7 @@ class TestProfileParsing(unittest.TestCase):
 
     def test_peer_profile_may_name_config_profile(self):
         invoke = {"claude": {**SCHEDULED["claude"], "profile": "scheduled"}}
-        self.assertEqual(_build(invoke=invoke).invoke.claude.profile, "scheduled")
+        self.assertEqual(_build(invoke=invoke).invoke.for_peer("claude").profile, "scheduled")
         self.assertConfigError(
             "invoke.claude.profile must be one of review, edit, full, scheduled, got 'nightly'",
             {"claude": {**SCHEDULED["claude"], "profile": "nightly"}},
