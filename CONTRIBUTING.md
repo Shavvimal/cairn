@@ -97,6 +97,28 @@ A pipe reports the exit status of its last command, so `make check | tail` exits
 the tests fail. `tail` also drops the start of the log, where the first error is. Read
 the whole file, and report the number that `echo` printed.
 
+### Tests never touch the real home
+
+No test reads or writes the home directory of the person or the runner that runs it.
+Two things hold this:
+
+- A fixture takes every per-user directory from `tests.homes.home_env(root)`: `HOME`
+  and the four `XDG_*` directories, all under the test's own temporary directory. It
+  puts them in `os.environ` for code that runs in the test process, and in the `env` of
+  every process it starts. The engine keeps lock files under `HOME` and its receipts,
+  catalogs and stamps under the `XDG_*` directories, so a fixture that sets only some of
+  the five leaves the rest in the real home.
+- `make test` (and so `make check`) runs the suite with the same five variables set to
+  an empty temporary directory, and fails with `tests left files in HOME:` and the paths
+  when a test leaves anything there. CI runs the suite in the runner's own home and
+  checks afterwards that `~/.local/state/cairn` and `~/.cache/cairn` do not exist. A fixture that forgot a variable shows
+  as that error, not as files in a real home. The private-terms list of the hygiene
+  test is the one file read from the real home; `make test` passes its path in
+  `CAIRN_PRIVATE_TERMS`.
+
+A single test run by hand (`python -m unittest tests.test_x`) has only the first of the
+two, so write the fixture first.
+
 ### Recording harness evidence
 
 An acceptance document for a harness (`docs/codex-acceptance.md`) opens with a dated

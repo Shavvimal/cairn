@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cairn config show --json`: `invoke` has two more keys, `pi` (the peer's defaults) and
   `endpoints` (the endpoints by name).
 - `--output-schema` is refused for a harness that cannot pass a schema on (Pi).
+- For contributors: `make test` runs the suite with `HOME` and the `XDG_*` directories
+  set to an empty temporary directory, and fails when a test leaves a file there. Three
+  fixtures that left a per-user directory pointing at the real home are fixed
+  (`tests/homes.py` gives a fixture all five variables).
 - `cairn invoke status` shows the recorded progress of a finished round, where it
   read the stream again. The result line and `cairn invoke status --json` have one more
   key, `redaction` (null unless text was withheld on an endpoint round).

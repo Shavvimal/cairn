@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from cairn import admin, config, instructions
+from tests.homes import home_env
 from tests.test_shared_store import StoreFixture
 
 
@@ -24,16 +25,20 @@ def _capture(fn, *args) -> tuple[int, str]:
 
 
 class _ConfigFixture(unittest.TestCase):
-    """Fresh XDG_CONFIG_HOME with an initialised config (claude+codex enabled)."""
+    """Fresh per-user directories (``tests.homes.home_env``) with an initialised config
+    (claude+codex enabled). HOME is one of them: a config edit takes a lock under the
+    home, and no test may leave a file in the real one."""
 
     def setUp(self):
         self._tmp = TemporaryDirectory()
         # The developer's shell may route agy to GCP; the billing checks must not see it.
         scrubbed = ("AGY_ADC_AUTH", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION")
-        self._prev = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "CAIRN_CONFIG", *scrubbed)}
+        # The config home stays the temp root itself: tests name files beside the config.
+        homes = {**home_env(Path(self._tmp.name)), "XDG_CONFIG_HOME": self._tmp.name}
+        self._prev = {k: os.environ.get(k) for k in ("CAIRN_CONFIG", *homes, *scrubbed)}
         for key in ("CAIRN_CONFIG", *scrubbed):
             os.environ.pop(key, None)
-        os.environ["XDG_CONFIG_HOME"] = self._tmp.name
+        os.environ.update(homes)
         config.get_config.cache_clear()
         admin._config_init(data_root="/tmp/ctx", enable=["claude", "codex"])
         config.get_config.cache_clear()

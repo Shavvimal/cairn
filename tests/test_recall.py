@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from cairn import config, recall
 from cairn.timeutil import parse_date_range
+from tests.homes import home_env
 
 
 class TestParseDateRange(unittest.TestCase):
@@ -92,15 +93,7 @@ class _RecallFixture(unittest.TestCase):
         )
         # HOME and the XDG homes go under the temp root too: catalogs and lock files
         # (in this process and in the export subprocess) must not land in the real home.
-        env = patch.dict(
-            os.environ,
-            {
-                "CAIRN_CONFIG": str(cfg_path),
-                "HOME": str(root / "home"),
-                "XDG_CACHE_HOME": str(root / "cache"),
-                "XDG_CONFIG_HOME": str(root / "xdg"),
-            },
-        )
+        env = patch.dict(os.environ, {**home_env(root), "CAIRN_CONFIG": str(cfg_path)})
         env.start()
         self.addCleanup(env.stop)
         self.addCleanup(config.get_config.cache_clear)
