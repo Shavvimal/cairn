@@ -87,6 +87,7 @@ peer agents (one foreground round per call; run it in the background):
   cairn invoke list-models [--json]                     the Codex model catalogue
   cairn invoke matrix [--json] [--tui]                  each harness on each model endpoint, with its state
   cairn invoke discover URL [--name NAME] [--json]      the wire APIs and models a server offers
+  cairn invoke deny-secrets [--peer NAME] [--dry-run]   keep each peer away from ~/.ssh and dotenv files
 
 agents (peer runs and subagents of a session):
   cairn agents list [--session SOURCE:ID] [--all] [--json] [--watch]

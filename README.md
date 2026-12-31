@@ -73,6 +73,7 @@ cairn sits beside the harnesses, not inside one of them. It does three jobs.
 | Keep a decision past the session that made it | Decision rows with a review date | `cairn recall decisions --overdue` |
 | Trust a summary that an agent wrote | A daily digest in which each line cites its source frame, and a checker for the citations | `cairn recall verify journal.md --digest DIR` |
 | Run an agent every morning | A scheduled peer run with a validation gate | `cairn routine install example-daily` |
+| Keep each agent away from your SSH keys and dotenv files | Deny rules in the settings of each peer's own CLI, written once per machine | `cairn invoke deny-secrets` |
 | Own your data | Plain markdown files that `grep` and `git` can read | `cairn config show` |
 
 ## Quick example
@@ -344,6 +345,7 @@ Updates, removal, hook trust in Codex and the development checkout:
 | `cairn invoke <peer>` | Run Codex, Claude Code, Antigravity or Pi as a peer | `cairn invoke pi --prompt "…"` | [invoke](docs/guides/invoke.md) |
 | `cairn invoke status`, `tail`, `wait`, `cancel` | Follow or stop a running round | `cairn invoke wait THREAD_ID --json` | [invoke](docs/guides/invoke.md) |
 | `cairn invoke endpoints`, `matrix`, `discover` | Model endpoints and what runs on each | `cairn invoke matrix --tui` | [invoke](docs/guides/invoke.md) |
+| `cairn invoke deny-secrets` | Deny `~/.ssh` and dotenv files in each peer's own settings | `cairn invoke deny-secrets --dry-run` | [invoke](docs/guides/invoke.md) |
 | `cairn agents` | Peer runs and subagents of a session, with health | `cairn agents list` | [invoke](docs/guides/invoke.md) |
 | `cairn routine` | Scheduled peer runs | `cairn routine status example-daily` | [routines](docs/guides/routines.md) |
 | `cairn sync`, `embed`, `cron`, `hook` | Keep the store and the index fresh | `cairn sync --light` | [configuration](docs/guides/configuration.md) |
@@ -454,6 +456,9 @@ The full list is in [docs/error-codes.md](docs/error-codes.md).
 - **macOS first.** Development and the live checks run on macOS. On Linux the sync jobs use
   crontab, and that path has no live record. Routines schedule with launchd only. Windows
   is not supported.
+- **The secret rules differ in strength.** `cairn invoke deny-secrets` gives Codex a sandbox
+  profile. For Claude Code and `agy` it writes tool-permission rules, and a shell command
+  that the CLI may run can still read the files. For Pi it is a best-effort gate.
 - **One person, one machine.** No sync between machines, no team memory, no server.
 - **Forget does not erase.** `forget` withdraws a decision row from recall. The text stays
   in the session document until you edit the file.

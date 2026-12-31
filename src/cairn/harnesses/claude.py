@@ -25,6 +25,18 @@ PERMISSIONS_BY_PROFILE: dict[str, tuple[str, ...]] = {
     "full": ("--permission-mode", "bypassPermissions"),
 }
 CLAUDE_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+# Deny rules that keep Claude's file tools away from SSH keys and dotenv files, for the
+# user settings file. ``~/`` anchors at the home directory and ``//`` at the filesystem
+# root, so each rule holds in every project (code.claude.com/docs/en/permissions, "How
+# path patterns match", read 2026-12-31). ``.env.*`` also covers ``.env.example``.
+SECRET_DENY_RULES: tuple[str, ...] = (
+    "Read(~/.ssh/**)",
+    "Edit(~/.ssh/**)",
+    "Read(//**/.env)",
+    "Read(//**/.env.*)",
+    "Edit(//**/.env)",
+    "Edit(//**/.env.*)",
+)
 
 # Config-profile ``extra_args`` rules (docs/routine-spec.md section 4.3). Flags checked
 # against ``claude --help`` 2.1.312.
@@ -114,6 +126,11 @@ def claude_home() -> Path:
     """
     home = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(home).expanduser() if home else Path.home() / ".claude"
+
+
+def user_settings_path() -> Path:
+    """The user settings file, which every Claude Code session of this user loads."""
+    return claude_home() / "settings.json"
 
 
 # Claude Code names a project directory after the working directory: every character

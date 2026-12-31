@@ -109,7 +109,7 @@ Configure with `cairn hook install --harness claude|codex|antigravity`. The Anti
 installer writes one named hook (`cairn`) into the global `~/.gemini/config/hooks.json`,
 shared by the agy CLI, the IDE and the Antigravity 2.0 app; `--grant-commands` also writes
 the allow rules (read-only and test shell commands) and deny rules (cloud, database, network,
-interpreters, history-moving git, dotenv files) a headless run needs into agy's
+interpreters, history-moving git, dotenv files, the SSH directory) a headless run needs into agy's
 `settings.json`, printing every rule it adds. The Codex installer inspects
 actual hook discovery. Codex 0.160.0/0.163.0 currently expose portable skills/onboarding
 but omit portable hooks; Cairn installs a narrowly owned user hook as a fallback. If a

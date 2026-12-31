@@ -37,13 +37,13 @@ from cairn.harnesses.antigravity import (
     command_segments,
     command_verdict,
     default_deny_rules,
-    grant_rules,
     is_denial,
     needs_shell_rules,
     observe_billing,
     permission_rules,
     read_verdict,
     resolved_project,
+    secret_deny_rules,
     shell_rules_present,
     suggested_prefix,
     tool_name,
@@ -58,6 +58,7 @@ from cairn.harnesses.codex_models import (
     format_models,
     load_codex_model_catalog,
 )
+from cairn.harnesses.permission_file import grant_rules
 from cairn.mutations import LINK_ROLES, add_link, set_owner
 from tests.test_shared_store import StoreFixture
 
@@ -1284,12 +1285,14 @@ class TestAntigravityPermissions(unittest.TestCase):
             self.assertEqual(allow, ["command(python)", "command(rg)"])
             self.assertEqual(deny[0], "command(aws)")
             self.assertNotIn("command(python)", deny)
-            self.assertEqual(len(deny), 1 + len(DENY_COMMANDS) - 2 + len(DENY_FILES))
+            self.assertEqual(len(deny), 1 + len(DENY_COMMANDS) - 2 + len(secret_deny_rules()))
             again = grant_rules(path, ["command(rg)"], default_deny_rules())
             self.assertEqual((again["added_allow"], again["added_deny"]), ([], []))
             self.assertEqual(again["skipped_deny"], ["command(python)"])
             self.assertEqual(default_deny_rules()[0], "command(supabase)")
             self.assertIn("read_file(.env)", default_deny_rules())
+            self.assertIn(f"read_file({Path.home() / '.ssh'})", default_deny_rules())
+            self.assertIn(f"write_file({Path.home() / '.ssh'})", default_deny_rules())
 
     def test_verdicts_mirror_agy_matching(self):
         allow = ["command(rg)", "command(git log)", "command(regex:sed -n .*)", "read_file(src/)"]

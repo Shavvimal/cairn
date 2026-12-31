@@ -434,6 +434,81 @@ class TestHookExport(SubagentFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn("subagent agent-bad", result.stderr)
 
+    def name_earlier_sessions(self):
+        """Append what Claude Code writes into a transcript that continues an earlier
+        session: a ``derived-from`` record, and a copied turn with ``forkedFrom``."""
+        derived = {
+            "type": "derived-from",
+            "v": 1,
+            "sessionId": PARENT,
+            "sessions": [
+                {"type": "claude_code_session", "id": "earlier-compacted", "via": "compact"},
+                {"type": "claude_code_session", "id": "earlier-compacted", "via": "fork"},
+            ],
+        }
+        copied = _user(
+            "A turn copied from the earlier session",
+            "2026-03-28T09:59:00Z",
+            sessionId=PARENT,
+            cwd=self.cwd,
+            forkedFrom={"sessionId": "earlier-forked", "messageUuid": "u-1"},
+        )
+        with self.parent_jsonl.open("a") as handle:
+            handle.write(json.dumps(derived) + "\n" + json.dumps(copied) + "\n")
+
+    def test_a_child_inherited_from_an_earlier_session_is_exported(self):
+        """A conversation that is resumed, forked or compacted gets a new session id.
+        Claude Code copies the subagent transcripts of the earlier session into the new
+        folder, and they keep the earlier id. The new transcript names that session, so
+        such a child is part of this family, and its document says where it ran."""
+        self.name_earlier_sessions()
+        self.write_child("c1", meta={}, session_id="earlier-compacted")
+        self.write_child("f1", meta={}, session_id="earlier-forked")
+        result = self.hook("--session-id", PARENT, "--transcript", str(self.parent_jsonl))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for agent_id, ran_in in (("c1", "earlier-compacted"), ("f1", "earlier-forked")):
+            with self.subTest(agent_id):
+                head = self.fm(self.child_doc(agent_id))
+                self.assertEqual(head["parent_session_id"], PARENT)
+                self.assertEqual(head["origin_session_id"], ran_in)
+                self.assertIn(f"agent-{agent_id}.md", self.parent_doc().read_text())
+        self.assertNotIn("origin_session_id", self.fm(self.child_doc("a1")))
+        # One child alone, as the session-end hook of a subagent asks for it.
+        self.child_doc("c1").unlink()
+        child = self.subagents / "agent-c1.jsonl"
+        result = self.hook("--session-id", "agent-c1", "--transcript", str(child))
+        self.assertEqual(Path(result.stdout.strip()), self.child_doc("c1"))
+
+    def test_a_session_the_parent_does_not_name_is_still_refused(self):
+        self.name_earlier_sessions()
+        self.write_child("bad", meta={}, session_id="someone-else")
+        result = self.hook("--session-id", PARENT, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "agent-bad: transcript sessionId 'someone-else' does not match parent", result.stderr
+        )
+        self.assertIn("and the parent names no such earlier session", result.stderr)
+
+    def test_the_earlier_sessions_are_read_from_records_only(self):
+        """Words inside a message are not a record, and a broken line or a missing
+        file names nobody."""
+        from cairn.sources.claude import session_ancestors
+
+        path = self.root / "lineage.jsonl"
+        quoted = _user('I saw "derived-from" and "forkedFrom": {"sessionId": "in-a-message"}', "t")
+        lines = [
+            json.dumps(quoted),
+            '{"type": "derived-from", "sessions": [{"id": "s-1"}, {"id": 7}, "x"]}',
+            '{"type": "derived-from", "sessions": "s-2"}',
+            '{"type": "user", "forkedFrom": {"sessionId": "s-3"}}',
+            '{"type": "user", "forkedFrom": "s-4"}',
+            '{"type": "derived-from", "sessions": [{"id": "s-5"}',
+            "[1, 2]",
+        ]
+        path.write_text("\n".join(lines) + "\n")
+        self.assertEqual(session_ancestors(path), frozenset({"s-1", "s-3"}))
+        self.assertEqual(session_ancestors(self.root / "missing.jsonl"), frozenset())
+
 
 class TestVisibility(SubagentFixture):
     """T6: listing, recall, notes and resume on child ids."""

@@ -656,9 +656,19 @@ def command_rules(commands: tuple[str, ...]) -> list[str]:
     return [f"command({command})" for command in commands]
 
 
+def secret_deny_rules() -> list[str]:
+    """The ``read_file`` and ``write_file`` deny rules for dotenv files and the SSH
+    directory. agy's docs show no ``~`` in a rule target, so the directory is written
+    as an absolute path (a rule on a directory covers its subtree)."""
+    targets = [*DENY_FILES, str(Path.home() / ".ssh")]
+    return [f"read_file({target})" for target in targets] + [
+        f"write_file({target})" for target in targets
+    ]
+
+
 def default_deny_rules() -> list[str]:
     """The deny set ``--grant-commands`` writes next to the allow set."""
-    return command_rules(DENY_COMMANDS) + [f"read_file({name})" for name in DENY_FILES]
+    return command_rules(DENY_COMMANDS) + secret_deny_rules()
 
 
 def rule_parts(rule: str) -> tuple[str, str] | None:
@@ -863,38 +873,6 @@ def tool_target(name: str, parameters: dict) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
-
-
-def grant_rules(path: Path, allow: list[str], deny: list[str]) -> dict:
-    """Add allow and deny rules to an agy settings file, keeping every other setting
-    and every existing rule. A default deny rule whose target the user already allows
-    explicitly is skipped, because in agy deny beats allow and the grant must never
-    silently reverse a choice the user made. Returns ``{"added_allow", "added_deny",
-    "skipped_deny"}``; nothing is written when nothing changes.
-    """
-    data: dict = {}
-    if path.is_file():
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
-            raise ValueError(f"{path} must hold a JSON object")
-        data = loaded
-    permissions = data.setdefault("permissions", {})
-    if not isinstance(permissions, dict):
-        raise ValueError(f"{path}: permissions must be an object")
-    current_allow = permissions.setdefault("allow", [])
-    current_deny = permissions.setdefault("deny", [])
-    for key, value in (("allow", current_allow), ("deny", current_deny)):
-        if not isinstance(value, list):
-            raise ValueError(f"{path}: permissions.{key} must be a list")
-    added_allow = [rule for rule in allow if rule not in current_allow]
-    skipped_deny = [rule for rule in deny if rule in current_allow and rule not in current_deny]
-    added_deny = [rule for rule in deny if rule not in current_deny and rule not in skipped_deny]
-    if added_allow or added_deny:
-        current_allow.extend(added_allow)
-        current_deny.extend(added_deny)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return {"added_allow": added_allow, "added_deny": added_deny, "skipped_deny": skipped_deny}
 
 
 def billing_problems(billing: BillingPolicy, env: Mapping[str, str]) -> list[str]:

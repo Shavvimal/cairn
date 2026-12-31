@@ -135,6 +135,7 @@ from .harnesses.antigravity import (
 )
 from .harnesses.claude import KEYCHAIN_GUIDANCE, keychain_failure
 from .harnesses.codex import resume_warnings, split_profile_args
+from .harnesses.secret_rules import deny_secrets
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .matrix_tui.launcher import TuiUnavailable
 from .matrix_tui.launcher import start as start_tui
@@ -2970,6 +2971,16 @@ def cmd_publish(config: CairnConfig, thread_id: str, as_json: bool) -> int:
     return EXIT_FATAL if remaining else EXIT_OK
 
 
+def cmd_deny_secrets(config: CairnConfig, peer: str | None, dry_run: bool) -> int:
+    """Print one report per peer. Exit 1 when the one peer asked for is not covered."""
+    reports = deny_secrets(config, (peer,) if peer else INVOKE_PEERS, dry_run=dry_run)
+    for report in reports:
+        print("\n".join(report.lines))
+    if peer and not reports[0].covered:
+        return EXIT_FATAL
+    return EXIT_OK
+
+
 def cmd_list_models(config: CairnConfig, as_json: bool) -> int:
     from .harnesses.codex_models import format_models, load_codex_model_catalog, models_cache_path
 
@@ -3318,6 +3329,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="the environment variable that holds the server's key (the name, not the key)",
     )
     found.add_argument("--json", action="store_true")
+    secrets = sub.add_parser(
+        "deny-secrets",
+        help="keep each peer away from SSH keys and dotenv files, through its own settings",
+        description=(
+            "Keep each peer away from ~/.ssh and dotenv files through its own user settings, "
+            "which every peer run loads: deny rules for Claude Code and agy, permission "
+            "profiles for Codex, an extension for Pi. Only what is missing is written, so a "
+            "second run changes nothing. Everything written is printed."
+        ),
+    )
+    secrets.add_argument("--peer", choices=INVOKE_PEERS, help="one peer (default: every peer)")
+    secrets.add_argument("--dry-run", action="store_true", help="print the rules; write nothing")
     return parser
 
 
@@ -3385,6 +3408,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_matrix(config, args.json, not args.no_check)
         if args.command == "discover":
             return cmd_discover(config, args.url, args.name, args.key_env, args.json)
+        if args.command == "deny-secrets":
+            return cmd_deny_secrets(config, args.peer, args.dry_run)
         return cmd_list_models(config, args.json)
     except UsageError as exc:
         return errors.fail(
