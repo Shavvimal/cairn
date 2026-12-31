@@ -62,7 +62,7 @@ from .qmd import (
     read_embed_stamp,
 )
 from .registry import HOOK_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
-from .storage import ConcurrentChangeError, atomic_write
+from .storage import ConcurrentChangeError, atomic_write, lock_path, locked
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -469,26 +469,40 @@ def _set_routine(data: dict, key: str, parts: list[str], value: str) -> None:
     raise ValueError(f"unknown routine field {'.'.join(parts[2:])!r}; known: {known}")
 
 
+def _object_in(holder: dict, key: str, path: str) -> dict:
+    """The object ``holder[key]`` of the config dict, created when absent or null.
+    ``path`` names it in the error for a value that is not an object."""
+    if holder.get(key) is None:
+        holder[key] = {}
+    value = holder[key]
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} in the config is not an object")
+    return value
+
+
+def _dig(data: object, *keys: str) -> object:
+    """The value at ``keys`` of the config dict, or ``None`` when a level is absent or
+    is not an object. For a reader: it creates nothing."""
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
 def _invoke_block(data: dict) -> dict:
-    """The ``invoke`` object of the config dict, created when absent or null."""
-    if data.get("invoke") is None:
-        data["invoke"] = {}
-    invoke = data["invoke"]
-    if not isinstance(invoke, dict):
-        raise ValueError("'invoke' in the config is not an object")
-    return invoke
+    """The ``invoke`` object of the config dict."""
+    return _object_in(data, "invoke", "'invoke'")
+
+
+def _peer_block(data: dict, peer: str) -> dict:
+    """The ``invoke.<peer>`` object of the config dict."""
+    return _object_in(_invoke_block(data), peer, f"invoke.{peer}")
 
 
 def _endpoints_of(data: dict) -> dict:
-    """The ``invoke.endpoints`` object of the config dict, created when absent (a null
-    ``invoke`` or ``endpoints`` counts as absent)."""
-    invoke = _invoke_block(data)
-    if invoke.get(ENDPOINTS_KEY) is None:
-        invoke[ENDPOINTS_KEY] = {}
-    endpoints = invoke[ENDPOINTS_KEY]
-    if not isinstance(endpoints, dict):
-        raise ValueError(f"invoke.{ENDPOINTS_KEY} in the config is not an object")
-    return endpoints
+    """The ``invoke.endpoints`` object of the config dict."""
+    return _object_in(_invoke_block(data), ENDPOINTS_KEY, f"invoke.{ENDPOINTS_KEY}")
 
 
 def _endpoint_field(parts: list[str]) -> tuple[str | None, str]:
@@ -534,7 +548,7 @@ def _set_endpoint(data: dict, key: str, parts: list[str], value: str) -> None:
 
 def _unset_endpoint(data: dict, key: str, parts: list[str]) -> str:
     """Remove an endpoint, one scalar field of it, or one entry of a map field."""
-    endpoints = (data.get("invoke") or {}).get(ENDPOINTS_KEY)
+    endpoints = _dig(data, "invoke", ENDPOINTS_KEY)
     name = parts[2]
     if not isinstance(endpoints, dict) or not isinstance(endpoints.get(name), dict):
         raise ValueError(f"no endpoint {name!r} in invoke.{ENDPOINTS_KEY}")
@@ -554,9 +568,7 @@ def _set_profile(data: dict, key: str, parts: list[str], value: str) -> None:
     peer, name = parts[1], parts[3]
     if peer not in PROFILE_PEERS:
         raise ValueError(f"profiles are {', '.join(PROFILE_PEERS)}-only; use {_PROFILE_KEY_HINT}")
-    profiles = _invoke_block(data).setdefault(peer, {}).setdefault("profiles", {})
-    if not isinstance(profiles, dict):
-        raise ValueError(f"invoke.{peer}.profiles in the config is not an object")
+    profiles = _object_in(_peer_block(data, peer), "profiles", f"invoke.{peer}.profiles")
     if len(parts) == 4:
         profiles[name] = _json_object(key, value)
         return
@@ -697,7 +709,7 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
             )
         if field not in _BILLING_FIELDS:
             raise ValueError(f"unknown billing field {field!r}; use {_BILLING_KEY_HINT}")
-        billing = _invoke_block(data).setdefault(peer, {}).setdefault("billing", {})
+        billing = _object_in(_peer_block(data, peer), "billing", f"invoke.{peer}.billing")
         null = field in _BILLING_NULLABLE and value.strip().lower() in ("null", "none")
         billing[field] = None if null else value
         return []
@@ -712,7 +724,7 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
         if field not in _INVOKE_FIELDS:
             known = ", ".join(sorted(_INVOKE_FIELDS))
             raise ValueError(f"unknown invoke field {field!r}; known: {known}")
-        _invoke_block(data).setdefault(peer, {})[field] = _coerce_invoke(field, value)
+        _peer_block(data, peer)[field] = _coerce_invoke(field, value)
         return []
     if len(parts) == 2:
         prefix, field = parts
@@ -777,7 +789,7 @@ def _unset_dotted(data: dict, key: str) -> str:
     if parts[0] == "invoke" and len(parts) >= 3 and parts[1] == ENDPOINTS_KEY:
         return _unset_endpoint(data, key, parts)
     if parts[0] == "invoke" and len(parts) == 4 and parts[2] == "profiles":
-        profiles = ((data.get("invoke") or {}).get(parts[1]) or {}).get("profiles")
+        profiles = _dig(data, "invoke", parts[1], "profiles")
         if not isinstance(profiles, dict) or parts[3] not in profiles:
             raise ValueError(f"no profile {parts[3]!r} in invoke.{parts[1]}.profiles")
         del profiles[parts[3]]
@@ -814,12 +826,16 @@ def _unset_dotted(data: dict, key: str) -> str:
 
 
 def _edit_config(apply) -> int:
-    """Read the in-effect config, apply ``apply(data)``, write it back, validate, restore.
+    """Read the in-effect config, apply ``apply(data)``, validate the result and replace
+    the file.
 
     ``apply`` mutates the parsed JSON in place and returns the success message to print;
-    it may raise ``ValueError`` to reject the edit with a message. If the written file
-    fails to load we put the original back (§8: never leave a half-valid config behind -
-    fail loud and undo). Shared by ``set`` / ``add-service-doc`` / ``remove-service-doc``.
+    it may raise ``ValueError`` to reject the edit with a message. The data is validated
+    in memory, so an invalid or half-written config is never on disk (§8: fail loud,
+    change nothing). Every cairn editor holds one lock from the read to the replace, so
+    two of them never lose each other's edit. A write by another program in that time is
+    refused when the replace sees it. Shared by ``set`` / ``unset`` /
+    ``add-service-doc`` / ``remove-service-doc``.
     """
     try:
         # The file in effect, also when its contents do not load: an edit can be the
@@ -828,12 +844,25 @@ def _edit_config(apply) -> int:
     except ConfigError as exc:
         print(f"{exc} Run 'cairn config init' first.", file=sys.stderr)
         return 1
+    with locked(lock_path(target, "config-edit")):
+        code = _edit_locked(target, apply)
+    if code == 0:
+        get_config.cache_clear()  # so later reads in this process see the change
+    return code
 
-    original = target.read_text(encoding="utf-8")
+
+def _edit_locked(target: Path, apply) -> int:
+    """The edit of :func:`_edit_config`, under its lock."""
+    # The bytes as they are on disk: the replace compares against them, and a decoded
+    # text is not them (a CRLF file reads back with other line ends).
+    original = target.read_bytes()
     try:
-        data = json.loads(original)
-    except json.JSONDecodeError as e:
+        data = json.loads(original.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
         print(f"Config at {target} is not valid JSON: {e}", file=sys.stderr)
+        return 1
+    if not isinstance(data, dict):
+        print(f"Config at {target} is not a JSON object.", file=sys.stderr)
         return 1
 
     try:
@@ -842,9 +871,6 @@ def _edit_config(apply) -> int:
         print(str(e), file=sys.stderr)
         return 1
 
-    # Validate the exact data, then replace the live file in one step, and only if
-    # nobody changed it since it was read: a reader never sees a half-written or an
-    # invalid config, and two editors never lose each other's edit silently.
     try:
         validate_config(data, target)
     except ConfigError as e:
@@ -860,7 +886,7 @@ def _edit_config(apply) -> int:
             mode=target.stat().st_mode & 0o777,
             follow_symlinks=True,
             check_unchanged=True,
-            expected=original.encode("utf-8"),
+            expected=original,
         )
     except ConcurrentChangeError:
         print(
@@ -869,7 +895,6 @@ def _edit_config(apply) -> int:
             file=sys.stderr,
         )
         return 1
-    get_config.cache_clear()  # so later reads in this process see the change
     print(message)
     return 0
 

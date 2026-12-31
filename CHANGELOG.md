@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.27.0]
 
 ### Added
-- **Model endpoints**: a peer of `cairn invoke` can run on another model server (a local
-  Ollama or llama.cpp server, a hosted provider) in place of its own service, with
-  `--endpoint NAME`. The design, the rules, the limits, the live evidence and the record
-  of two adversarial reviews are in `docs/model-endpoints-spec.md`.
+- **Model endpoints**: the harness and the model are now two separate choices. A peer of
+  `cairn invoke` can run on another model server (a local Ollama or llama.cpp server, a
+  hosted provider) in place of its own service, with `--endpoint NAME`, so an open-weight
+  model can work inside the Claude Code, Codex or Pi harness. The design, the rules, the
+  limits, the live evidence and the record of three review rounds are in
+  `docs/model-endpoints-spec.md`.
   - An endpoint is one entry under `invoke.endpoints` in the config. `apis` maps each wire
     API its server speaks (`anthropic-messages`, `openai-responses`, `openai-chat`) to its
     URL. It also takes a default `model`, short model names (`models`), `api_key_env` (the
@@ -38,9 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     resume would send its history to the harness's own service.
   - cairn puts the key in the peer's environment (`CAIRN_ENDPOINT_KEY`) and in no argv and
     no record, and redacts it from the answer, the progress, the error, the result line
-    and the exchange document. A key has 8 characters or more. The raw stream files (now
-    readable by their owner only) and the peer's exported transcript keep what the peer
-    printed. Nothing is written to the configuration of Claude Code, Codex or Pi.
+    and the exchange document. It takes the key out of each stream line before the
+    harness adapter reads the line, so a cut or a JSON escape cannot hide a part of it.
+    A key has 8 characters or more. The raw stream files (now readable by their owner
+    only) and the peer's exported transcript keep what the peer printed. A `status`, a
+    `tail` or the adoption of a dead round in a shell that does not hold the key variable
+    withholds the text of the peer and says so: the output, `cairn invoke status --json`,
+    the result line and the exchange document carry `redaction`. Nothing is written to
+    the configuration of Claude Code, Codex or Pi.
   - A round on an endpoint takes no `--extra` and cannot use a profile above the
     endpoint's `max_profile` (default `edit`). Below `full` it takes a built-in profile
     only: a native permission flag and a config profile with arguments of its own are
@@ -81,13 +88,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cairn config show --json`: `invoke` has two more keys, `pi` (the peer's defaults) and
   `endpoints` (the endpoints by name).
 - `--output-schema` is refused for a harness that cannot pass a schema on (Pi).
+- `cairn invoke status` shows the recorded progress of a finished round, where it
+  read the stream again. The result line and `cairn invoke status --json` have one more
+  key, `redaction` (null unless text was withheld on an endpoint round).
 
 ### Fixed
 - `cairn config set` and `unset` edit the config file in effect and no other. With
   `$CAIRN_CONFIG` naming a file that did not load, they wrote the per-user config. They
-  now validate the data in memory and replace the file in one step, only if nobody
-  changed it meanwhile, so an invalid or half-written config is never on disk and two
-  editors do not lose each other's edit. A null `invoke` block is filled in by an edit.
+  now validate the data in memory and replace the file in one step, so an invalid or
+  half-written config is never on disk. Each edit holds one lock from its read to its
+  replace, so two cairn editors do not lose each other's edit, and a write by another
+  program in that time is refused when the replace sees it. A null `invoke` block or
+  peer block is filled in by an edit. A config that is not a JSON object, or whose
+  `invoke` block is not one, gets a message where `unset` gave a traceback.
 - A resume whose thread got another round between its checks and the thread lock is
   refused, where it ran with settings resolved against the older record.
 - The stream files of a round (`events-NN.jsonl`, `stderr-NN.log`) are created readable by

@@ -333,6 +333,8 @@ def _round_lines(round_: dict) -> list[str]:
     if isinstance(endpoint, dict):
         lines.append(f"- model: {round_.get('model') or 'n/a'}")
         lines.append(f"- endpoint: {endpoint_text(endpoint)}")
+    if round_.get("redaction"):
+        lines.append(f"- redaction: {round_['redaction']}")
     billing = round_.get("billing")
     if isinstance(billing, dict):
         lines.append(f"- billing: {billing_text(billing)}")

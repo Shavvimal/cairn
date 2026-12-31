@@ -82,13 +82,11 @@ from .config import (
     resolve_profile,
 )
 from .endpoints import (
+    Redactor,
     describe_all,
     mismatch,
     probe,
-    redact,
-    redact_events,
     resolve_model,
-    secret_of,
     target_for,
     wire_api,
 )
@@ -229,21 +227,33 @@ def _round_files(run_dir: Path, number: int) -> dict[str, Path]:
     }
 
 
+# The redactor of a round that ran with no endpoint key.
+_NO_KEY = Redactor()
+
 # Round files whose path is only recorded once the file exists.
 _LATE_FILES = ("result_path", "peer_log_path")
 
 
-def _tail(path: Path | None, limit: int = STDERR_TAIL) -> str:
+def _stderr_tail(path: Path | None, redactor: Redactor) -> tuple[str, str]:
+    """The end of a round's stderr, twice: as the peer wrote it (to classify the failure,
+    never to record) and safe for a record. The read takes ``redactor.reach`` bytes more
+    than the limit, and a read that began inside the file drops as many characters
+    again from the safe text: the cut cannot leave the end of a key at its start."""
     if path is None:
-        return ""
+        return "", ""
+    extra = redactor.reach
     try:
         with path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - limit))
-            return handle.read().decode("utf-8", errors="replace")
+            start = max(0, handle.tell() - STDERR_TAIL - extra)
+            handle.seek(start)
+            raw = handle.read().decode("utf-8", errors="replace")
     except OSError:
-        return ""
+        return "", ""
+    safe = redactor.text(raw)
+    if start > 0:
+        safe = safe[extra:]
+    return raw[-STDERR_TAIL:], safe[-STDERR_TAIL:]
 
 
 def _read_text(path: Path | None) -> str:
@@ -393,14 +403,15 @@ class Replay:
         return merged
 
 
-def replay_file(harness: Harness, path: Path, secret: str | None = None) -> Replay:
-    """Re-parse an ``events-NN.jsonl`` tee with the peer's adapter. ``secret`` (an
-    endpoint key) is redacted in each parsed event, so nothing derived from the stream
-    holds it; the tee itself is the peer's own output and is left as written."""
+def replay_file(harness: Harness, path: Path, redactor: Redactor = _NO_KEY) -> Replay:
+    """Re-parse an ``events-NN.jsonl`` tee with the peer's adapter. ``redactor`` takes
+    the endpoint key out of each line before the adapter reads it, so nothing derived
+    from the stream holds it; the tee itself is the peer's own output and is left as
+    written."""
     replay = Replay()
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            replay.feed(redact_events(harness.parse_event(line), secret))
+            replay.feed(redactor.parse(harness.parse_event, line))
     return replay
 
 
@@ -1002,15 +1013,15 @@ def _finish(
             # A failure that is not about authentication keeps its own error.
             error, retryable = failure
     # This is the one place a round's answer and error become records, for a live
-    # runner and for an adopted round, so the endpoint key is taken out here: of the
-    # answer file a peer wrote itself, and of an error read from its stderr.
-    secret = _round_secret(round_)
-    key_env = (round_.get("endpoint") or {}).get("key_env")
-    if key_env and secret is None:
-        round_["redaction"] = f"not done: {key_env} is not set in this shell"
+    # runner and for an adopted round. The answer file a peer wrote itself loses the
+    # endpoint key here (or is withheld by a finisher that cannot read the key, and the
+    # round then says so). The error was built from parts that are already safe.
+    redactor = _redactor(round_)
+    if redactor.note:
+        round_["redaction"] = redactor.note
     written = _read_text(answer_path).strip()
-    answer = redact(written, secret)
-    error = redact(error, secret) if error else error
+    answer = redactor.text(written)
+    error = redactor.sweep(error) if error else error
     done = replay.done
     if target is None or not answer:
         # Only Codex writes an answer file (-o); the others end with the answer in
@@ -1054,8 +1065,9 @@ def adopt(config: CairnConfig, state: ThreadState, round_: dict, *, outcome: str
     """
     harness = get_harness(state.peer)
     files = _round_files(state.path.parent if state.path else Path("."), int(round_["round"]))
+    redactor = _redactor(round_)
     try:
-        replay = replay_file(harness, files["events_path"], _round_secret(round_))
+        replay = replay_file(harness, files["events_path"], redactor)
         replay.observed = _soft_denials(harness, _round_log(round_, files))
         derived = stream_outcome(replay) or "aborted"
     except OSError:
@@ -1066,10 +1078,10 @@ def adopt(config: CairnConfig, state: ThreadState, round_: dict, *, outcome: str
         ended = files["events_path"].stat().st_mtime
     except OSError:
         ended = time.time()
-    stderr = _tail(files["stderr_path"])
+    stderr, shown = _stderr_tail(files["stderr_path"], redactor)
     error = None
     if final != "succeeded":
-        error = (replay.done.error if replay.done else None) or stderr.strip() or None
+        error = (replay.done.error if replay.done else None) or shown.strip() or None
         if final == "aborted":
             error = error or "the runner died and the stream has no final event"
         if final == "denied":
@@ -1112,6 +1124,19 @@ class Observation:
     elapsed_s: float | None
     budget_s: int | None
     last_event: str | None
+    # Why the text of the peer is withheld in this view (``Redactor.note``), else None.
+    redaction: str | None
+
+    def progress(self) -> tuple[list[str], int]:
+        """The progress bullets to show and how many older ones were dropped. A finished
+        round's record is authoritative: its finisher held the endpoint key, and this
+        reader might not."""
+        round_ = self.round_ or {}
+        if round_.get("finished_at") and round_.get("progress") is not None:
+            return list(round_["progress"]), int(round_.get("progress_dropped") or 0)
+        if self.replay.progress:
+            return self.replay.progress, self.replay.dropped
+        return list(round_.get("progress") or []), 0
 
 
 def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Observation:
@@ -1127,7 +1152,9 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
     round_ = state.last_round
     if round_ is None:
         health = Health("pending", "none", None, None)
-        return Observation(state, None, health, False, False, Replay(), None, None, None, None)
+        return Observation(
+            state, None, health, False, False, Replay(), None, None, None, None, None
+        )
     runner_alive = identity_alive(round_.get("runner_pid"), round_.get("runner_started"))
     peer_alive = identity_alive(round_.get("peer_pid"), round_.get("peer_started"))
     if settle and not round_.get("finished_at") and not runner_alive and not peer_alive:
@@ -1145,17 +1172,23 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
             finally:
                 lock.release()
     files = _round_files(run_dir, int(round_["round"]))
+    redactor = _redactor(round_)
     try:
-        replay = replay_file(harness, files["events_path"], _round_secret(round_))
+        replay = replay_file(harness, files["events_path"], redactor)
         replay.observed = _soft_denials(harness, _round_log(round_, files))
     except OSError:
         replay = Replay()
     transcript = _transcript(config, harness, state, round_)
+    # A finished round's record is what its finisher wrote, with the key it could read.
+    # This reader's replay comes second there, and first for a round still running.
+    last = (round_.get("last_event"), replay.last_event)
+    if not round_.get("finished_at"):
+        last = last[::-1]
     beat = heartbeat(
         files["events_path"],
         transcript,
         round_.get("heartbeat_at"),
-        replay.last_event or round_.get("last_event"),
+        last[0] or last[1],
     )
     now = time.time()
     health = classify(
@@ -1181,6 +1214,7 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
         elapsed_s=elapsed,
         budget_s=round_.get("timeout_s"),
         last_event=beat.last_event,
+        redaction=round_.get("redaction") if round_.get("finished_at") else redactor.note,
     )
 
 
@@ -1213,7 +1247,7 @@ def health_line(obs: Observation) -> str:
 
 def observation_json(obs: Observation) -> dict:
     round_ = obs.round_ or {}
-    progress = obs.replay.progress or round_.get("progress") or []
+    progress, _dropped = obs.progress()
     return {
         "peer": obs.state.peer,
         "thread_id": obs.state.thread_id,
@@ -1242,6 +1276,7 @@ def observation_json(obs: Observation) -> dict:
         else obs.replay.refusals(),
         "billing": round_.get("billing"),
         "endpoint": round_.get("endpoint"),
+        "redaction": obs.redaction,
         "publication": round_.get("publication") or {},
         "events_path": round_.get("events_path"),
         "transcript_path": round_.get("transcript_path"),
@@ -1295,6 +1330,7 @@ def round_result(
         "usage": round_.get("usage"),
         "billing": round_.get("billing"),
         "endpoint": round_.get("endpoint"),
+        "redaction": round_.get("redaction"),
         "indexed": "indexed" in publication,
         "publication": publication,
         "error": round_.get("error"),
@@ -1438,11 +1474,12 @@ class EndpointBinding:
         return {**env, **added, ENDPOINT_VARS_ENV: ",".join(sorted(added))}
 
 
-def _round_secret(round_: dict) -> str | None:
-    """The key of the endpoint a round ran on, as this process's environment holds it,
-    to keep it out of what is read back from the peer's output. The round names the
-    variable, so this works after the endpoint left the config."""
-    return secret_of((round_.get("endpoint") or {}).get("key_env"), os.environ)
+def _redactor(round_: dict) -> Redactor:
+    """What this process does about the key of the endpoint a round ran on, for every
+    text it reads back from the peer's output. The round names the key variable, so this
+    works after the endpoint left the config. A process that cannot read the variable
+    withholds the text (:class:`cairn.endpoints.Redactor`)."""
+    return Redactor.of((round_.get("endpoint") or {}).get("key_env"), os.environ)
 
 
 def _positive(value: str) -> int:
@@ -1856,8 +1893,8 @@ class Runner:
         settings = self.settings(recorded)
         if self.endpoint is not None:
             # The model is the endpoint's, so the peer's own catalogue has nothing to
-            # say about it or about its effort names: the check is that the server
-            # answers, and the CLI reports a value it does not take.
+            # say about it. ``_bind`` checks instead that the server answers and that the
+            # effort is one the adapter's own list holds.
             if settings.model is None:
                 raise RuntimeError("settings() left an endpoint round with no model")
             self._bind(self.endpoint, settings.model, settings.effort, recorded)
@@ -2296,11 +2333,11 @@ class Runner:
         outcome: str | None = None
         dirty = False
 
-        secret = _round_secret(self.round)
+        redactor = _redactor(self.round)
 
         def handle(line: bytes) -> bool:
-            parsed = redact_events(
-                self.harness.parse_event(line.decode("utf-8", errors="replace")), secret
+            parsed = redactor.parse(
+                self.harness.parse_event, line.decode("utf-8", errors="replace")
             )
             replay.feed(parsed)
             message = False
@@ -2429,7 +2466,7 @@ class Runner:
         duration: float,
     ) -> tuple[dict, int]:
         files = _round_files(self.run_dir, int(self.round["round"]))
-        stderr = _tail(files["stderr_path"])
+        stderr, shown = _stderr_tail(files["stderr_path"], _redactor(self.round))
         done = replay.done
         error: str | None = self.round.get("error")
         # The peer's own log (still at its pre-move path) names the soft denials the
@@ -2444,7 +2481,7 @@ class Runner:
         if outcome == "denied":
             error = denial_text(replay.refusals(), self.round.get("permissions"))
         elif outcome == "failed":
-            error = error or (done.error if done and done.error else None) or stderr.strip()
+            error = error or (done.error if done and done.error else None) or shown.strip()
             if not error:
                 error = f"peer exited with code {rc} and no final event"
         elif outcome == "timeout":
@@ -2594,6 +2631,8 @@ def _print_status(obs: Observation, as_json: bool) -> None:
     data = observation_json(obs)
     print(f"{obs.state.peer} thread {obs.state.thread_id} round {data['round']}")
     print(health_line(obs))
+    if obs.redaction:
+        print(f"redaction: {obs.redaction}")
     progress = data["progress"]
     if progress:
         print("progress:")
@@ -2630,8 +2669,8 @@ def cmd_status(config: CairnConfig, thread_id: str, follow: bool, as_json: bool)
             if line != last_line:
                 print(line, flush=True)
                 last_line = line
-            dropped = obs.replay.dropped if obs.replay.progress else 0
-            fresh, seen = unseen_progress(observation_json(obs)["progress"], dropped, seen)
+            progress, dropped = obs.progress()
+            fresh, seen = unseen_progress(progress, dropped, seen)
             for item in fresh:
                 print(f"  - {item}", flush=True)
         if obs.health.execution in ("exited", "unknown"):
@@ -2706,12 +2745,19 @@ def cmd_tail(
     replay = (
         Replay()
     )  # the same classification the runner applies, for a stream it has not finalised
-    secret = _round_secret(round_)
+    redactor = _redactor(round_)
+    if redactor.note:
+        notice = f"redaction: {redactor.note}"
+        print(
+            json.dumps({"kind": "notice", "text": notice}, ensure_ascii=False)
+            if as_json
+            else f"NOTICE {notice}",
+            flush=True,
+        )
 
     def emit(line: bytes) -> None:
         nonlocal done
-        parsed = harness.parse_event(line.decode("utf-8", errors="replace"))
-        for event in redact_events(parsed, secret):
+        for event in redactor.parse(harness.parse_event, line.decode("utf-8", errors="replace")):
             replay.feed([event])
             if event.kind == "run_started":
                 done = None

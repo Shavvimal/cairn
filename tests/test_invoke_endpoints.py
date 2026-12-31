@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -24,7 +25,7 @@ from unittest.mock import patch
 
 from cairn import config, endpoints, invoke
 from cairn.config import INVOKE_PEERS, ConfigError, EndpointSpec
-from cairn.exchange import ThreadState
+from cairn.exchange import ThreadState, _round_lines
 from cairn.harnesses import (
     ENDPOINT_KEY_ENV,
     EndpointRouter,
@@ -36,6 +37,7 @@ from cairn.harnesses.pi import ENDPOINT_ENV, ENDPOINT_EXTENSION, PI_API_NAMES
 from cairn.invoke import ENDPOINT_VARS_ENV, Replay, replay_file
 from cairn.registry import HARNESS_BY_NAME, HARNESSES, HOOK_NAMES, WIRE_APIS
 from cairn.resume import native_resume_argv
+from cairn.storage import lock_path, locked
 from tests.test_invoke import FIXTURES, InvokeFixture
 from tests.test_shared_store import StoreFixture
 
@@ -436,6 +438,29 @@ class TestProbe(unittest.TestCase):
                 problem = endpoints.probe(url, timeout_s=0.5)
                 self.assertTrue(problem is None or problem.startswith(f"no answer at {url} ("))
 
+    def test_the_probe_names_the_default_port_of_the_scheme(self):
+        """A URL with no port gets the port of its scheme, never one read from the host."""
+        asked: list[tuple[str, int]] = []
+
+        class _Recording:
+            def __init__(self, host, port, timeout):
+                asked.append((host, port))
+
+            def request(self, method, path):
+                raise OSError("not sent")
+
+            def close(self):
+                pass
+
+        with (
+            patch.object(endpoints.http.client, "HTTPConnection", _Recording),
+            patch.object(endpoints.http.client, "HTTPSConnection", _Recording),
+        ):
+            endpoints.probe("http://[::1]/v1")
+            endpoints.probe("https://[2001:db8::abcd]/v1")
+            endpoints.probe("http://[::1]:8443/v1")
+        self.assertEqual(asked, [("::1", 80), ("2001:db8::abcd", 443), ("::1", 8443)])
+
     def test_an_ipv6_loopback_server_answers(self):
         class _V6(http.server.ThreadingHTTPServer):
             address_family = socket.AF_INET6
@@ -448,6 +473,145 @@ class TestProbe(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.assertIsNone(endpoints.probe(f"http://[::1]:{server.server_address[1]}/v1"))
+
+
+# ---------------------------------------------------------------------------
+# The endpoint key in what cairn reads back
+# ---------------------------------------------------------------------------
+
+
+def pieces(key: str, size: int = 6) -> list[str]:
+    """Every run of ``size`` characters of ``key``: a text that holds one holds a part
+    of the key."""
+    return [key[start : start + size] for start in range(len(key) - size + 1)]
+
+
+def said(events) -> str:
+    return "\n".join(f"{event.text or ''}\n{event.error or ''}" for event in events)
+
+
+class TestRedactor(unittest.TestCase):
+    """``endpoints.Redactor``: the one owner of the endpoint key in what cairn reads back
+    from a peer. It works on the stream line, before any adapter formats it."""
+
+    KEY = "sekret-key-0123456789"
+
+    def keyed(self, key: str | None = None) -> endpoints.Redactor:
+        return endpoints.Redactor.of("ORCHARD_KEY", {"ORCHARD_KEY": key or self.KEY})
+
+    def tool_lines(self, text: str) -> dict[str, str]:
+        """One tool call per harness whose argument is ``text``. Each adapter cuts the
+        argument, at 120 or 200 characters."""
+        return {
+            "claude": json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "name": "Bash", "input": {"command": text}}
+                        ]
+                    },
+                }
+            ),
+            "codex": json.dumps(
+                {"type": "item.started", "item": {"type": "command_execution", "command": text}}
+            ),
+            "pi": json.dumps(
+                {"type": "tool_execution_start", "toolName": "read", "args": {"path": text}}
+            ),
+        }
+
+    def test_the_three_states_follow_from_the_variable(self):
+        none = endpoints.Redactor.of(None, {"ORCHARD_KEY": self.KEY})
+        self.assertEqual((none.secret, none.missing, none.note), (None, None, None))
+        self.assertEqual(none.text(f"a {self.KEY}"), f"a {self.KEY}")
+        keyed = self.keyed()
+        self.assertEqual((keyed.secret, keyed.missing, keyed.note), (self.KEY, None, None))
+        for env in ({}, {"ORCHARD_KEY": ""}, {"ORCHARD_KEY": "short"}):
+            with self.subTest(env):
+                blind = endpoints.Redactor.of("ORCHARD_KEY", env)
+                self.assertEqual((blind.secret, blind.missing), (None, "ORCHARD_KEY"))
+                assert blind.note is not None
+                self.assertIn("withheld: ORCHARD_KEY is not set in this shell", blind.note)
+        self.assertNotIn(self.KEY, repr(keyed))
+
+    def test_a_key_that_an_adapter_would_cut_never_reaches_the_adapter(self):
+        """An adapter cuts a tool argument to 120 or 200 characters. A key that lies
+        across the cut must not leave its first part in the text."""
+        for pad in range(80, 210):
+            lines = self.tool_lines("x" * pad + " " + self.KEY + " tail")
+            for peer, line in lines.items():
+                events = self.keyed().parse(get_harness(peer).parse_event, line)
+                self.assertTrue(events, peer)
+                text = said(events)
+                for piece in pieces(self.KEY):
+                    self.assertNotIn(piece, text, f"{peer} at {pad}")
+
+    def test_a_key_that_json_escapes_is_found(self):
+        """An adapter writes a tool argument as JSON, and JSON writes a quote or a
+        letter outside ASCII with an escape. A peer can also print JSON text inside a
+        string. The key is found in each form."""
+        for key in ('quo"ted-key-0123456789', "bäck\\slash-key-01234"):
+            with self.subTest(key):
+                redactor = self.keyed(key)
+                for peer, line in self.tool_lines(f"use {key} now").items():
+                    events = redactor.parse(get_harness(peer).parse_event, line)
+                    for piece in pieces(key):
+                        self.assertNotIn(piece, said(events), peer)
+                    self.assertIn(endpoints.REDACTED, said(events), peer)
+                for inner in (
+                    json.dumps({"token": key}),
+                    json.dumps({"token": key}, ensure_ascii=False),
+                ):
+                    self.assertNotIn("key-0", redactor.text(f"request was {inner}"))
+
+    def test_a_line_without_the_key_is_parsed_once_and_unchanged(self):
+        calls: list[str] = []
+
+        def parse(line: str):
+            calls.append(line)
+            return get_harness("claude").parse_event(line)
+
+        line = self.tool_lines("ls -la")["claude"]
+        events = self.keyed().parse(parse, line)
+        self.assertEqual(calls, [line])
+        self.assertEqual(events, get_harness("claude").parse_event(line))
+
+    def test_a_key_that_is_a_word_of_the_protocol_keeps_the_events(self):
+        """With the key ``assistant``, the copy of the line without the key is no message
+        any more. The events stay as they are, and what they say is replaced."""
+        line = json.dumps(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "saw assistant"}]},
+            }
+        )
+        events = self.keyed("assistant").parse(get_harness("claude").parse_event, line)
+        self.assertEqual(
+            [(event.kind, event.text) for event in events], [("message", "<endpoint key>")]
+        )
+
+    def test_a_reader_that_cannot_see_the_key_withholds_what_the_events_say(self):
+        blind = endpoints.Redactor.of("ORCHARD_KEY", {})
+        line = self.tool_lines(f"curl -H {self.KEY}")["codex"]
+        events = blind.parse(get_harness("codex").parse_event, line)
+        self.assertEqual(
+            [(event.kind, event.text) for event in events], [("progress", endpoints.WITHHELD)]
+        )
+        self.assertEqual(blind.text("anything a peer wrote"), endpoints.WITHHELD)
+        self.assertEqual(blind.text(""), "")
+        # The engine's own words are not a peer's text: they pass.
+        self.assertEqual(blind.sweep("wall-clock timeout after 5s"), "wall-clock timeout after 5s")
+        self.assertEqual(self.keyed().sweep(f"x {self.KEY}"), "x <endpoint key>")
+
+    def test_a_non_json_line_loses_the_key_too(self):
+        events = self.keyed().parse(get_harness("pi").parse_event, f"Bearer {self.KEY} rejected")
+        self.assertEqual(said(events).strip(), "non-JSON stdout: Bearer <endpoint key> rejected")
+
+    def test_the_exchange_document_says_when_text_was_withheld(self):
+        lines = _round_lines({"round": 1, "redaction": "withheld: ORCHARD_KEY is not set"})
+        self.assertIn("- redaction: withheld: ORCHARD_KEY is not set", lines)
+        self.assertFalse(any(line.startswith("- redaction") for line in _round_lines({"round": 1})))
 
 
 # ---------------------------------------------------------------------------
@@ -559,6 +723,8 @@ class TestRoutes(unittest.TestCase):
         for the answer (seen on Pi 1.11.0), so the round is refused, not started."""
         with self.assertRaisesRegex(ValueError, "context_tokens 4096 is too small for pi"):
             router("pi").endpoint_route(target("openai-chat", context_tokens=4096))
+        with self.assertRaisesRegex(ValueError, "context_tokens 16383 is too small for pi"):
+            router("pi").endpoint_route(target("openai-chat", context_tokens=16383))
         self.assertIsNotNone(router("pi").endpoint_route(target(context_tokens=16384)))
 
     def test_an_adapter_refuses_a_wire_api_outside_its_row(self):
@@ -1182,6 +1348,55 @@ class TestEndpointRounds(InvokeFixture):
         self.assertEqual(stated.returncode, 0, stated.stderr)
         self.assertEqual(data["endpoint"]["url"], elsewhere)
 
+    def test_a_fork_does_not_follow_a_moved_endpoint_either(self):
+        _, first = self.run_peer("claude", "--endpoint", "local")
+        other, elsewhere = serve()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        endpoints_now = json.loads(self.config.read_text())["invoke"]["endpoints"]
+        endpoints_now["local"]["apis"]["anthropic-messages"] = elsewhere
+        self.write_config(endpoints=endpoints_now)
+        forked, data = self.invoke(
+            "claude",
+            "--json",
+            "--no-index",
+            "--resume",
+            first["thread_id"],
+            "--fork",
+            "--prompt",
+            "x",
+        )
+        self.assertEqual(forked.returncode, 2)
+        self.assertIn(f"now resolves to anthropic-messages at {elsewhere}", data["error"])
+        self.assertEqual(len(self.stub_calls()), 1)
+
+    def test_a_last_round_that_names_no_server_needs_the_endpoint_stated(self):
+        """A record whose last round names the endpoint but no URL cannot show that the
+        server is the same one, so the resume needs ``--endpoint``."""
+        _, first = self.run_peer("claude", "--endpoint", "local")
+        path = self.root / "data/logs/invoke/claude" / first["thread_id"] / "thread.json"
+        state = json.loads(path.read_text())
+        state["rounds"][0]["endpoint"] = {"name": "local"}
+        path.write_text(json.dumps(state))
+        silent, data = self.invoke(
+            "claude", "--json", "--no-index", "--resume", first["thread_id"], "--prompt", "x"
+        )
+        self.assertEqual(silent.returncode, 2)
+        self.assertIn("used a server its record does not name", data["error"])
+        self.assertEqual(len(self.stub_calls()), 1)
+        stated, _ = self.invoke(
+            "claude",
+            "--json",
+            "--no-index",
+            "--resume",
+            first["thread_id"],
+            "--endpoint",
+            "local",
+            "--prompt",
+            "x",
+        )
+        self.assertEqual(stated.returncode, 0, stated.stderr)
+
     def test_a_recorded_model_id_is_not_read_as_a_short_name_again(self):
         endpoints_now = json.loads(self.config.read_text())["invoke"]["endpoints"]
         endpoints_now["local"]["models"] = {"orchard": "v1", "v1": "v2"}
@@ -1283,9 +1498,13 @@ class TestEndpointRounds(InvokeFixture):
         self.assertNotIn(key, result.stdout + result.stderr)
 
     def test_a_key_with_a_quote_is_redacted_and_the_stream_still_parses(self):
-        """The parsed text is redacted, not the raw JSON line: JSON writes a quote with
-        an escape, and a key that equals a field value must not change the protocol."""
-        for key in ('quo"ted-key-0123456789', "assistant"):
+        """JSON writes a quote with an escape, and a key can equal a word of the
+        protocol (a role). The round still gets its verdict in both cases. For the
+        protocol word, the whole text of the event is replaced."""
+        for key, answer in (
+            ('quo"ted-key-0123456789', "saw <endpoint key>"),
+            ("assistant", "<endpoint key>"),
+        ):
             with self.subTest(key):
                 self.stub_log.unlink(missing_ok=True)
                 result, data = self.run_peer(
@@ -1296,7 +1515,138 @@ class TestEndpointRounds(InvokeFixture):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(data["status"], "succeeded")
-                self.assertEqual(data["last_message"], "saw <endpoint key>")
+                self.assertEqual(data["last_message"], answer)
+                run_dir = self.root / "data/logs/invoke/pi" / data["thread_id"]
+                self.assertNotIn(f"saw {key}", (run_dir / "thread.json").read_text())
+
+    def test_a_key_at_the_start_of_the_stderr_tail_is_not_recorded(self):
+        """The error keeps the last 2,000 characters of stderr. The key can lie across
+        that cut, or across the start of what cairn reads of the file."""
+        key = "sekret-key-0123456789"
+        for filler in (1985, 1995, 2005, 2015, 2100):
+            with self.subTest(filler):
+                result, data = self.run_peer(
+                    "pi",
+                    "--endpoint",
+                    "keyed",
+                    env={
+                        "ORCHARD_KEY": key,
+                        "STUB_MODE": "crash",
+                        "STUB_STDERR": f"401 bad key {key} " + "z" * filler,
+                    },
+                )
+                self.assertEqual(data["status"], "failed")
+                self.assertTrue(data["error"].endswith("zzz"))
+                for piece in pieces(key):
+                    self.assertNotIn(piece, data["error"])
+                    self.assertNotIn(piece, result.stdout + result.stderr)
+        # The read starts one character into a first copy of the key, and two whole
+        # copies follow. Taking those out makes the text shorter, so a cut that counts
+        # from the end alone would reach back into the first copy.
+        head, rest = "401 bad key ", f" again {key} and {key} zzz"
+        filler = 2000 + 1 - len(rest) - 2  # one space after the first copy, one newline
+        result, data = self.run_peer(
+            "pi",
+            "--endpoint",
+            "keyed",
+            env={
+                "ORCHARD_KEY": key,
+                "STUB_MODE": "crash",
+                "STUB_STDERR": head + key + " " + "z" * filler + rest,
+            },
+        )
+        self.assertTrue(data["error"].endswith("<endpoint key> and <endpoint key> zzz"))
+        for piece in pieces(key):
+            self.assertNotIn(piece, data["error"])
+
+    def test_a_reader_without_the_key_never_prints_it(self):
+        """``status`` and ``tail`` in a shell that does not hold the key variable. A
+        finished round shows its record, which its runner wrote with the key in hand.
+        A replay of the stream is withheld, and the output says so."""
+        key = "sekret-key-0123456789"
+        _, data = self.run_peer(
+            "claude",
+            "--endpoint",
+            "keyed",
+            env={"ORCHARD_KEY": key, "STUB_ANSWER": f"401: bad key {key}"},
+        )
+        status, shown = self.invoke("status", data["thread_id"], "--json")
+        self.assertNotIn(key, status.stdout)
+        self.assertEqual(shown["last_message"], "401: bad key <endpoint key>")
+        self.assertIn("message: 401: bad key <endpoint key>", shown["progress"])
+        self.assertIn("401: bad key <endpoint key>", shown["last_event"] + str(shown["progress"]))
+        self.assertIsNone(shown["redaction"])
+        for flags in (("--no-follow",), ("--no-follow", "--json")):
+            with self.subTest(flags):
+                tail, _ = self.invoke("tail", data["thread_id"], *flags, check_json=False)
+                self.assertNotIn(key, tail.stdout)
+                self.assertIn(
+                    "redaction: withheld: ORCHARD_KEY is not set in this shell", tail.stdout
+                )
+                self.assertIn(endpoints.WITHHELD, tail.stdout)
+        # With the key in the shell, the same replay shows the text without it.
+        tail, _ = self.invoke(
+            "tail", data["thread_id"], "--no-follow", check_json=False, env={"ORCHARD_KEY": key}
+        )
+        self.assertIn("MSG 401: bad key <endpoint key>", tail.stdout)
+        self.assertNotIn("redaction:", tail.stdout)
+
+    def test_a_finisher_without_the_key_withholds_the_text_and_says_so(self):
+        """The runner died before it wrote the record. A reader in a shell without the
+        key variable finishes the round: the record holds no text of the peer, and says
+        why."""
+        key = "sekret-key-0123456789"
+        _, data = self.run_peer(
+            "claude",
+            "--endpoint",
+            "keyed",
+            env={"ORCHARD_KEY": key, "STUB_ANSWER": f"401: bad key {key}"},
+        )
+        path = self.root / "data/logs/invoke/claude" / data["thread_id"] / "thread.json"
+        state = json.loads(path.read_text())
+        for name in (
+            "finished_at",
+            "outcome",
+            "exit_code",
+            "progress",
+            "last_message",
+            "last_event",
+        ):
+            state["rounds"][0].pop(name, None)
+        path.write_text(json.dumps(state))
+        # Before anybody finished it: a view of the running round is withheld too.
+        with patch.dict("os.environ", {}, clear=False):
+            obs = invoke.observe(config.get_config(), path.parent, settle=False)
+        self.assertEqual(obs.replay.last_message, endpoints.WITHHELD)
+        assert obs.redaction is not None
+        self.assertIn("withheld: ORCHARD_KEY", obs.redaction)
+        status, shown = self.invoke("status", data["thread_id"], "--json")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertNotIn(key, status.stdout)
+        round_ = json.loads(path.read_text())["rounds"][0]
+        self.assertTrue(round_["adopted_at"])
+        self.assertEqual(round_["outcome"], "succeeded")
+        self.assertEqual(round_["last_message"], endpoints.WITHHELD)
+        self.assertIn("withheld: ORCHARD_KEY is not set in this shell", round_["redaction"])
+        self.assertEqual(shown["redaction"], round_["redaction"])
+        self.assertNotIn(key, path.read_text())
+        self.assertNotIn(key, (path.parent / "answer-01.md").read_text())
+
+    def test_a_tail_does_not_take_the_verdict_of_a_run_that_started_again(self):
+        """Pi answered and then started the round's work again. A tail of that stream,
+        before any record, has no verdict yet."""
+        _, data = self.run_peer("pi", "--endpoint", "local")
+        run_dir = self.root / "data/logs/invoke/pi" / data["thread_id"]
+        state = json.loads((run_dir / "thread.json").read_text())
+        for name in ("finished_at", "outcome", "exit_code"):
+            state["rounds"][0].pop(name, None)
+        (run_dir / "thread.json").write_text(json.dumps(state))
+        before, _ = self.invoke("tail", data["thread_id"], "--no-follow", check_json=False)
+        self.assertEqual(before.stdout.splitlines()[-1], "RESULT succeeded")
+        with (run_dir / "events-01.jsonl").open("a") as stream:
+            stream.write(json.dumps({"type": "agent_start"}) + "\n")
+        after, _ = self.invoke("tail", data["thread_id"], "--no-follow", check_json=False)
+        self.assertEqual(after.stdout.splitlines()[-1], "RESULT running")
 
     def test_the_resume_command_of_an_endpoint_thread_is_the_cairn_one(self):
         _, on_endpoint = self.run_peer("claude", "--endpoint", "local")
@@ -1703,6 +2053,76 @@ class TestEndpointCommands(StoreFixture):
         self.assertEqual(code, 1)
         self.assertIn("changed while this edit was being made", err.getvalue())
         self.assertEqual(json.loads(self.config.read_text())["qmd_binary"], "/somebody/else")
+
+    def test_a_config_with_crlf_line_ends_can_be_edited(self):
+        """The edit compares the file with the bytes it read. A text read turns CRLF
+        into LF, and the comparison then fails for ever."""
+        text = json.dumps(json.loads(self.config.read_text()), indent=2)
+        self.config.write_bytes(text.replace("\n", "\r\n").encode())
+        made = self.cairn(
+            "config", "set", "invoke.endpoints.ollama", '{"apis": {"openai-chat": "http://h/v1"}}'
+        )
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(list(self.shown()), ["ollama"])
+
+    def test_two_cairn_editors_wait_for_each_other(self):
+        """Each cairn edit holds one lock from its read to its replace, so the second
+        editor reads what the first one wrote."""
+        from cairn import admin
+
+        def apply(data: dict) -> str:
+            data["qmd_binary"] = "/mine"
+            return "set"
+
+        codes: list[int] = []
+
+        def edit() -> None:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                codes.append(admin._edit_config(apply))
+
+        editor = threading.Thread(target=edit)
+        with locked(lock_path(self.config, "config-edit")):
+            editor.start()
+            time.sleep(0.4)
+            self.assertEqual(codes, [])  # it waits for the lock
+            self.assertNotEqual(json.loads(self.config.read_text()).get("qmd_binary"), "/mine")
+        editor.join(timeout=20)
+        self.assertEqual(codes, [0])
+        self.assertEqual(json.loads(self.config.read_text())["qmd_binary"], "/mine")
+
+    def test_an_odd_config_gets_a_message_not_a_traceback(self):
+        base = json.loads(self.config.read_text())
+        cases = [
+            ({**base, "invoke": "x"}, ("unset", "invoke.endpoints.a"), "no endpoint 'a'"),
+            ({**base, "invoke": "x"}, ("unset", "invoke.claude.profiles.p"), "no profile 'p'"),
+            (
+                {**base, "invoke": "x"},
+                ("set", "invoke.pi.model", "m"),
+                "'invoke' in the config is not an object",
+            ),
+            (
+                {**base, "invoke": {"pi": 7}},
+                ("set", "invoke.pi.model", "m"),
+                "invoke.pi in the config is not an object",
+            ),
+            ([1, 2], ("set", "invoke.pi.model", "m"), "is not a JSON object"),
+            ([1, 2], ("unset", "invoke.endpoints.a"), "is not a JSON object"),
+        ]
+        for data, command, message in cases:
+            with self.subTest(command=command, data=type(data).__name__):
+                self.config.write_text(json.dumps(data))
+                done = self.cairn("config", *command)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(message, done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_null_peer_block_is_filled_in_by_an_edit(self):
+        data = json.loads(self.config.read_text())
+        data["invoke"] = {"pi": None}
+        self.config.write_text(json.dumps(data))
+        made = self.cairn("config", "set", "invoke.pi.model", "sonnet")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(json.loads(self.config.read_text())["invoke"]["pi"], {"model": "sonnet"})
 
     def test_an_edit_never_leaves_the_config_file_in_effect(self):
         """With $CAIRN_CONFIG set, an edit goes to that file or nowhere. A file that does

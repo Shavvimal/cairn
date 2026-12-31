@@ -44,6 +44,8 @@ Sources ──► Exporters ──► Markdown (.context/) ──► QMD index �
 - **Exporters** pull each source into clean markdown: Claude Code, Codex and Antigravity (agy) JSONL transcripts, Cursor's SQLite databases, Granola meeting transcripts (via its API), and service docs mirrored from your repos.
 - **QMD** indexes everything locally — BM25 full-text, vector embeddings, and an LLM reranker, all running on-device via `node-llama-cpp`.
 - **`/recall`** loads context before you start working, so you don't have to re-explain what you were doing.
+- **`cairn invoke`** runs another agent (Codex, Claude Code, Antigravity or Pi) headlessly as a peer, for a review or a second opinion, and records the whole exchange where recall finds it. See [ask another agent](#invoke-codex-invoke-claude-invoke-antigravity-invoke-pi-and-invoke-model--ask-another-agent).
+- **Model endpoints**: the harness and the model are two separate choices. One config entry describes a model server (Ollama, llama.cpp, a hosted provider), and every peer whose CLI speaks its API can run on it, so an open-weight model can work inside the Claude Code, Codex or Pi harness. See [Model endpoints](#model-endpoints-choose-the-harness-and-the-model-separately).
 - **Rex** (optional): in the Rex terminal multiplexer, one key resumes a recent session or jumps to the pane that already runs it, and recall can list what ran in one Rex session. See [Rex](#rex-resume-and-recall-from-your-terminal).
 
 Seven collections and one search index:
@@ -63,6 +65,7 @@ Seven collections and one search index:
 - [QMD](https://github.com/tobi/qmd): `npm install -g @tobilu/qmd`
 - [uv](https://docs.astral.sh/uv/) (for the `cairn` CLI)
 - Optional: [ripgrep](https://github.com/BurntSushi/ripgrep) (`brew install ripgrep`) for exact-match and regex search in `/search` and `/recall`
+- Optional: for `cairn invoke`, the CLI of each peer you call (`codex`, `claude`, `agy`, or [Pi](https://github.com/earendil-works/pi): `npm install -g @earendil-works/pi-coding-agent`). For a [model endpoint](#model-endpoints-choose-the-harness-and-the-model-separately), a model server such as [Ollama](https://ollama.com) or llama.cpp
 - Claude Code or Codex CLI (for the plugin + skills). See [acceptance evidence](docs/codex-acceptance.md) for tested clients and remaining desktop checks. The plugin also installs in Antigravity (`agy`): the install is checked, a live session is not yet ([record](docs/antigravity-acceptance.md)).
 
 ## Installation
@@ -300,30 +303,87 @@ back from agy's log afterwards). `cairn invoke antigravity --billing ROUTE` over
 in [references/peer-review.md](references/peer-review.md); the design is in
 [docs/agent-exchange-plan.md](docs/agent-exchange-plan.md).
 
-A peer can also run on a **model endpoint** in place of its own service: a local Ollama
-or llama.cpp server, or a hosted provider. An endpoint is one entry of the config. It
-lists the wire APIs its server speaks, each with its URL, and cairn works out which
-harness can use it: Claude Code drives the Anthropic Messages API, Codex the OpenAI
-Responses API, Pi all three, and Antigravity has no setting for another server.
+A peer can also run on another model server in place of its own service: see
+[Model endpoints](#model-endpoints-choose-the-harness-and-the-model-separately), next.
+
+### Model endpoints: choose the harness and the model separately
+
+A harness (Claude Code, Codex, Pi) and the model it runs on are two separate choices. By
+default each peer of `cairn invoke` runs on its own service. With `--endpoint NAME` it runs
+on a **model endpoint** instead: a local Ollama or llama.cpp server, or a hosted provider.
+So an open-weight model such as Kimi can do a review inside the Claude Code harness, the
+Codex harness or the Pi harness, with the same threads, records and exchange documents as
+any other round.
+
+An endpoint is one entry of the config, written once and used from every harness that can
+drive it. It lists the wire APIs its server speaks, each with its URL, and it names no
+harness. Each harness lists the wire APIs its CLI can drive. cairn joins the two:
+
+| Harness     | Wire APIs its CLI drives                                | On an endpoint |
+| ----------- | ------------------------------------------------------- | -------------- |
+| Claude Code | `anthropic-messages`                                    | yes |
+| Codex       | `openai-responses`                                      | yes |
+| Pi          | `openai-chat`, `openai-responses`, `anthropic-messages` | yes |
+| Antigravity | none                                                    | refused: `agy` has no setting for another model server |
+
+A harness and an endpoint that share no API are refused before anything starts, and the
+message names the harnesses that can use the endpoint. A new model server is one more
+config entry. A new harness is one registry row and one adapter.
 
 ```bash
 cairn config set invoke.endpoints.ollama '{"apis": {"anthropic-messages": "http://localhost:11434", "openai-responses": "http://localhost:11434/v1", "openai-chat": "http://localhost:11434/v1"}}'
 cairn config set invoke.endpoints.ollama.models.kimi kimi-k2.7-code:cloud   # a short name for a model id
 cairn config set invoke.endpoints.ollama.model kimi                         # the default model
 cairn invoke endpoints                                                      # who can run on it, and whether it answers
+cairn invoke claude --endpoint ollama --prompt "…"                          # Claude Code on the endpoint's default model
 cairn invoke codex --endpoint ollama --prompt "…"                           # the same endpoint, another harness
 cairn invoke pi --endpoint ollama --model kimi --prompt "…"
 ```
 
+The entry those commands write, with the other keys an endpoint takes:
+
+```json
+"invoke": {
+  "endpoints": {
+    "ollama": {
+      "apis": {
+        "anthropic-messages": "http://localhost:11434",
+        "openai-responses": "http://localhost:11434/v1",
+        "openai-chat": "http://localhost:11434/v1"
+      },
+      "model": "kimi",
+      "models": { "kimi": "kimi-k2.7-code:cloud" }
+    }
+  }
+}
+```
+
+- `apis` (required): each wire API the server speaks, with the URL a client of that API is given.
+- `model` and `models`: the default model, and short names for model ids.
+- `api_key_env`: the name of the environment variable that holds the key. The key itself never goes in the config.
+- `context_tokens`: the context window the server gives a model. Each harness is told.
+- `max_profile`: the highest permission profile a round on this endpoint may use (default `edit`).
+- `hint`: shown when the server does not answer. `env`: more variables for the peer.
+
+In a session, two skills cover both choices. `/invoke-model` takes a request that names the
+model first ("use kimi", "ask kimi to review this") or the harness and the model ("codex
+with kimi"): it reads `cairn invoke endpoints --json` and picks the endpoint and a harness
+that can run it. `/invoke-pi` drives the Pi harness, on Pi's own providers or on an endpoint.
+
 cairn asks the server whether it answers before it starts the peer. A thread stays on
 the endpoint and the server it started on, and the harness's own resume is refused for
 it. The key stays in an environment variable (`api_key_env` names it): cairn puts it in
-no command line and no record, and redacts it from the answer, the error and the
-exchange document. The peer's own stream files and its exported transcript keep what the
-peer printed. A round there takes no `--extra` and is capped at a permission profile
+no command line and no record, and redacts it from the answer, the progress, the error
+and the exchange document. The peer's own stream files and its exported transcript keep
+what the peer printed. A `status` or `tail` from a shell that does not hold the key
+variable withholds the peer's text and says so. A round there takes no `--extra` and is capped at a permission profile
 (`max_profile`, default `edit`); below `full` it takes no native permission flag. Nothing is written to the
 configuration of Claude Code, Codex or Pi. A Pi round is recorded as an exchange document
-when the caller is known. The design, the rules, the limits and the live evidence are in
+when the caller is known.
+
+Checked live with Ollama and a cloud model (Kimi) on Claude Code, Codex and Pi. A llama.cpp
+server takes the same kind of entry, but that pair has no live run on record yet. The
+design, the rules, the limits and the live evidence are in
 [docs/model-endpoints-spec.md](docs/model-endpoints-spec.md).
 
 ### `cairn routine`: run a peer on a schedule
@@ -570,6 +630,10 @@ cairn config unset invoke.claude.profiles.scheduled
 `config set` also takes `routines.<name>` (a JSON object), `routines.<name>.<field>` and
 `routines.<name>.outputs.<key>`; argv fields take only JSON arrays. `config unset` removes a
 routine, an optional routine field, an output or a profile, and re-validates the file.
+
+**Model endpoints.** `invoke.endpoints.<name>` holds one model server that a peer can run on
+with `--endpoint <name>`. The keys and the commands are under
+[Model endpoints](#model-endpoints-choose-the-harness-and-the-model-separately).
 
 **Owner labels.** `cairn invoke <peer> --owner LABEL` records who started a round, separate
 from the calling session: the thread, each round, the result line, the exchange document and
@@ -871,6 +935,8 @@ not add it back without `--force`. Deleting the block by hand counts as the same
 ```
 src/cairn/                 # the engine (config, schema, renderer, sources, CLI, sync)
 src/cairn/__main__.py      # the `cairn` dispatcher
+src/cairn/harnesses/       # harness adapters: one per peer CLI of cairn invoke (claude, codex, antigravity, pi)
+src/cairn/endpoints.py     # model endpoints: joins the harness table and the config's endpoint table
 src/cairn/multiplexers/    # where a session ran: placement types, and the Rex adapter (rex/, with cairn.lua)
 skills/                    # plugin skills (setup, cairn, recall, search, invoke-codex, invoke-claude, invoke-antigravity, invoke-pi, invoke-model)
 .claude-plugin/            # plugin.json + marketplace.json (this repo is both)

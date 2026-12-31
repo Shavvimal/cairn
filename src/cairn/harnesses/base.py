@@ -96,8 +96,10 @@ class InvokeRequest:
 class Event:
     """One normalised event from a peer's JSON stream.
 
-    ``kind`` is ``thread_started`` | ``message`` | ``progress`` | ``notice`` |
-    ``done``. ``status`` (``succeeded`` | ``failed``) is set on ``done`` only.
+    ``kind`` is ``thread_started`` | ``run_started`` | ``message`` | ``progress`` |
+    ``command`` | ``file_written`` | ``denied`` | ``notice`` | ``done``. ``status``
+    (``succeeded`` | ``failed``) is set on ``done`` only. ``run_started`` says that the
+    peer began the round's work again, so an earlier verdict and answer no longer stand.
     ``raw_type`` keeps the native event type for logs and status lines.
     """
 

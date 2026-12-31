@@ -164,14 +164,26 @@ cairn config unset invoke.endpoints.ollama
    in no argv and no record. A route names the variable. A key must have 8 characters or
    more, so that cairn can look for it. What cairn keeps clean: the answer (the answer
    file of Codex too), the progress, the error, the result line, the thread record and
-   the exchange document. cairn redacts the parsed text of each event, not the raw line.
-   What it does not: the peer's own output. A tool the model runs can read the variable,
-   as with the key of any CLI. If a server or a tool prints the key, the raw stream files
-   (`events-NN.jsonl`, `stderr-NN.log`, created readable by their owner only) and the
-   peer's own transcript, which cairn exports as a session document, hold it. A later
-   `status`, `tail` or adoption of a dead round redacts when its own shell has the key
-   variable; when it does not, the round says `redaction: not done`. Treat a run
-   directory and the exported session of such a round as sensitive.
+   the exchange document. One object owns this for the runner and for every later
+   reader (`Redactor` in `src/cairn/endpoints.py`). It takes the key out of each stream
+   line before the harness adapter reads the line. It decodes the line first, so a JSON
+   escape cannot hide the key, and no cut or quoting of an adapter comes before the
+   search. It also takes the key out of the answer file of Codex and out of the end of
+   stderr, where it reads more bytes than it keeps, so that the cut cannot leave a part
+   of the key.
+   What cairn does not keep clean: the peer's own output. A tool the model runs can read
+   the variable, as with the key of any CLI. If a server or a tool prints the key, the
+   raw stream files (`events-NN.jsonl`, `stderr-NN.log`, created readable by their owner
+   only) and the peer's own transcript, which cairn exports as a session document, hold
+   it. Treat a run directory and the exported session of such a round as sensitive.
+   A later `status`, `tail` or adoption of a dead round reads the key variable from its
+   own shell. With the variable, it redacts as the runner did. Without it, it cannot
+   look for the key, so it shows no text that it would have to read from the stream
+   itself: a finished round shows the record its runner wrote, and every other text of
+   the peer is withheld. The output, the result line and the record then carry
+   `redaction: withheld: ...`, which names the variable. A reader looks for the key that
+   the variable holds now. After a key changed, a replay of an older round's stream
+   (`tail`) can print the old key, if the peer printed it then.
 3. **What a round may carry.** A model on an endpoint has none of the checks of the
    peer's own service, and an open model may never refuse. `--extra` is refused on every
    endpoint round: raw native flags can name another provider, model or session, and no
@@ -294,7 +306,24 @@ and an adapter, and nothing else) and both rejected again, on what the fixes mis
 | A bad Pi thinking level was not refused on an endpoint | The effort is checked against the CLI's own list |
 | The guard test passed for a row that names an API its adapter does not speak | Each adapter refuses an API outside its row, and a test holds it |
 
-Left open on purpose: the peer's own transcript is exported as it is (rule 2), an auth
+A third round read the second fix commit (75c92b2): a fresh Claude agent, with the same
+two rubrics. Codex did not take part. Its service stopped the thread twice with a content
+flag ("possible cybersecurity risk"; the review tests how the key is handled), and the
+prompt was not reworded to pass the flag. The agent confirmed the design once more (a
+synthetic fifth harness needed two source files, a registry row and an adapter) and
+rejected the version on:
+
+| Finding | Change |
+|---|---|
+| `status` and `tail` printed the key from a shell without the key variable, and no output said that redaction was not done | Rule 2: a reader that cannot read the key withholds the text and says so; a finished round shows its record |
+| A key that an adapter cut or wrote as JSON reached the progress, and the cut of stderr could start inside the key | Rule 2: the key leaves the stream line before the adapter reads it; one owner (`Redactor`) for every reader |
+| `cairn config set` failed for ever on a config with CRLF line ends | The edit compares the bytes on disk |
+| Two cairn editors could still lose an edit | Each edit holds one lock from its read to its replace |
+| A config that is a JSON list, or whose `invoke` is not an object, gave a traceback | A message |
+| Seven rules had no test that fails without them | A test for each, and 19 more mutation probes |
+
+Left open on purpose: the peer's own transcript is exported as it is (rule 2), a replay
+with a changed key (rule 2), an auth
 style per endpoint, facts per model, a stored Pi credential under the provider name
 `cairn-<endpoint>` (it would win over the endpoint's key; cairn creates none),
 `cairn invoke tail` ending before Pi has settled, and a per-adapter classification of

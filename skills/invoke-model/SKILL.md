@@ -1,8 +1,8 @@
 ---
 name: invoke-model
-description: Run a peer agent on another model through `cairn invoke` with `--endpoint`, where the model comes from a model endpoint of the cairn config (a local Ollama or llama.cpp server, a hosted provider) and the agent is Claude Code, Codex or Pi. Resolves a model or server name to an endpoint and a compatible harness, then runs the round with progress readable mid-run and the exchange recorded in cairn. Use when the user says "use kimi", "ask muse", "run on ollama", "ask a local model", "model endpoint", "which models can I run", or names any model or model server that is not the harness's own (Kimi, Qwen, DeepSeek, a llama.cpp server), alone or together with a harness, such as codex with kimi.
+description: Run a peer agent on another model through `cairn invoke` with `--endpoint`, where the model comes from a model endpoint of the cairn config (a local Ollama or llama.cpp server, a hosted provider) and the agent is Claude Code, Codex or Pi. Resolves a model or server name to an endpoint and a compatible harness, then runs the round with progress readable mid-run and the exchange recorded in cairn. Use when the user says "use kimi", "ask muse", "run on ollama", "ask a local model", "run on a model endpoint", "which model endpoints do I have", or asks to run or ask any model or model server that is not the harness's own (Kimi, Qwen, DeepSeek, a llama.cpp server), alone or together with a harness, such as codex with kimi. Not for deploying or serving a model, and not for a model comparison that runs none.
 argument-hint: "[model or endpoint] [harness] [prompt]"
-allowed-tools: Bash(cairn:*), Bash(qmd:*), Read, AskUserQuestion, Monitor
+allowed-tools: Bash(cairn:*), Bash(qmd:*), Bash(claude --version *), Bash(codex --version *), Bash(pi --version *), Read, AskUserQuestion, Monitor
 ---
 
 Read [the harness contract](../../references/harnesses/contract.md) and its relevant
@@ -16,8 +16,8 @@ Then read [the peer review doctrine](../../references/peer-review.md).
 A round has two independent choices: the harness (the agent CLI) and the model endpoint
 (the server that runs the model). This skill resolves both from the config, then drives
 `cairn invoke <peer> --endpoint <name>`. The CLI is authoritative for flags: run
-`cairn invoke claude --help`. Nothing here names a model or a harness that the listing
-does not: a model, a provider or a harness added later needs no change to this skill.
+`cairn invoke claude --help`. Nothing here names a model or a provider that the listing
+does not: a model or a provider added later needs no change to this skill.
 
 ## 1. List the endpoints
 
@@ -25,8 +25,8 @@ does not: a model, a provider or a harness added later needs no change to this s
 cairn invoke endpoints --json
 ```
 
-In Codex, run it with escalated permissions: its sandbox blocks the network, and every
-server then reads as off.
+In Codex, run it, and each round on an endpoint, with escalated permissions: its sandbox
+blocks the network, and every server then reads as off.
 
 Each entry of `endpoints` has:
 
@@ -37,6 +37,8 @@ Each entry of `endpoints` has:
 - `model`: the default model. `models`: short names for model ids.
 - `problems`: by URL, why a server does not answer. `hint` says how to start it.
 - `max_profile`: the highest profile a round there may use.
+- `context_tokens`: the context window the server gives a model, or null. Pi needs
+  16,384 or more: below that, do not pick Pi.
 
 If the list is empty, no endpoint is configured. Tell the user, and offer the commands
 under "Add an endpoint". Do not invent an endpoint.
@@ -54,9 +56,11 @@ under "Add an endpoint". Do not invent an endpoint.
    - The user named one ("codex with kimi"): use it. If it is not a key of `peers`, say
      so, name the keys, and ask.
    - The user named none: use the harness this session runs in, when it is a key of
-     `peers` (its CLI is installed and it is the one the user works with). Otherwise
-     take the first key of `peers` whose `reachable` is true and whose CLI answers
-     `<cli> --version` (`claude`, `codex`, `pi`).
+     `peers` (it is the one the user works with). Otherwise take the first key of
+     `peers` whose `reachable` is true.
+   - Either way, check that its CLI is installed: `<cli> --version` (`claude`, `codex`
+     or `pi`). If it is not, say so and offer another key of `peers`. The install is the
+     user's to approve. If no harness passes, report that and stop.
 4. **Reachable.** Look at `peers[<harness>].reachable` only. If it is false, show the
    problem for that URL and the `hint`. If another harness of `peers` is reachable,
    offer it. Do not start a server or open a tunnel unless the user asks.
@@ -67,9 +71,10 @@ Tell the user in one line what was resolved: harness, endpoint, model.
 
 Default `--profile review`. A model on an endpoint has none of the checks of the
 harness's own service, and an open model may never refuse a harmful step. The engine
-refuses `--extra` on every endpoint round and a profile above `max_profile`. Below
-`full` it takes a built-in profile only: no native permission flag and no config profile
-with arguments of its own. Ask before `edit`. Do not raise `max_profile` yourself.
+refuses `--extra` on every endpoint round and a profile above `max_profile`. If the
+endpoint's `max_profile` is below `full`, a round takes a built-in profile only: no
+native permission flag and no config profile with arguments of its own. Ask before `edit`
+and before `full`. Raise `max_profile` only when the user asks.
 
 Pi has no shell below `full`. For a diff review on Pi, put the diff in the brief file.
 
@@ -85,6 +90,9 @@ cairn invoke codex --json --endpoint <name> --model <short name> --prompt-file <
 cairn invoke pi --json --endpoint <name> --prompt-file <brief.md> --profile review
 ```
 
+Pass `--effort` only when the user names one. On an endpoint the config's default effort
+is not used, and the engine checks the value for Claude Code and Pi only.
+
 A resume takes no `--endpoint`: the thread stays on the endpoint it started on.
 
 ```bash
@@ -96,6 +104,11 @@ harness's own resume would send its history to the harness's own service.
 
 The result line carries `endpoint` (name, API and URL) and `model` (the id that ran).
 Report both with the answer, so the user knows which model spoke.
+
+If the result, `status` or `tail` carries `redaction`, cairn withheld the peer's text:
+this shell does not hold the endpoint's key variable, so cairn cannot keep the key out of
+what it shows. Ask the user to export the variable, then read again. Never ask for the key
+itself.
 
 ## 5. Judge the answer
 
@@ -127,14 +140,17 @@ and check `peers` and `reachable`.
 
 ## Errors
 
-- Exit 2 with `INVOKE_ENDPOINT_UNREACHABLE`: the server does not answer. Show the hint.
-  Nothing started.
+- Exit 2 with `INVOKE_ENDPOINT_UNREACHABLE`: the server gave no answer to cairn's check,
+  and nothing started. In Codex, first run the command again with escalated permissions.
+  Then show the hint. cairn asks the server directly, with no proxy: for a server that
+  only a proxy reaches, `--skip-self-check` skips the check.
 - Exit 2 "serves ...; <peer> needs ...": the harness and the endpoint share no wire API.
   Pick a harness from `peers`.
 - Exit 2 "cannot run on a model endpoint": that harness has no setting for another model
   server.
-- Exit 2 "runs on endpoint": a resume named another endpoint. Omit `--endpoint`, or start
-  a new thread.
+- Exit 2 "a thread stays on the service it started on": a resume named another endpoint,
+  or named an endpoint for a thread of the harness's own service. Omit `--endpoint`, or
+  start a new thread.
 - Exit 2 "now resolves to": the config moved the endpoint to another URL after the last
   round. Ask the user. `--endpoint <name>` on the resume continues the thread there.
 - Exit 2 "is above max_profile", "cannot bound" or "--extra is not taken": lower the

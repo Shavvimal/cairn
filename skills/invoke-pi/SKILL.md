@@ -1,6 +1,6 @@
 ---
 name: invoke-pi
-description: Run the Pi coding agent headlessly through `cairn invoke pi` for a second opinion, a code review, a plan review or an independent pass, on Pi's own providers or on a model endpoint of the cairn config (a local Ollama or llama.cpp server), with progress readable mid-run, the session resumable later, and the exchange recorded in cairn. Use when the user says "invoke pi", "ask pi", "run pi", "pi review", "pi agent", or asks for a quality gate from Pi.
+description: Run the Pi coding agent headlessly through `cairn invoke pi` for a second opinion, a code review, a plan review or an independent pass, on Pi's own providers or on a model endpoint of the cairn config (a local Ollama or llama.cpp server), with progress readable mid-run, the session resumable later, and the exchange recorded in cairn. Use when the user says "invoke pi", "ask pi", "run pi", "pi review", "pi agent", or asks for a quality gate from Pi. Not for Raspberry Pi work, and not for developing Pi itself or an extension for it.
 argument-hint: "[prompt or gate name] [endpoint] [model]"
 allowed-tools: Bash(cairn:*), Bash(qmd:*), Bash(pi --version *), Bash(pi --list-models *), Read, AskUserQuestion, Monitor
 ---
@@ -30,8 +30,11 @@ anything longer than a few lines to a file and pass `--prompt-file`. Always ask 
 `VERDICT:` line when the task is a review.
 
 Pi has no shell below profile `full`, so it cannot run `git diff` or the tests itself.
-For a diff review, write the diff into the brief file (`git diff > <brief.md>`, then the
-question). For a test review, run the tests yourself and put the output in the brief.
+For a diff review, write the diff into the brief file, then the question:
+`git diff HEAD > <brief.md>` for the work in the tree (staged and unstaged), or
+`git diff main...HEAD` for a branch. A new file that git does not track yet is in neither:
+add its text. Check that the brief is not empty. For a test review, run the tests yourself
+and put the output in the brief.
 
 ## 2. Model
 
@@ -41,17 +44,19 @@ Two ways. If the user named a model or a server, look in this order:
    `cairn invoke endpoints --json`. If a `name`, a short name in `models` or a model id
    matches and `peers` holds `pi`, pass `--endpoint NAME` and, for a named model,
    `--model SHORT_NAME_OR_ID`. Pi needs no provider entry of its own for this. The
-   [invoke-model](../invoke-model/SKILL.md) skill describes the listing.
+   [invoke-model](../invoke-model/SKILL.md) skill describes the listing. In Codex, run
+   the listing with escalated permissions: its sandbox blocks the network, and every
+   server then reads as off.
 2. **Pi's own providers** (`pi --list-models`). If nothing in the config matches, pass
    `--model` as Pi takes it.
 
-If both match, use the endpoint and say so. If the user named nothing, omit both and Pi
-uses its own default model.
+If both match, use the endpoint and say so. If the user named nothing, omit both: the
+round takes the config's `invoke.pi.model`, or Pi's own default model when that is not set.
 
 `--effort` is a Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 `max`. cairn refuses any other value. Defaults come from the config
-(`cairn config show --json`, key `invoke.pi`); on an endpoint the default effort is not
-used. An endpoint whose `context_tokens` is below 16,384 is refused for Pi.
+(`cairn config show --json`, key `invoke.pi`); on an endpoint neither the default model
+nor the default effort of that key is used. An endpoint whose `context_tokens` is below 16,384 is refused for Pi.
 
 ## 3. Profile
 
@@ -74,7 +79,8 @@ Start it the way the host reference describes (Claude: `Bash` with `run_in_backg
 true`; Codex: `exec_command` with a long yield) and keep the handle:
 
 ```bash
-cairn invoke pi --json --prompt-file <brief.md> --endpoint <name> --profile review [--cd <repo>] [--timeout-s 1800]
+cairn invoke pi --json --prompt-file <brief.md> [--endpoint <name>] [--model <model>] [--effort <level>] \
+  --profile review [--cd <repo>] [--timeout-s 1800]
 ```
 
 Pi picks the session id. The first stderr line names it, as soon as Pi has printed its
@@ -101,7 +107,8 @@ critically per the doctrine, and say which model answered. If `model` is null, P
 default model ran. Pi itself exits 0 after a
 failed answer, so trust `status`, not the exit code of Pi. Exit codes of the command:
 0 succeeded; 2 a usage, endpoint or depth refusal; 75 thread busy; 124 wall-clock
-timeout; 125 idle timeout; 130 cancelled; 1 a failed answer.
+timeout; 125 idle timeout; 130 cancelled; otherwise Pi's own exit code, or 1 when Pi
+exited 0 after a failed answer.
 A round that did not succeed carries `code` and `fix`; `cairn errors CODE` gives the next step.
 
 ## 7. Debate
@@ -118,7 +125,9 @@ lists.
 
 Tell the user: the session id, the exchange document path from the result, the model and
 endpoint that ran, and how to continue: `cairn invoke pi --resume <session_id> --prompt "…"`.
-A thread on an endpoint continues with `cairn invoke` only.
+Every Pi thread continues through `cairn invoke pi --resume`: cairn has no `cairn resume`
+for Pi. A thread on Pi's own providers also opens in Pi itself with `pi --session <session_id>`.
+Do not open a thread that ran on an endpoint that way: Pi alone does not know the endpoint.
 
 ## Errors
 

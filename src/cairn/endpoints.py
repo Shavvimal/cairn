@@ -17,9 +17,11 @@ own retries and then fails with an error that names neither the endpoint nor the
 from __future__ import annotations
 
 import http.client
-from collections.abc import Iterable, Mapping
+import json
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
+from typing import Any
 from urllib.parse import urlsplit
 
 from .config import INVOKE_PEERS, EndpointSpec
@@ -38,6 +40,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 # ordinary text.
 MIN_SECRET_CHARS = 8
 REDACTED = "<endpoint key>"
+WITHHELD = "<withheld: the endpoint key is not set in this shell>"
 
 
 def wire_api(peer: str, endpoint: EndpointSpec) -> str | None:
@@ -80,34 +83,129 @@ def resolve_model(endpoint: EndpointSpec, asked: str | None) -> str:
     return endpoint.models.get(name, name)
 
 
-def secret_of(key_env: str | None, env: Mapping[str, str]) -> str | None:
-    """The endpoint key that the variable ``key_env`` holds in ``env``, for redaction.
-    ``None`` when the round had no key variable or the variable is not set here."""
-    if not key_env:
-        return None
-    key = env.get(key_env) or ""
-    return key if len(key) >= MIN_SECRET_CHARS else None
+def _map_strings(value: Any, change: Callable[[str], str]) -> Any:
+    """A decoded JSON ``value`` with ``change`` applied to every string in it, the names
+    of object members included."""
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, list):
+        return [_map_strings(item, change) for item in value]
+    if isinstance(value, dict):
+        return {change(key): _map_strings(item, change) for key, item in value.items()}
+    return value
 
 
-def redact(text: str, secret: str | None) -> str:
-    """``text`` with each copy of ``secret`` replaced by :data:`REDACTED`."""
-    return text.replace(secret, REDACTED) if secret else text
+def _saying(event: Event, text: str) -> Event:
+    """``event`` with ``text`` in place of what it says. What it is stays."""
+    return replace(
+        event,
+        text=text if event.text else event.text,
+        error=text if event.error else event.error,
+    )
 
 
-def redact_events(events: list[Event], secret: str | None) -> list[Event]:
-    """``events`` with ``secret`` redacted in their text and error. The parsed fields are
-    redacted, not the raw line: a replacement in the raw JSON could change a field name
-    or miss a key that JSON wrote with an escape."""
-    if not secret:
-        return events
-    return [
-        replace(
-            event,
-            text=redact(event.text, secret) if event.text else event.text,
-            error=redact(event.error, secret) if event.error else event.error,
+def _shape(event: Event) -> tuple[str, str | None, str]:
+    """What an event is, apart from what it says."""
+    return (event.kind, event.status, event.raw_type)
+
+
+@dataclass(frozen=True)
+class Redactor:
+    """What a reader of a round's output does about the endpoint key. It is the one owner
+    of that decision, for the runner and for every later reader, and it has three states.
+
+    - Open: the round had no key variable. Every text passes.
+    - Keyed: ``secret`` is the key. It is taken out.
+    - Blind: the round had a key variable (``missing`` names it) that this process
+      cannot read. Every text a peer wrote is withheld, because a reader that cannot look
+      for the key cannot say that a text is free of it. :attr:`note` says so.
+
+    The key is taken out of a stream line before the peer's adapter parses it
+    (:meth:`parse`), so no adapter ever holds it: what an adapter cuts, quotes or joins
+    cannot hide a part of it, and a new adapter needs no code for this.
+    """
+
+    secret: str | None = field(default=None, repr=False)
+    missing: str | None = None
+
+    @classmethod
+    def of(cls, key_env: str | None, env: Mapping[str, str]) -> Redactor:
+        """The redactor for a round whose endpoint key is in the variable ``key_env``
+        (``None``: the endpoint has no key), read from ``env``."""
+        if not key_env:
+            return cls()
+        key = env.get(key_env) or ""
+        return cls(secret=key) if len(key) >= MIN_SECRET_CHARS else cls(missing=key_env)
+
+    @property
+    def note(self) -> str | None:
+        """What a record or an output says when the text was withheld, else ``None``."""
+        if self.missing is None:
+            return None
+        return (
+            f"withheld: {self.missing} is not set in this shell, so the text of the peer is "
+            "not shown; the stream files of the round keep it"
         )
-        for event in events
-    ]
+
+    @property
+    def reach(self) -> int:
+        """How many bytes more than its limit a reader takes of a text that it cuts at
+        the start, so that the cut cannot leave the end of the key."""
+        return max((len(form.encode()) for form in self._forms()), default=0)
+
+    def _forms(self) -> tuple[str, ...]:
+        """The key as it is, and as JSON writes it inside a string, longest first."""
+        if not self.secret:
+            return ()
+        escaped = (
+            json.dumps(self.secret)[1:-1],
+            json.dumps(self.secret, ensure_ascii=False)[1:-1],
+        )
+        return tuple(sorted({self.secret, *escaped}, key=len, reverse=True))
+
+    def text(self, text: str) -> str:
+        """``text`` that a peer wrote, safe for a record: without the key, or withheld."""
+        if self.missing is not None:
+            return WITHHELD if text else text
+        for form in self._forms():
+            text = text.replace(form, REDACTED)
+        return text
+
+    def sweep(self, text: str) -> str:
+        """``text`` that the engine put together from parts that passed :meth:`text`: the
+        key is taken out once more when this process holds it. It is never withheld,
+        because the engine's own words carry no key."""
+        return text if self.missing is not None else self.text(text)
+
+    def parse(self, parse: Callable[[str], list[Event]], line: str) -> list[Event]:
+        """The events an adapter's ``parse`` reads from one stream ``line``, safe for a
+        record. A line that holds the key is parsed from a copy without it. If that copy
+        gives other events (the key was part of the protocol itself, such as a key that
+        equals an event type), the events stay and what they say is replaced."""
+        events = parse(line)
+        if self.missing is not None:
+            return [_saying(event, WITHHELD) for event in events]
+        clean = self._line(line)
+        if clean is None:
+            return events
+        safe = parse(clean)
+        if [_shape(event) for event in safe] != [_shape(event) for event in events]:
+            return [_saying(event, REDACTED) for event in events]
+        return safe
+
+    def _line(self, line: str) -> str | None:
+        """``line`` without the key, or ``None`` when it does not hold the key. A JSON
+        line is decoded first, so the key is found however JSON escaped it, and no cut of
+        an adapter comes before the search."""
+        if not self.secret:
+            return None
+        try:
+            data = json.loads(line)
+        except ValueError:
+            clean = self.text(line)
+            return None if clean == line else clean
+        cleaned = _map_strings(data, self.text)
+        return None if cleaned == data else json.dumps(cleaned, ensure_ascii=False)
 
 
 def target_for(
@@ -231,16 +329,15 @@ __all__ = [
     "MIN_SECRET_CHARS",
     "PROBE_TIMEOUT_S",
     "REDACTED",
+    "WITHHELD",
+    "Redactor",
     "describe",
     "describe_all",
     "mismatch",
     "peers_for",
     "probe",
     "probe_all",
-    "redact",
-    "redact_events",
     "resolve_model",
-    "secret_of",
     "target_for",
     "wire_api",
 ]

@@ -200,7 +200,7 @@ A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 ## Model endpoints
 
 A peer can run on a model endpoint (`cairn invoke <peer> --endpoint <name>`) in place of
-its own service. The design is in `docs/model-endpoints-spec.md`. Four rules keep it open
+its own service. The design is in `docs/model-endpoints-spec.md`. Five rules keep it open
 for a new provider and a new harness:
 
 - An endpoint is data (`EndpointSpec`, from `invoke.endpoints` in the config). It lists
@@ -218,11 +218,18 @@ for a new provider and a new harness:
 - The runner tests no peer name for an endpoint. What a round may not do on an endpoint
   (the profile cap, the thread's server, the environment) is checked once, in the runner,
   for every harness.
+- An adapter never holds the endpoint key. `Redactor` in `src/cairn/endpoints.py` takes
+  the key out of each stream line before `parse_event` reads it, and withholds the text
+  in a process that cannot read the key variable. Every text of a peer that becomes a
+  record or an output goes through it (`Redactor.parse`, `replay_file`, `_stderr_tail`,
+  `_finish`). Do not parse a stream line for a record in any other way, and do not add
+  key handling to an adapter.
 
 `tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
 that names an unknown wire API, one its adapter cannot route, an argv that leaves the
 route out, or a peer with no policy or subcommand, and `TestRoutes` fails when a route
-puts the key in an argv or an adapter routes an API outside its row. A new wire API is a name in `WIRE_APIS` of
+puts the key in an argv or an adapter routes an API outside its row. `TestRedactor` fails
+when a part of the key reaches an event's text through a cut or an escape of an adapter. A new wire API is a name in `WIRE_APIS` of
 `src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
 
 ## Adding a multiplexer
