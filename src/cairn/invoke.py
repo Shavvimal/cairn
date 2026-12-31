@@ -84,6 +84,7 @@ from .config import (
 from .endpoints import (
     Redactor,
     describe_all,
+    key_mark,
     mismatch,
     probe,
     resolve_model,
@@ -1459,13 +1460,17 @@ class EndpointBinding:
     @property
     def record(self) -> dict:
         """What a round keeps of it: the name, the wire API, the URL, and the name of the
-        variable that held the key (so a later reader can still redact). Never the key."""
-        return {
+        variable that held the key (so a later reader can still redact). Never the key:
+        for a key, a check value that tells a reader when its variable holds another."""
+        kept = {
             "name": self.target.name,
             "api": self.target.api,
             "url": self.target.url,
             "key_env": self.spec.api_key_env,
         }
+        if self.spec.api_key_env:
+            kept["key_check"] = key_mark(self.target.key)
+        return kept
 
     def apply(self, env: dict[str, str]) -> dict[str, str]:
         """``env`` with the endpoint's variables, the key and the route's variables,
@@ -1476,10 +1481,12 @@ class EndpointBinding:
 
 def _redactor(round_: dict) -> Redactor:
     """What this process does about the key of the endpoint a round ran on, for every
-    text it reads back from the peer's output. The round names the key variable, so this
-    works after the endpoint left the config. A process that cannot read the variable
-    withholds the text (:class:`cairn.endpoints.Redactor`)."""
-    return Redactor.of((round_.get("endpoint") or {}).get("key_env"), os.environ)
+    text it reads back from the peer's output. The round names the key variable and
+    holds a check value of the key, so this works after the endpoint left the config. A
+    process whose variable does not hold that key withholds the text
+    (:class:`cairn.endpoints.Redactor`)."""
+    endpoint = round_.get("endpoint") or {}
+    return Redactor.of(endpoint.get("key_env"), os.environ, endpoint.get("key_check"))
 
 
 def _positive(value: str) -> int:

@@ -106,8 +106,8 @@ The result line carries `endpoint` (name, API and URL) and `model` (the id that 
 Report both with the answer, so the user knows which model spoke.
 
 If the result, `status` or `tail` carries `redaction`, cairn withheld the peer's text:
-this shell does not hold the endpoint's key variable, so cairn cannot keep the key out of
-what it shows. Ask the user to export the variable, then read again. Never ask for the key
+this shell does not hold the key the round used, so cairn cannot keep the key out of what
+it shows. Ask the user to export the variable with that key, then read again. Never ask for the key
 itself.
 
 ## 5. Judge the answer
@@ -160,6 +160,9 @@ and check `peers` and `reachable`.
 - Exit 2 "got another round while this one was starting": run the command again.
 - Exit 2 "the variable ... is not set": the key variable is missing in this shell. Ask
   the user to export it. Never ask for the key itself.
+- Exit 2 "the key in ... holds white space" or "is shorter than": the value of the key
+  variable is not a key cairn can take (a line end from a file is the usual cause). Ask
+  the user to set it again.
 - A failed round whose error names the model: the id is wrong for that server. Run the
   listing and use a listed name.
 - Any other exit 2: the message names the fix. `cairn errors CODE` gives the next step.

@@ -375,8 +375,8 @@ the endpoint and the server it started on, and the harness's own resume is refus
 it. The key stays in an environment variable (`api_key_env` names it): cairn puts it in
 no command line and no record, and redacts it from the answer, the progress, the error
 and the exchange document. The peer's own stream files and its exported transcript keep
-what the peer printed. A `status` or `tail` from a shell that does not hold the key
-variable withholds the peer's text and says so. A round there takes no `--extra` and is capped at a permission profile
+what the peer printed. A `status` or `tail` from a shell that does not hold the round's
+key withholds the peer's text and says so. A round there takes no `--extra` and is capped at a permission profile
 (`max_profile`, default `edit`); below `full` it takes no native permission flag. Nothing is written to the
 configuration of Claude Code, Codex or Pi. A Pi round is recorded as an exchange document
 when the caller is known.

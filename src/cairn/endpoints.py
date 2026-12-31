@@ -16,8 +16,11 @@ own retries and then fails with an error that names neither the endpoint nor the
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import http.client
 import json
+import secrets
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -40,7 +43,10 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 # ordinary text.
 MIN_SECRET_CHARS = 8
 REDACTED = "<endpoint key>"
-WITHHELD = "<withheld: the endpoint key is not set in this shell>"
+WITHHELD = "<withheld: this shell does not hold the key of the round>"
+# The shortest start of the key that cairn takes out at the very end of a text: output
+# that stopped inside the key.
+_MIN_KEY_PART = 4
 
 
 def wire_api(peer: str, endpoint: EndpointSpec) -> str | None:
@@ -104,9 +110,36 @@ def _saying(event: Event, text: str) -> Event:
     )
 
 
-def _shape(event: Event) -> tuple[str, str | None, str]:
-    """What an event is, apart from what it says."""
-    return (event.kind, event.status, event.raw_type)
+def _key_fault(key: str) -> str | None:
+    """Why cairn cannot take ``key`` as an endpoint key, or ``None``."""
+    if len(key) < MIN_SECRET_CHARS:
+        return (
+            f"is shorter than {MIN_SECRET_CHARS} characters; cairn could not tell it from "
+            "ordinary text in the records. A server that needs no key takes no api_key_env"
+        )
+    if any(char.isspace() or not char.isprintable() for char in key):
+        return (
+            "holds white space or a control character (a line end from a file, for example); "
+            "a server would get another key than the one cairn looks for. Remove it"
+        )
+    return None
+
+
+def _digest(salt: str, key: str) -> str:
+    return hashlib.sha256(f"{salt}:{key}".encode()).hexdigest()[:4]
+
+
+def key_mark(key: str) -> str:
+    """A check value for ``key`` that a round records, as ``salt:digest``: four hex digits
+    of a salted SHA-256. It tells a later reader that its variable holds another key than
+    the round used. Sixteen bits cannot give the key back."""
+    salt = secrets.token_hex(4)
+    return f"{salt}:{_digest(salt, key)}"
+
+
+def _marked(key: str, mark: str) -> bool:
+    salt, _, digest = mark.partition(":")
+    return hmac.compare_digest(_digest(salt, key), digest)
 
 
 @dataclass(frozen=True)
@@ -116,35 +149,42 @@ class Redactor:
 
     - Open: the round had no key variable. Every text passes.
     - Keyed: ``secret`` is the key. It is taken out.
-    - Blind: the round had a key variable (``missing`` names it) that this process
-      cannot read. Every text a peer wrote is withheld, because a reader that cannot look
-      for the key cannot say that a text is free of it. :attr:`note` says so.
+    - Blind: the round had a key variable that does not hold the round's key in this
+      process (``blind`` says why). Every text a peer wrote is withheld, because a reader
+      that cannot look for the key cannot say that a text is free of it. :attr:`note`
+      says so.
 
     The key is taken out of a stream line before the peer's adapter parses it
-    (:meth:`parse`), so no adapter ever holds it: what an adapter cuts, quotes or joins
-    cannot hide a part of it, and a new adapter needs no code for this.
+    (:meth:`parse`). An adapter gets the line without the key and never the line with it:
+    what an adapter cuts, quotes, joins or keeps for a later line cannot hide a part of
+    the key, and a new adapter needs no code for this.
     """
 
     secret: str | None = field(default=None, repr=False)
-    missing: str | None = None
+    blind: str | None = None
 
     @classmethod
-    def of(cls, key_env: str | None, env: Mapping[str, str]) -> Redactor:
+    def of(cls, key_env: str | None, env: Mapping[str, str], mark: str | None = None) -> Redactor:
         """The redactor for a round whose endpoint key is in the variable ``key_env``
-        (``None``: the endpoint has no key), read from ``env``."""
+        (``None``: the endpoint has no key), read from ``env``. ``mark`` is the check
+        value the round recorded for its key (:func:`key_mark`)."""
         if not key_env:
             return cls()
         key = env.get(key_env) or ""
-        return cls(secret=key) if len(key) >= MIN_SECRET_CHARS else cls(missing=key_env)
+        if not key:
+            return cls(blind=f"{key_env} is not set in this shell")
+        if _key_fault(key) or (mark and not _marked(key, mark)):
+            return cls(blind=f"{key_env} holds another key in this shell than the round used")
+        return cls(secret=key)
 
     @property
     def note(self) -> str | None:
         """What a record or an output says when the text was withheld, else ``None``."""
-        if self.missing is None:
+        if self.blind is None:
             return None
         return (
-            f"withheld: {self.missing} is not set in this shell, so the text of the peer is "
-            "not shown; the stream files of the round keep it"
+            f"withheld: {self.blind}, so the text of the peer is not shown; the stream "
+            "files of the round keep it"
         )
 
     @property
@@ -164,48 +204,66 @@ class Redactor:
         return tuple(sorted({self.secret, *escaped}, key=len, reverse=True))
 
     def text(self, text: str) -> str:
-        """``text`` that a peer wrote, safe for a record: without the key, or withheld."""
-        if self.missing is not None:
+        """``text`` that a peer wrote, safe for a record: without the key, or withheld.
+        The start of the key at the very end of the text goes too: output can stop
+        inside the key."""
+        if self.blind is not None:
             return WITHHELD if text else text
         for form in self._forms():
             text = text.replace(form, REDACTED)
+        if self.secret:
+            body = text.rstrip()
+            for size in range(len(self.secret) - 1, _MIN_KEY_PART - 1, -1):
+                if body.endswith(self.secret[:size]):
+                    return body[:-size] + REDACTED + text[len(body) :]
         return text
 
     def sweep(self, text: str) -> str:
         """``text`` that the engine put together from parts that passed :meth:`text`: the
         key is taken out once more when this process holds it. It is never withheld,
         because the engine's own words carry no key."""
-        return text if self.missing is not None else self.text(text)
+        return text if self.blind is not None else self.text(text)
 
     def parse(self, parse: Callable[[str], list[Event]], line: str) -> list[Event]:
         """The events an adapter's ``parse`` reads from one stream ``line``, safe for a
-        record. A line that holds the key is parsed from a copy without it. If that copy
-        gives other events (the key was part of the protocol itself, such as a key that
-        equals an event type), the events stay and what they say is replaced."""
-        events = parse(line)
-        if self.missing is not None:
-            return [_saying(event, WITHHELD) for event in events]
-        clean = self._line(line)
-        if clean is None:
-            return events
-        safe = parse(clean)
-        if [_shape(event) for event in safe] != [_shape(event) for event in events]:
-            return [_saying(event, REDACTED) for event in events]
-        return safe
+        record. The adapter is called once, with the line without the key. A blind
+        reader has only the line as it is, so what its events say is replaced."""
+        if self.blind is not None:
+            return [_saying(event, WITHHELD) for event in parse(line)]
+        try:
+            clean = self._line(line)
+        except RecursionError:
+            # Nothing can be said about a line too deep to walk, so no adapter gets it.
+            return [Event("notice", text="a stream line was nested too deep to read")]
+        return parse(clean)
 
-    def _line(self, line: str) -> str | None:
-        """``line`` without the key, or ``None`` when it does not hold the key. A JSON
-        line is decoded first, so the key is found however JSON escaped it, and no cut of
-        an adapter comes before the search."""
+    def _line(self, line: str) -> str:
+        """``line`` without the key. A JSON line is decoded first, so the key is found
+        however JSON escaped it, and no cut of an adapter comes before the search. A
+        line that does not hold the key comes back as it is."""
         if not self.secret:
-            return None
+            return line
         try:
             data = json.loads(line)
         except ValueError:
-            clean = self.text(line)
-            return None if clean == line else clean
-        cleaned = _map_strings(data, self.text)
-        return None if cleaned == data else json.dumps(cleaned, ensure_ascii=False)
+            return self.text(line)
+        cleaned = _map_strings(data, self._string)
+        return line if cleaned == data else json.dumps(cleaned, ensure_ascii=False)
+
+    def _string(self, value: str) -> str:
+        """One decoded string without the key. A string that is JSON text itself (tool
+        arguments often are) is decoded and cleaned inside, to any depth, so no escape
+        of an inner level hides the key."""
+        if value.lstrip()[:1] in ("{", "[", '"'):
+            try:
+                inner = json.loads(value)
+            except ValueError:
+                pass
+            else:
+                cleaned = _map_strings(inner, self._string)
+                if cleaned != inner:
+                    value = json.dumps(cleaned, ensure_ascii=False)
+        return self.text(value)
 
 
 def target_for(
@@ -214,7 +272,7 @@ def target_for(
     """``endpoint`` resolved for a round of ``peer`` on ``model`` (an id). ``env`` is
     the peer's environment after the engine cleaned it, read for the variable that holds
     the key. Raises ``ValueError`` when the two share no wire API, or when that variable
-    is not set or holds too short a key."""
+    is not set or holds a key cairn cannot take (too short, or with white space)."""
     api = wire_api(peer, endpoint)
     if api is None:
         raise ValueError(mismatch(peer, endpoint))
@@ -226,12 +284,9 @@ def target_for(
                 f"the variable {endpoint.api_key_env} is not set; it holds the key of "
                 f"endpoint {endpoint.name}"
             )
-        if len(key) < MIN_SECRET_CHARS:
-            raise ValueError(
-                f"the key in {endpoint.api_key_env} is shorter than {MIN_SECRET_CHARS} "
-                "characters; cairn could not tell it from ordinary text in the records. "
-                "A server that needs no key takes no api_key_env"
-            )
+        fault = _key_fault(key)
+        if fault:
+            raise ValueError(f"the key in {endpoint.api_key_env} {fault}")
     return EndpointTarget(
         name=endpoint.name,
         api=api,
@@ -333,6 +388,7 @@ __all__ = [
     "Redactor",
     "describe",
     "describe_all",
+    "key_mark",
     "mismatch",
     "peers_for",
     "probe",

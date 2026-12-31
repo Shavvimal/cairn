@@ -219,8 +219,8 @@ for a new provider and a new harness:
   (the profile cap, the thread's server, the environment) is checked once, in the runner,
   for every harness.
 - An adapter never holds the endpoint key. `Redactor` in `src/cairn/endpoints.py` takes
-  the key out of each stream line before `parse_event` reads it, and withholds the text
-  in a process that cannot read the key variable. Every text of a peer that becomes a
+  the key out of each stream line before `parse_event` reads it, calls the adapter once
+  for each line, and withholds the text in a process that does not hold the round's key. Every text of a peer that becomes a
   record or an output goes through it (`Redactor.parse`, `replay_file`, `_stderr_tail`,
   `_finish`). Do not parse a stream line for a record in any other way, and do not add
   key handling to an adapter.

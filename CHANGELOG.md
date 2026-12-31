@@ -42,11 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     no record, and redacts it from the answer, the progress, the error, the result line
     and the exchange document. It takes the key out of each stream line before the
     harness adapter reads the line, so a cut or a JSON escape cannot hide a part of it.
-    A key has 8 characters or more. The raw stream files (now readable by their owner
+    A key has 8 characters or more and no white space. The raw stream files (now readable by their owner
     only) and the peer's exported transcript keep what the peer printed. A `status`, a
     `tail` or the adoption of a dead round in a shell that does not hold the key variable
     withholds the text of the peer and says so: the output, `cairn invoke status --json`,
-    the result line and the exchange document carry `redaction`. Nothing is written to
+    the result line and the exchange document carry `redaction`. So does a shell whose
+    variable holds another key: a round records a check value of its key (`key_check`,
+    four hex digits of a salted hash). Nothing is written to
     the configuration of Claude Code, Codex or Pi.
   - A round on an endpoint takes no `--extra` and cannot use a profile above the
     endpoint's `max_profile` (default `edit`). Below `full` it takes a built-in profile

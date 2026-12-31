@@ -523,17 +523,31 @@ class TestRedactor(unittest.TestCase):
 
     def test_the_three_states_follow_from_the_variable(self):
         none = endpoints.Redactor.of(None, {"ORCHARD_KEY": self.KEY})
-        self.assertEqual((none.secret, none.missing, none.note), (None, None, None))
+        self.assertEqual((none.secret, none.blind, none.note), (None, None, None))
         self.assertEqual(none.text(f"a {self.KEY}"), f"a {self.KEY}")
         keyed = self.keyed()
-        self.assertEqual((keyed.secret, keyed.missing, keyed.note), (self.KEY, None, None))
-        for env in ({}, {"ORCHARD_KEY": ""}, {"ORCHARD_KEY": "short"}):
-            with self.subTest(env):
-                blind = endpoints.Redactor.of("ORCHARD_KEY", env)
-                self.assertEqual((blind.secret, blind.missing), (None, "ORCHARD_KEY"))
-                assert blind.note is not None
-                self.assertIn("withheld: ORCHARD_KEY is not set in this shell", blind.note)
+        self.assertEqual((keyed.secret, keyed.blind, keyed.note), (self.KEY, None, None))
         self.assertNotIn(self.KEY, repr(keyed))
+        unset = "ORCHARD_KEY is not set in this shell"
+        other = "ORCHARD_KEY holds another key in this shell than the round used"
+        mark = endpoints.key_mark(self.KEY)
+        self.assertRegex(mark, r"^[0-9a-f]{8}:[0-9a-f]{4}$")
+        self.assertNotEqual(mark, endpoints.key_mark(self.KEY))  # salted
+        cases = [
+            ({}, None, unset),
+            ({"ORCHARD_KEY": ""}, None, unset),
+            ({"ORCHARD_KEY": "short"}, None, other),
+            ({"ORCHARD_KEY": self.KEY + "\r"}, None, other),
+            ({"ORCHARD_KEY": "brand-new-key-987654"}, mark, other),
+        ]
+        for env, check, why in cases:
+            with self.subTest(env=env):
+                blind = endpoints.Redactor.of("ORCHARD_KEY", env, check)
+                self.assertEqual((blind.secret, blind.blind), (None, why))
+                assert blind.note is not None
+                self.assertTrue(blind.note.startswith(f"withheld: {why}, so the text"))
+        same = endpoints.Redactor.of("ORCHARD_KEY", {"ORCHARD_KEY": self.KEY}, mark)
+        self.assertEqual(same.secret, self.KEY)
 
     def test_a_key_that_an_adapter_would_cut_never_reaches_the_adapter(self):
         """An adapter cuts a tool argument to 120 or 200 characters. A key that lies
@@ -565,30 +579,68 @@ class TestRedactor(unittest.TestCase):
                 ):
                     self.assertNotIn("key-0", redactor.text(f"request was {inner}"))
 
-    def test_a_line_without_the_key_is_parsed_once_and_unchanged(self):
+    def test_an_adapter_gets_each_line_once_and_never_with_the_key(self):
+        """An adapter can keep state from one line for the next, so it must not see a
+        line twice, and it must not see the key at all. A line without the key reaches
+        it as it is."""
         calls: list[str] = []
 
         def parse(line: str):
             calls.append(line)
             return get_harness("claude").parse_event(line)
 
-        line = self.tool_lines("ls -la")["claude"]
-        events = self.keyed().parse(parse, line)
-        self.assertEqual(calls, [line])
-        self.assertEqual(events, get_harness("claude").parse_event(line))
-
-    def test_a_key_that_is_a_word_of_the_protocol_keeps_the_events(self):
-        """With the key ``assistant``, the copy of the line without the key is no message
-        any more. The events stay as they are, and what they say is replaced."""
-        line = json.dumps(
+        plain = self.tool_lines("ls -la")["claude"]
+        events = self.keyed().parse(parse, plain)
+        self.assertEqual(calls, [plain])
+        self.assertEqual(events, get_harness("claude").parse_event(plain))
+        calls.clear()
+        self.keyed().parse(parse, self.tool_lines(f"curl -H {self.KEY}")["claude"])
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(self.KEY, calls[0])
+        # A key that is a word of the protocol: the adapter still gets no line with it.
+        calls.clear()
+        said_it = json.dumps(
             {
                 "type": "assistant",
-                "message": {"content": [{"type": "text", "text": "saw assistant"}]},
+                "message": {"content": [{"type": "text", "text": "an assistant"}]},
             }
         )
-        events = self.keyed("assistant").parse(get_harness("claude").parse_event, line)
+        self.keyed("assistant").parse(parse, said_it)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("assistant", calls[0])
+
+    def test_json_text_inside_a_string_is_searched_at_every_depth(self):
+        """Tool arguments are often JSON text inside a string, and that text can hold
+        JSON text again. Each level has its own escapes: a quote, a slash, an ampersand
+        written by its code point."""
+        for key in ('quo"ted-key-0123456789', "path/key&0123456789", "bäck\\slash-key-01234"):
+            inner = json.dumps({"token": key}).replace("/", "\\/").replace("&", "\\u0026")
+            twice = json.dumps({"request": inner})
+            for nested in (inner, twice, json.dumps({"deep": twice})):
+                line = json.dumps(
+                    {"type": "item.completed", "item": {"type": "agent_message", "text": nested}}
+                )
+                events = self.keyed(key).parse(get_harness("codex").parse_event, line)
+                self.assertEqual([event.kind for event in events], ["message"])
+                for piece in pieces(key):
+                    self.assertNotIn(piece, said(events), key)
+
+    def test_output_that_stops_inside_the_key_loses_the_part_it_wrote(self):
+        keyed = self.keyed()
+        self.assertEqual(keyed.text("401 bad key sekret-key-0123"), "401 bad key <endpoint key>")
+        self.assertEqual(keyed.text("bad key sekr\n"), "bad key <endpoint key>\n")
+        self.assertEqual(keyed.text("the word sek"), "the word sek")  # too short to be told
+        cut_line = '{"type":"message_end","message":{"role":"assistant","text":"key sekret-key-0123'
+        events = keyed.parse(get_harness("pi").parse_event, cut_line)
+        for piece in pieces(self.KEY):
+            self.assertNotIn(piece, said(events))
+
+    def test_a_line_too_deep_to_walk_is_left_out_not_a_crash(self):
+        deep = '{"type":"x","v":' + "[" * 5000 + f'"{self.KEY}"' + "]" * 5000 + "}"
+        events = self.keyed().parse(get_harness("claude").parse_event, deep)
         self.assertEqual(
-            [(event.kind, event.text) for event in events], [("message", "<endpoint key>")]
+            [(event.kind, event.text) for event in events],
+            [("notice", "a stream line was nested too deep to read")],
         )
 
     def test_a_reader_that_cannot_see_the_key_withholds_what_the_events_say(self):
@@ -1501,23 +1553,39 @@ class TestEndpointRounds(InvokeFixture):
         """JSON writes a quote with an escape, and a key can equal a word of the
         protocol (a role). The round still gets its verdict in both cases. For the
         protocol word, the whole text of the event is replaced."""
-        for key, answer in (
-            ('quo"ted-key-0123456789', "saw <endpoint key>"),
-            ("assistant", "<endpoint key>"),
-        ):
-            with self.subTest(key):
-                self.stub_log.unlink(missing_ok=True)
-                result, data = self.run_peer(
-                    "pi",
-                    "--endpoint",
-                    "keyed",
-                    env={"ORCHARD_KEY": key, "STUB_ANSWER": f"saw {key}"},
+        key = 'quo"ted-key-0123456789'
+        result, data = self.run_peer(
+            "pi", "--endpoint", "keyed", env={"ORCHARD_KEY": key, "STUB_ANSWER": f"saw {key}"}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(data["status"], "succeeded")
+        self.assertEqual(data["last_message"], "saw <endpoint key>")
+        self.assertRegex(data["endpoint"]["key_check"], r"^[0-9a-f]{8}:[0-9a-f]{4}$")
+        # A key that is a word of Pi's protocol (the role of a message). The adapter
+        # gets no line with the key, so it does not find the answer: the round fails,
+        # and nothing of the key's use is recorded.
+        self.stub_log.unlink(missing_ok=True)
+        result, data = self.run_peer(
+            "pi",
+            "--endpoint",
+            "keyed",
+            env={"ORCHARD_KEY": "assistant", "STUB_ANSWER": "saw assistant"},
+        )
+        self.assertEqual(data["status"], "failed")
+        run_dir = self.root / "data/logs/invoke/pi" / data["thread_id"]
+        self.assertNotIn("saw assistant", (run_dir / "thread.json").read_text())
+
+    def test_a_key_with_white_space_is_refused_before_anything_starts(self):
+        """A line end from a file is the common case. A server gets the key without
+        it, and cairn would look for the key with it."""
+        for key in ("sekret-key-0123456789\r", "sekret-key-0123456789\n", " sekret-key-0123456789"):
+            with self.subTest(key=key):
+                refused, data = self.run_peer(
+                    "claude", "--endpoint", "keyed", env={"ORCHARD_KEY": key}
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(data["status"], "succeeded")
-                self.assertEqual(data["last_message"], answer)
-                run_dir = self.root / "data/logs/invoke/pi" / data["thread_id"]
-                self.assertNotIn(f"saw {key}", (run_dir / "thread.json").read_text())
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn("the key in ORCHARD_KEY holds white space", data["error"])
+        self.assertEqual(self.stub_calls(), [])
 
     def test_a_key_at_the_start_of_the_stderr_tail_is_not_recorded(self):
         """The error keeps the last 2,000 characters of stderr. The key can lie across
@@ -1584,6 +1652,18 @@ class TestEndpointRounds(InvokeFixture):
                     "redaction: withheld: ORCHARD_KEY is not set in this shell", tail.stdout
                 )
                 self.assertIn(endpoints.WITHHELD, tail.stdout)
+        # A shell whose variable holds another key (a new one, after a change) is blind too.
+        stale, _ = self.invoke(
+            "tail",
+            data["thread_id"],
+            "--no-follow",
+            check_json=False,
+            env={"ORCHARD_KEY": "brand-new-key-987654"},
+        )
+        self.assertNotIn(key, stale.stdout)
+        self.assertIn(
+            "ORCHARD_KEY holds another key in this shell than the round used", stale.stdout
+        )
         # With the key in the shell, the same replay shows the text without it.
         tail, _ = self.invoke(
             "tail", data["thread_id"], "--no-follow", check_json=False, env={"ORCHARD_KEY": key}

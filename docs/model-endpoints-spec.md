@@ -162,13 +162,14 @@ cairn config unset invoke.endpoints.ollama
    cannot be read. `cairn invoke --resume` is the way to continue it.
 2. **The key.** cairn puts the key in the peer's environment (`CAIRN_ENDPOINT_KEY`) and
    in no argv and no record. A route names the variable. A key must have 8 characters or
-   more, so that cairn can look for it. What cairn keeps clean: the answer (the answer
+   more and no white space or control character, so that cairn can look for it. What cairn keeps clean: the answer (the answer
    file of Codex too), the progress, the error, the result line, the thread record and
    the exchange document. One object owns this for the runner and for every later
    reader (`Redactor` in `src/cairn/endpoints.py`). It takes the key out of each stream
-   line before the harness adapter reads the line. It decodes the line first, so a JSON
-   escape cannot hide the key, and no cut or quoting of an adapter comes before the
-   search. It also takes the key out of the answer file of Codex and out of the end of
+   line before the harness adapter reads the line. It decodes the line first, and JSON
+   text inside a string too, to any depth, so a JSON escape cannot hide the key, and no
+   cut or quoting of an adapter comes before the search. The adapter gets each line
+   once, without the key. Output that stops inside the key loses the part it wrote. It also takes the key out of the answer file of Codex and out of the end of
    stderr, where it reads more bytes than it keeps, so that the cut cannot leave a part
    of the key.
    What cairn does not keep clean: the peer's own output. A tool the model runs can read
@@ -181,9 +182,14 @@ cairn config unset invoke.endpoints.ollama
    look for the key, so it shows no text that it would have to read from the stream
    itself: a finished round shows the record its runner wrote, and every other text of
    the peer is withheld. The output, the result line and the record then carry
-   `redaction: withheld: ...`, which names the variable. A reader looks for the key that
-   the variable holds now. After a key changed, a replay of an older round's stream
-   (`tail`) can print the old key, if the peer printed it then.
+   `redaction: withheld: ...`, which names the variable. Each round with a key records a
+   check value of it (`key_check`: four hex digits of a salted hash, which cannot give
+   the key back). A reader whose variable holds another key, a new one after a change
+   for example, withholds the text in the same way.
+   Two limits stay. A key that equals a word of a harness's stream protocol makes that
+   stream unreadable for cairn, because the adapter gets no line with the key: the round
+   can then fail or end with no answer, and nothing leaks. A key that a peer prints in
+   another encoding (base64, a URL escape) is not found.
 3. **What a round may carry.** A model on an endpoint has none of the checks of the
    peer's own service, and an open model may never refuse. `--extra` is refused on every
    endpoint round: raw native flags can name another provider, model or session, and no
@@ -322,11 +328,25 @@ rejected the version on:
 | A config that is a JSON list, or whose `invoke` is not an object, gave a traceback | A message |
 | Seven rules had no test that fails without them | A test for each, and 19 more mutation probes |
 
-Left open on purpose: the peer's own transcript is exported as it is (rule 2), a replay
-with a changed key (rule 2), an auth
+A fresh agent then tried to break only those fixes (commit 35cd5ae). All five held:
+767,416 generated stream lines left no part of an ordinary key, and two loops of 100
+concurrent config edits kept 200 of 200. It found more of the same kind, and they are
+fixed too:
+
+| Finding | Change |
+|---|---|
+| A key variable with white space at an end (a line end from a file) was sent trimmed by the client, so the search missed the key the server echoed | Such a key is refused before anything starts |
+| A reader whose variable held another key showed the old one | The round's check value; that reader withholds the text |
+| The adapter was called twice for a line with the key, once with the key; an adapter that keeps state could give it back | The adapter gets each line once, without the key |
+| Output that stopped inside the key left its start; JSON text two levels deep kept the key; a line nested 2,000 deep ended the runner | Rule 2; a line too deep to walk is left out with a notice |
+
+Left open on purpose: the peer's own transcript is exported as it is (rule 2), a key
+that is a protocol word or is printed in another encoding (rule 2), an auth
 style per endpoint, facts per model, a stored Pi credential under the provider name
 `cairn-<endpoint>` (it would win over the endpoint's key; cairn creates none),
 `cairn invoke tail` ending before Pi has settled, and a per-adapter classification of
-errors (a Pi "Not logged in" text still gets the Claude keychain advice). An older
-defect was found on the way and is not part of this change: the Antigravity reference
-tells a caller to pass `--parent antigravity:ID`, which the engine refuses.
+errors (a Pi "Not logged in" text still gets the Claude keychain advice). Two older
+defects were found on the way and are not part of this change: the Antigravity reference
+tells a caller to pass `--parent antigravity:ID`, which the engine refuses, and
+`cairn config set` gives a traceback for a config whose `collections`, `sync`,
+`project_groups` or `repo_catalog` block is not an object.
