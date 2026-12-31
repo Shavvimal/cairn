@@ -88,8 +88,8 @@ cairn hook install --harness antigravity --grant-commands   # write cairn's allo
 The grant writes `command(...)` allow rules (rg, grep, ls, cat, head, tail, find, echo,
 `sed -n`, read-only `git` subcommands, pytest / ruff / mypy / `uv run` and `make` equivalents)
 and a deny set (`supabase`, `psql`, `terraform`, `aws`, `gcloud`, `kubectl`, `curl`, `wget`,
-`python`, `python3`, `git commit|push|checkout|stash|reset`, `read_file(.env*)`, the SSH
-directory) to
+`python`, `python3`, `git commit|push|checkout|stash|reset`, `read_file` and `write_file` of `.env*` and
+the SSH directory) to
 `~/.gemini/antigravity-cli/settings.json`, keeps every existing rule, skips a deny the user
 allows explicitly, and prints each rule it added. Tell the user what it wrote. A rule matches
 word by word (`command(git log)` covers `git log -3`, not `git` alone), every segment of a

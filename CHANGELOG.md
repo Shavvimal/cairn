@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Claude Code (`settings.json` in its config directory): `Read` and `Edit` rules for
     `~/.ssh/**`, `//**/.env` and `//**/.env.*`. The `//` form matches anywhere on the
     disk, and `.env.*` includes `.env.example`.
-  - agy (`settings.json` in its app data): `read_file` rules for the dotenv names that
-    `--grant-commands` already denied, and `read_file` and `write_file` rules for the SSH
+  - agy (`settings.json` in its app data): `read_file` and `write_file` rules for the
+    dotenv names that `--grant-commands` already denied to `read_file`, and for the SSH
     directory as an absolute path.
   - Codex: reported as not covered. Codex takes a file deny rule only in a permission
     profile, and its docs (read 2026-12-31) say that a permission profile does not apply
@@ -26,12 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The rules hold in every session of that CLI, not only in a peer run. They are
   tool-permission rules, not an operating-system sandbox: a shell command that the CLI
   may run can still read the files. A rule that the user allows explicitly is skipped and
-  reported, and a peer whose settings directory does not exist gets no file.
+  reported, and a peer whose settings directory does not exist gets no file. A rule that
+  is also in `permissions.ask` is denied, and every run prints a line that names it.
 
 ### Changed
 - `cairn hook install --harness antigravity --grant-commands` also denies the SSH
-  directory (`read_file` and `write_file`), because its deny set and the new command use
-  one list of secret rules.
+  directory and writes to the dotenv files (`write_file`), because its deny set and the
+  new command use one list of secret rules. It also prints a line for each deny rule that
+  is in `permissions.ask`.
 - The function that adds rules to a settings file (`grant_rules`, now in
   `cairn.harnesses.permission_file`) replaces the file in one step, keeps its mode,
   writes through a symlink, keeps non-ASCII text as it is, and stops when the file

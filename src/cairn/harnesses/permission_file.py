@@ -14,11 +14,19 @@ from pathlib import Path
 from ..storage import atomic_write
 
 
+def ask_note(rule: str) -> str:
+    """The line a command prints for a deny rule that is also in ``permissions.ask``."""
+    return f"  ! {rule} is also in permissions.ask: deny wins, so the CLI refuses and does not ask"
+
+
 def grant_rules(path: Path, allow: list[str], deny: list[str], *, dry_run: bool = False) -> dict:
     """Add allow and deny rules to a settings file, keeping every other setting and
     every existing rule. A deny rule whose target the user already allows explicitly
     is skipped, because deny beats allow and the grant must never silently reverse a
-    choice the user made. Returns ``{"added_allow", "added_deny", "skipped_deny"}``.
+    choice the user made. A deny rule that is also in ``permissions.ask`` is written,
+    because deny is the stricter of the two, and is named in ``deny_over_ask`` on
+    every call so that the caller can say so. Returns ``{"added_allow", "added_deny",
+    "skipped_deny", "deny_over_ask"}``.
 
     Nothing is written when nothing changes, or with ``dry_run``, so a second call is
     a no-op. A write replaces the file in one step, keeps its mode, writes through a
@@ -39,7 +47,7 @@ def grant_rules(path: Path, allow: list[str], deny: list[str], *, dry_run: bool 
     if not isinstance(permissions, dict):
         raise ValueError(f"{path}: permissions must be an object")
     current: dict[str, list] = {}
-    for key in ("allow", "deny"):
+    for key in ("allow", "deny", "ask"):
         value = permissions.get(key, [])
         if not isinstance(value, list):
             raise ValueError(f"{path}: permissions.{key} must be a list")
@@ -64,4 +72,11 @@ def grant_rules(path: Path, allow: list[str], deny: list[str], *, dry_run: bool 
             check_unchanged=True,
             expected=before,
         )
-    return {"added_allow": added_allow, "added_deny": added_deny, "skipped_deny": skipped_deny}
+    return {
+        "added_allow": added_allow,
+        "added_deny": added_deny,
+        "skipped_deny": skipped_deny,
+        "deny_over_ask": [
+            rule for rule in deny if rule in current["ask"] and rule not in skipped_deny
+        ],
+    }

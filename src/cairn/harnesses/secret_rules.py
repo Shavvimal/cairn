@@ -18,7 +18,7 @@ from ..storage import lock_path, locked
 from .antigravity import secret_deny_rules
 from .antigravity_registration import agy_settings
 from .claude import SECRET_DENY_RULES, user_settings_path
-from .permission_file import grant_rules
+from .permission_file import ask_note, grant_rules
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,7 @@ def _report(peer: str, target: SecretRules, dry_run: bool) -> SecretReport:
     lines += [
         f"  - skipped deny {rule}: it is in permissions.allow, which you chose" for rule in skipped
     ]
+    lines += [ask_note(rule) for rule in grant["deny_over_ask"]]
     lines.append(f"  scope: {target.scope}")
     return SecretReport(peer, not skipped, tuple(lines))
 

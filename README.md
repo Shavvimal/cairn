@@ -301,10 +301,11 @@ in [references/peer-review.md](references/peer-review.md); the design is in
 A peer loads the user settings of its own CLI, so `cairn invoke deny-secrets` puts the
 deny rules for secrets there. Claude Code gets `Read` and `Edit` rules for `~/.ssh/**`
 and for `.env` and `.env.*` files anywhere on the disk (`.env.example` included). agy
-gets `read_file` rules for the common dotenv names, and `read_file` and `write_file`
-rules for the SSH directory. The command writes only the rules that are missing, prints each one, keeps every
+gets `read_file` and `write_file` rules for the common dotenv names and for the SSH
+directory. The command writes only the rules that are missing, prints each one, keeps every
 other setting, and skips a rule that you allow explicitly, so a second run changes
-nothing. `--dry-run` writes nothing and `--peer NAME` takes one peer. The rules hold in
+nothing. A rule that you keep on `ask` is denied, because deny is the stricter of the
+two, and each run prints a line that names it. `--dry-run` writes nothing and `--peer NAME` takes one peer. The rules hold in
 every session of that CLI, not only in a peer run. They are tool-permission rules, not an
 operating-system sandbox: a shell command that the CLI may run can still read the files.
 Codex is not covered: it takes a file deny rule only in a permission profile, and a

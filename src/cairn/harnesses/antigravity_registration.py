@@ -30,7 +30,7 @@ from .antigravity import (
     settings_path,
     shell_rules_present,
 )
-from .permission_file import grant_rules
+from .permission_file import ask_note, grant_rules
 
 HOOK_NAME = "cairn"
 HOOKS_FILE_ENV = "CAIRN_ANTIGRAVITY_HOOKS_FILE"
@@ -100,6 +100,7 @@ def grant_read_only_commands(config: CairnConfig | None, *, tests: bool = True) 
         f"  - skipped deny {rule}: it is in permissions.allow, which you chose"
         for rule in grant["skipped_deny"]
     ]
+    lines += [ask_note(rule) for rule in grant["deny_over_ask"]]
     lines.append("Review them with: agy -p='/permissions'")
     return "\n".join(lines)
 

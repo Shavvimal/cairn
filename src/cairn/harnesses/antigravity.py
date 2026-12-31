@@ -657,13 +657,12 @@ def command_rules(commands: tuple[str, ...]) -> list[str]:
 
 
 def secret_deny_rules() -> list[str]:
-    """The deny rules for dotenv files (``read_file``) and the SSH directory
-    (``read_file`` and ``write_file``). agy's docs show no ``~`` in a rule target, so the
-    directory is written as an absolute path (a rule on a directory covers its subtree)."""
-    ssh = Path.home() / ".ssh"
-    return [f"read_file({name})" for name in DENY_FILES] + [
-        f"read_file({ssh})",
-        f"write_file({ssh})",
+    """The ``read_file`` and ``write_file`` deny rules for dotenv files and the SSH
+    directory. agy's docs show no ``~`` in a rule target, so the directory is written
+    as an absolute path (a rule on a directory covers its subtree)."""
+    targets = [*DENY_FILES, str(Path.home() / ".ssh")]
+    return [f"read_file({target})" for target in targets] + [
+        f"write_file({target})" for target in targets
     ]
 
 

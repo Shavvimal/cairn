@@ -68,7 +68,9 @@ class TestDenySecrets(StoreFixture):
         self.assertEqual(set(agy["permissions"]), {"deny"})
         self.assertIn("read_file(.env)", agy["permissions"]["deny"])
         self.assertIn("read_file(.env.production)", agy["permissions"]["deny"])
-        self.assertEqual(agy["permissions"]["deny"][-2:], [self.ssh_rule, self.ssh_write_rule])
+        self.assertIn("write_file(.env.production)", agy["permissions"]["deny"])
+        self.assertIn(self.ssh_rule, agy["permissions"]["deny"])
+        self.assertEqual(agy["permissions"]["deny"][-1], self.ssh_write_rule)
         self.assertIn(f"  + deny {self.ssh_rule}", out)
         # Codex is named, with the reason, and the run still exits 0.
         self.assertIn("codex: not covered. Codex takes a file deny rule only in", out)
@@ -114,6 +116,31 @@ class TestDenySecrets(StoreFixture):
         )
         self.assertNotIn("antigravity:", out)
         self.assertFalse(self.agy_settings.exists())
+
+    def test_a_rule_on_ask_is_denied_and_named_on_every_run(self):
+        self.claude_settings.write_text(
+            json.dumps({"permissions": {"ask": ["Read(//**/.env)", "Bash(git push *)"]}}),
+            encoding="utf-8",
+        )
+        note = (
+            "  ! Read(//**/.env) is also in permissions.ask: deny wins, so the CLI refuses "
+            "and does not ask"
+        )
+        code, out, _ = self.deny_secrets("--peer", "claude")
+        self.assertEqual(code, 0)
+        data = json.loads(self.claude_settings.read_text(encoding="utf-8"))
+        self.assertEqual(data["permissions"]["deny"], list(SECRET_DENY_RULES))
+        self.assertEqual(data["permissions"]["ask"], ["Read(//**/.env)", "Bash(git push *)"])
+        self.assertIn("claude: wrote 6 deny rules", out)
+        self.assertEqual(out.count("is also in permissions.ask"), 1)
+        self.assertIn(note, out)
+        # The second run writes nothing and still names the ask rule.
+        before = self.claude_settings.read_bytes()
+        code, out, _ = self.deny_secrets("--peer", "claude")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.claude_settings.read_bytes(), before)
+        self.assertIn("already holds", out)
+        self.assertIn(note, out)
 
     def test_codex_alone_is_refused_with_the_reason(self):
         code, out, _ = self.deny_secrets("--peer", "codex")
