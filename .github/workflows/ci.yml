@@ -25,14 +25,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --group dev --extra granola
-      - run: uv run ruff check src tests scripts/check-test-discriminates.py
-      - run: uv run ruff format --check src tests scripts/check-test-discriminates.py
+      - run: uv run ruff check src tests scripts/check-test-discriminates.py scripts/run-tests.py
+      - run: uv run ruff format --check src tests scripts/check-test-discriminates.py scripts/run-tests.py
       - run: uv run mypy
       # The exact and title-bare recall qrels run the skills' rg pass; without rg they skip.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
-      - run: uv run python -m unittest discover -s tests
-      # Tests must keep catalogs and lock files in their temp homes. Leaks come from
-      # subprocesses the tests spawn, so check the runner's real home afterwards.
+      # What `make test` runs: the suite on every core of the runner, each worker process
+      # in an empty home of its own.
+      - run: uv run python scripts/run-tests.py
+      # Tests must keep catalogs and lock files in their temp homes. A process that a test
+      # starts can still find the runner's real home, so check it afterwards.
       - name: tests left nothing in the runner home
         run: |
           for d in ~/.local/state/cairn ~/.cache/cairn; do
