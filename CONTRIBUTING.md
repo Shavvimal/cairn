@@ -126,7 +126,8 @@ two, so write the fixture first.
 `make test` runs `scripts/run-tests.py`. The script finds the tests as
 `python -m unittest discover -s tests` does, starts one worker process for each core and
 gives each test class to the next free worker. The tests of a class keep their order and
-stay in one process. On 18 cores the suite takes about 35 s, where one process took
+stay in one process. A module with a `setUpModule` or a `tearDownModule` goes to one worker
+as a whole, so that fixture runs once. On 18 cores the suite takes about 35 s, where one process took
 260 s (1,841 tests, 2026-12-31).
 
 Which classes share a process changes from run to run. So a test must pass whatever ran
@@ -171,9 +172,13 @@ times it showed. A test that still runs after 60 s is named while it runs.
 Options: `--jobs 1` runs the classes one after another, `--durations 20` lists the 20
 slowest tests, and `--logs DIR` keeps the whole output of every worker in `DIR`.
 
-Ctrl-C, `SIGTERM` and `SIGHUP` stop the run: the test that runs gets one interrupt, so
-its `finally` blocks and clean-ups run, and a worker that has not ended after 5 s is
-stopped. A worker whose parent process is gone ends at its next test.
+Ctrl-C, `SIGTERM` and `SIGHUP` stop the run, unless the run started with that signal
+ignored (`nohup`, or a background job of a script). The test that runs gets one
+`KeyboardInterrupt`, so its `finally` blocks and `with` blocks run. `tearDown` and the
+`addCleanup` functions do not run after an interrupt: `unittest` skips them, as it does
+in one process. A worker that has not ended after 5 s is stopped. Each worker is in a
+process group of its own, so a signal to the group of the script reaches the script
+only. A worker whose parent process is gone ends at its next test.
 
 ### Recording harness evidence
 

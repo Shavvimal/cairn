@@ -8,7 +8,8 @@ Usage:
 This is what ``make test`` and CI run. It finds the tests as
 ``python -m unittest discover -s tests`` does, starts N worker processes (N is the number
 of cores) and gives each test class to the next free worker. A class is the unit, so its
-tests keep their order and its ``setUpClass`` runs once.
+tests keep their order and its ``setUpClass`` runs once. A module that has a
+``setUpModule`` or a ``tearDownModule`` is one unit, so that fixture runs once too.
 
 These hold, so that the parallel run checks as much as one process did:
 
@@ -31,9 +32,10 @@ command that runs that one test again. The report ends with each skipped test an
 reason, and each warning with the number of times it showed. ``--logs DIR`` keeps the
 whole output of every worker.
 
-Ctrl-C, SIGTERM and SIGHUP stop the run: each worker gets an interrupt, so the test that
-runs can clean up, and a worker that has not ended after a few seconds is stopped. A
-worker whose parent is gone ends at its next test.
+Ctrl-C, SIGTERM and SIGHUP stop the run, unless the run started with that signal ignored
+(nohup, a background job of a script). Each worker that runs a test gets one interrupt
+from this process, so the ``finally`` blocks of the test run, and a worker that has not
+ended after a few seconds is stopped. A worker whose parent is gone ends at its next test.
 
 Exit codes: 0 every test passed, 1 a test failed or a rule above was broken, 2 usage
 error, 128 + N stopped by signal N (130 for Ctrl-C).
@@ -46,13 +48,13 @@ from __future__ import annotations
 import argparse
 import collections
 import contextlib
-import multiprocessing
+import json
 import multiprocessing.connection
-import multiprocessing.process
 import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -97,6 +99,8 @@ BAD = (FAIL, ERROR, UNEXPECTED_SUCCESS)
 
 # What the parent sends to a worker, and what a worker sends back.
 DISCOVERY = "discovery"
+WORKER_FLAG = "--worker"  # how this file starts itself as a worker
+STOP_SIGNAL = signal.SIGTERM  # what the parent sends to a worker to stop its test
 LIST = "list"
 READY = "ready"
 RUN = "run"
@@ -132,7 +136,12 @@ def left_in(home: Path) -> list[str]:
     return found
 
 
-def class_id(test: unittest.TestCase) -> str:
+def unit_of(test: unittest.TestCase) -> str:
+    """The unit a test runs in: its class, or its module when the module has a fixture
+    of its own, which must run once for all the classes of the module."""
+    module = sys.modules.get(type(test).__module__)
+    if hasattr(module, "setUpModule") or hasattr(module, "tearDownModule"):
+        return f"{type(test).__module__} (the module)"
     return f"{type(test).__module__}.{type(test).__qualname__}"
 
 
@@ -164,17 +173,27 @@ class Worker:
     start_dir: str
     classes: dict[str, list[unittest.TestCase]] | None = None
     own_suites: list[str] = []  # noqa: RUF012 (one process, one Worker)
-    interrupted_at: float = -GRACE_S
+    stopping: bool = False
 
 
-def on_interrupt(_signum: int, _frame: object) -> None:
-    """Raise KeyboardInterrupt in the test that runs, once. Ctrl-C reaches a worker from
-    the terminal and again from the parent, and the second one must not stop the
-    clean-up that the first one started."""
-    now = time.monotonic()
-    if now - Worker.interrupted_at >= GRACE_S:
-        Worker.interrupted_at = now
+def on_stop(_signum: int, _frame: object) -> None:
+    """The parent stops the run: raise KeyboardInterrupt in the test that runs, once.
+    A worker is in a process group of its own, so the parent is the only sender, and an
+    interrupt that a test sends to itself stays what Python makes of it."""
+    if not Worker.stopping:
+        Worker.stopping = True
         raise KeyboardInterrupt
+
+
+def worker_entry(setup: str) -> int:
+    """What a worker process runs: this file, started again with WORKER_FLAG."""
+    given = json.loads(setup)
+    sys.argv = sys.argv[:1]  # a test must not read the worker's own arguments
+    conn = multiprocessing.connection.Connection(given["fd"])
+    worker_main(
+        conn, given["index"], given["homes"], given["logs"], given["start_dir"], given["terms"]
+    )
+    return EXIT_OK
 
 
 def worker_main(
@@ -188,7 +207,7 @@ def worker_main(
     """Take one message after another until the parent says stop, or is gone."""
     worker_init(conn, index, homes, logs, start_dir, terms)
     try:
-        conn.send((READY,))  # from here on an interrupt goes to on_interrupt
+        conn.send((READY,))  # from here on the stop signal goes to on_stop
     except OSError:
         return  # the run ended while this worker started: the parent closed the pipe
     while True:
@@ -225,11 +244,9 @@ def worker_init(
     terms: str | None,
 ) -> None:
     Worker.conn = conn
-    # A process that a test starts must not hold the pipe to the parent, or keep the
-    # start method and the ignored interrupt that this worker was started with.
+    # A process that a test starts must not hold the pipe to the parent.
     os.set_inheritable(conn.fileno(), False)
-    multiprocessing.set_start_method(None, force=True)
-    signal.signal(signal.SIGINT, on_interrupt)
+    signal.signal(STOP_SIGNAL, on_stop)
     Worker.home = Path(homes) / f"worker-{index}"
     Worker.home.mkdir()
     Worker.log = Path(logs) / f"worker-{index}.log"
@@ -266,7 +283,7 @@ def discovered() -> dict[str, list[unittest.TestCase]]:
         found: dict[str, list[unittest.TestCase]] = {}
         suite = unittest.TestLoader().discover(Worker.start_dir)
         for test in flatten(suite, Worker.own_suites):
-            found.setdefault(class_id(test), []).append(test)
+            found.setdefault(unit_of(test), []).append(test)
         Worker.classes = found
     return Worker.classes
 
@@ -483,10 +500,17 @@ def restore_process(before: ProcessState) -> list[str]:
     if umask != before.umask:
         changed.append(f"umask: now {umask:03o}")
     for signum, handler in before.handlers.items():
-        if signal.getsignal(signum) is not handler:
-            changed.append(f"handler of {signal.Signals(signum).name}")
-            with contextlib.suppress(OSError, ValueError, TypeError):
-                signal.signal(signum, handler)
+        now_handler = signal.getsignal(signum)
+        if now_handler is handler:
+            continue
+        if handler is on_stop and now_handler is signal.SIG_DFL:
+            # A library that takes a handler away sets the default of the system
+            # (asyncio does). For the stop signal of this file that is no fault.
+            signal.signal(signum, handler)
+            continue
+        changed.append(f"handler of {signal.Signals(signum).name}")
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            signal.signal(signum, handler)
     return changed
 
 
@@ -499,7 +523,7 @@ class Slot:
     """One worker, as the parent sees it."""
 
     index: int
-    proc: multiprocessing.process.BaseProcess
+    proc: subprocess.Popen[bytes]
     conn: multiprocessing.connection.Connection
     job: str = ""  # the class it runs now (or "discovery"); empty when it has none
     test: str = ""  # the test it started last
@@ -585,6 +609,11 @@ def incomplete(expected: collections.Counter[str], tests: list[Record]) -> list[
     return problems
 
 
+def wait(proc: subprocess.Popen[bytes], seconds: float) -> None:
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(max(0.0, seconds))
+
+
 def ended_with(code: int | None) -> str:
     if code is None:
         return "no exit code"
@@ -616,10 +645,15 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--jobs and --durations take 0 or more, --slow-after more than 0")
     if not Path(args.start_dir).is_dir():
         parser.error(f"no directory {args.start_dir}")
+    if args.logs and Path(args.logs).exists() and not Path(args.logs).is_dir():
+        parser.error(f"--logs takes a directory, and {args.logs} is a file")
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == [WORKER_FLAG]:
+        return worker_entry(argv[1])
     args = parse(argv)
     if hasattr(sys.stdout, "reconfigure"):
         # A failure message can hold text that the terminal encoding cannot write.
@@ -630,7 +664,9 @@ def main(argv: list[str] | None = None) -> int:
     logs.mkdir()
     slots: list[Slot] = []
     for handled in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(handled, on_signal)
+        # A run that started with a signal ignored (nohup) goes on ignoring it.
+        if signal.getsignal(handled) is not signal.SIG_IGN:
+            signal.signal(handled, on_signal)
     try:
         return run(args, args.jobs or cores(), homes, logs, slots)
     except (KeyboardInterrupt, Stopped) as stop:
@@ -645,12 +681,14 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         ignore_signals()
         for slot in slots:
-            if slot.proc.is_alive():
+            if slot.proc.poll() is None:
                 slot.proc.kill()
-                slot.proc.join()
-        if args.logs:
-            shutil.copytree(logs, args.logs, dirs_exist_ok=True)
-        shutil.rmtree(root, ignore_errors=True)
+                slot.proc.wait()
+        try:
+            if args.logs:
+                shutil.copytree(logs, args.logs, dirs_exist_ok=True)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def ignore_signals() -> None:
@@ -660,11 +698,9 @@ def ignore_signals() -> None:
 
 
 def stop_workers(slots: list[Slot]) -> None:
-    """Give each worker that runs a class an interrupt, so the test can clean up, then
-    wait. The caller stops the ones that have not ended. After Ctrl-C in a terminal such
-    a worker gets the interrupt twice, and it takes the first one only. A worker with no
-    class, or one that is still starting, ends when its pipe closes: an interrupt would
-    only print a traceback."""
+    """Send each worker that runs a class the stop signal, so the test can clean up, then
+    wait. The caller stops the ones that have not ended. A worker with no class, or one
+    that is still starting, ends when its pipe closes."""
     for slot in slots:
         with contextlib.suppress(EOFError, OSError):
             while slot.conn.poll(0):  # what it sent and this process has not read yet
@@ -672,27 +708,45 @@ def stop_workers(slots: list[Slot]) -> None:
                     slot.ready = True
         with contextlib.suppress(OSError):
             slot.conn.close()
-        if slot.ready and slot.job and slot.proc.pid and slot.proc.is_alive():
+        if slot.ready and slot.job and slot.proc.poll() is None:
             with contextlib.suppress(OSError):
-                os.kill(slot.proc.pid, signal.SIGINT)
+                slot.proc.send_signal(STOP_SIGNAL)
     deadline = time.monotonic() + GRACE_S
     for slot in slots:
-        slot.proc.join(max(0.0, deadline - time.monotonic()))
+        wait(slot.proc, deadline - time.monotonic())
 
 
 def run(args: argparse.Namespace, jobs: int, homes: Path, logs: Path, slots: list[Slot]) -> int:
     started = time.monotonic()
     results = Results()
-    context = multiprocessing.get_context("spawn")
     terms = private_terms()
     for index in range(jobs):
-        ours, theirs = context.Pipe()
-        proc = context.Process(
-            target=worker_main,
-            args=(theirs, index, str(homes), str(logs), args.start_dir, terms),
-            name=f"{PROG}-worker-{index}",
+        ours, theirs = multiprocessing.connection.Pipe()
+        setup = {
+            "fd": theirs.fileno(),
+            "index": index,
+            "homes": str(homes),
+            "logs": str(logs),
+            "start_dir": args.start_dir,
+            "terms": terms,
+        }
+        # A plain process of this file, with the options of this interpreter (-W, -X, -O).
+        # The standard library has one function that lists them, and it is what
+        # multiprocessing calls. Standard input is empty, so a test that reads it does not
+        # wait for a person. The process group is its own, so Ctrl-C in a terminal reaches
+        # this process only, and a worker gets its one stop signal from here.
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                *subprocess._args_from_interpreter_flags(),  # type: ignore[attr-defined]
+                str(Path(__file__).resolve()),
+                WORKER_FLAG,
+                json.dumps(setup),
+            ],
+            pass_fds=(theirs.fileno(),),
+            stdin=subprocess.DEVNULL,
+            process_group=0,
         )
-        proc.start()
         theirs.close()
         slots.append(Slot(index, proc, ours))
 
@@ -704,13 +758,12 @@ def run(args: argparse.Namespace, jobs: int, homes: Path, logs: Path, slots: lis
     while any(slot.job for slot in slots):
         busy = [slot for slot in slots if slot.job]
         multiprocessing.connection.wait(
-            [waited for slot in busy for waited in (slot.conn, slot.proc.sentinel)],
-            timeout=min(1.0, args.slow_after),
+            [slot.conn for slot in busy], timeout=min(1.0, args.slow_after)
         )
         for slot in busy:
             # Ask first whether the worker is gone, then read what it sent before that. A
             # process that a test left can hold the pipe open, so its end says nothing.
-            gone = not slot.proc.is_alive()
+            gone = slot.proc.poll() is not None
             now = time.monotonic()
             while slot.job and slot.conn.poll(0):
                 try:
@@ -754,16 +807,16 @@ def run(args: argparse.Namespace, jobs: int, homes: Path, logs: Path, slots: lis
     for slot in slots:
         if slot.lost:
             continue
-        slot.proc.join(EXIT_WAIT_S)
-        if slot.proc.is_alive():
+        wait(slot.proc, EXIT_WAIT_S)
+        if slot.proc.poll() is None:
             results.problems.append(
                 f"worker {slot.index} did not end {EXIT_WAIT_S:.0f}s after its last class. "
                 "A test left a thread or a handler that keeps the process. Its last output:\n"
                 + tail_of(logs / f"worker-{slot.index}.log")
             )
-        elif slot.proc.exitcode != 0:
+        elif slot.proc.returncode != 0:
             results.problems.append(
-                f"worker {slot.index} ended with {ended_with(slot.proc.exitcode)} after its "
+                f"worker {slot.index} ended with {ended_with(slot.proc.returncode)} after its "
                 "last class. Something that a test left to run at exit failed. Its last "
                 "output:\n" + tail_of(logs / f"worker-{slot.index}.log")
             )
@@ -808,16 +861,16 @@ def feed(slot: Slot, queue: collections.deque[str], logs: Path, results: Results
 
 def lose(slot: Slot, logs: Path, results: Results) -> None:
     """The worker ended before it gave its result."""
-    slot.proc.join(GRACE_S)
+    wait(slot.proc, GRACE_S)
     doing = slot.doing or "nothing"
     say(RULE)
     say(
-        f"ERROR: worker {slot.index} ended with {ended_with(slot.proc.exitcode)} while it "
+        f"ERROR: worker {slot.index} ended with {ended_with(slot.proc.returncode)} while it "
         f"ran {doing}. A test ended the process, or the system stopped it. Its last output:"
     )
     say(tail_of(logs / f"worker-{slot.index}.log"))
     results.problems.append(
-        f"worker {slot.index} ended with {ended_with(slot.proc.exitcode)} while it ran {doing}"
+        f"worker {slot.index} ended with {ended_with(slot.proc.returncode)} while it ran {doing}"
     )
     slot.job, slot.test, slot.lost = "", "", True
 
