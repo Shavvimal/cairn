@@ -196,6 +196,7 @@ cairn invoke endpoints [--json]                            # model endpoints, th
 cairn invoke claude --endpoint <name> --prompt "…"         # a peer on another model server (claude, codex, pi)
 cairn invoke matrix [--json] [--tui]                       # each harness on each endpoint: ready, blocked or refused
 cairn invoke discover <url> [--name <name>]                # the wire APIs and models a server offers, and the lines that add it
+cairn invoke deny-secrets [--peer NAME] [--dry-run]        # keep every peer away from ~/.ssh and dotenv files, through its own settings; idempotent
 cairn agents list [--session SOURCE:ID] [--all]            # peer runs plus Claude/Codex subagents, with health
 cairn agents wait --session SOURCE:ID [--timeout-s N]      # block until the fan-out has exited
 ```

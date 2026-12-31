@@ -54,6 +54,7 @@ the provider too: ``--provider NAME --model NAME/ID`` (the form of Ollama's laun
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -71,6 +72,15 @@ from .base import (
 # hands it the endpoint (see the module docstring).
 ENDPOINT_EXTENSION = Path(__file__).with_name("pi_endpoint.mjs")
 ENDPOINT_ENV = "CAIRN_PI_ENDPOINT"
+# The extension that refuses tool calls on SSH keys and dotenv files. Pi has no
+# permission settings, so ``cairn invoke deny-secrets`` copies it into the extension
+# directory of Pi's agent directory, which Pi loads in every session. A round of
+# ``cairn invoke pi`` loads it from there too, below ``full`` as well: ``--no-approve``
+# drops a repository's extensions, not the user's (seen live on Pi 1.11.0, 2026-12-31).
+# Pi finds ``*.ts`` and ``*.js`` there, so the copy gets a ``.ts`` name.
+SECRET_EXTENSION = Path(__file__).with_name("pi_deny_secrets.mjs")
+SECRET_EXTENSION_NAME = "cairn-deny-secrets.ts"
+AGENT_DIR_ENV = "PI_CODING_AGENT_DIR"
 # A wire API of cairn's registry, as Pi names it.
 PI_API_NAMES: dict[str, str] = {
     "openai-chat": "openai-completions",
@@ -101,6 +111,12 @@ PI_THINKING: tuple[str, ...] = ("off", "minimal", "low", "medium", "high", "xhig
 # ``stopReason`` of an assistant message that ends a run well. Every other value
 # (``error``, ``aborted``, ``length``, ``toolUse``, ``deferred``) leaves no full answer.
 _STOP_OK = "stop"
+
+
+def agent_dir() -> Path:
+    """Pi's agent directory: ``$PI_CODING_AGENT_DIR`` if set, else ``~/.pi/agent``."""
+    override = os.environ.get(AGENT_DIR_ENV)
+    return Path(override).expanduser() if override else Path.home() / ".pi" / "agent"
 
 
 def _text_of(message: dict) -> str:

@@ -61,7 +61,9 @@ nor the default effort of that key is used. An endpoint whose `context_tokens` i
 ## 3. Profile
 
 Pi has no sandbox and asks for no approval: a tool call runs with the rights of the
-account, in any directory. A profile is therefore a tool allowlist.
+account, in any directory. A profile is therefore a tool allowlist. `cairn invoke deny-secrets`
+installs an extension that refuses tool calls on `~/.ssh` and dotenv files. It is a
+best-effort gate, not a sandbox.
 
 | Profile | Tools | Also |
 |---|---|---|

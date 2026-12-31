@@ -44,7 +44,10 @@ model name. A thread stays on the endpoint it started on, and the profile is cap
 
 Default `--profile review` (Codex sandbox `read-only`). Ask before `edit` (`workspace-write`)
 or `full` (`danger-full-access`). `--sandbox` passes a native Codex sandbox mode directly and
-overrides the profile. The record stores the exact flags that ran.
+overrides the profile. The record stores the exact flags that ran. Once `cairn invoke deny-secrets`
+ran on the machine, a `review` or `edit` round names a permission profile (`cairn-review`,
+`cairn-edit`) in place of the sandbox mode: the same sandbox, and it also refuses `~/.ssh`
+and dotenv files. `full`, `--sandbox` and a config profile with `--add-dir` run without it.
 
 `--profile` also accepts a name from `invoke.codex.profiles` in the config: a built-in
 `base` plus `extra_args`, limited to `--add-dir DIR` and `-c KEY=VALUE` pairs (keys that

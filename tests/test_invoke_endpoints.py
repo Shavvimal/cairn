@@ -363,6 +363,7 @@ class TestHarnessRowsAndRouters(unittest.TestCase):
                 "endpoints",
                 "matrix",
                 "discover",
+                "deny-secrets",
             },
         )
 
