@@ -268,7 +268,7 @@ document into a tracked file.
 Service docs is a verbatim mirror with no `--since`/`--all`:
 `cairn service-docs export [--clean]`.
 
-### `/invoke-codex`, `/invoke-claude`, `/invoke-antigravity`, `/invoke-pi` and `/invoke-model` — ask another agent
+### `/invoke-codex`, `/invoke-claude`, `/invoke-antigravity`, `/invoke-pi`, `/invoke-model` and `/setup-endpoint` — ask another agent
 
 Run another agent headlessly from either host, for an adversarial review, a plan review or
 an independent pass, and keep the whole exchange searchable:
@@ -284,6 +284,9 @@ cairn invoke antigravity --prompt "…" --model gemini-3.1-pro-high   # Google A
 cairn invoke pi --prompt "…"                                # the Pi coding agent
 cairn invoke endpoints                                      # model endpoints, and the peers that can run on each
 cairn invoke claude --endpoint ollama --model kimi --prompt "…"   # Claude Code on another model server
+cairn invoke matrix                                         # each harness on each endpoint: ready, blocked or refused
+cairn invoke matrix --tui                                   # the same in a terminal UI (Node.js 24 or later)
+cairn invoke discover http://localhost:11434 --name ollama  # what a server serves, and the lines that add it
 cairn agents list                                           # peer runs and subagents of this session, with health
 cairn agents wait --session claude:<id>                     # one completion notice for a whole fan-out
 ```
@@ -385,6 +388,52 @@ Checked live with Ollama and a cloud model (Kimi) on Claude Code, Codex and Pi. 
 server takes the same kind of entry, but that pair has no live run on record yet. The
 design, the rules, the limits and the live evidence are in
 [docs/model-endpoints-spec.md](docs/model-endpoints-spec.md).
+
+### `cairn invoke matrix`: what runs where
+
+A round has two independent choices: the harness (the agent CLI) and the model endpoint
+(the server that runs the model). `cairn invoke matrix` shows every harness against every
+endpoint of your config, and what each pair can do now.
+
+<p align="center">
+  <img src="docs/images/matrix-tui.svg" width="860" alt="The terminal UI of cairn invoke matrix. A table lists the harnesses codex, claude, antigravity and pi against the endpoints hosted, muse and ollama, each pair marked ready, blocked or refused. Below it the selected pair, claude on ollama, is drawn as two cards joined by a line with the wire API anthropic-messages and the word ready.">
+</p>
+
+```bash
+cairn invoke matrix            # a text table: one row per harness, one column per endpoint
+cairn invoke matrix --json     # the same data for a script or a skill
+cairn invoke matrix --tui      # the terminal UI in the picture
+```
+
+| State | Meaning |
+|---|---|
+| `ready` | The harness and the endpoint share a wire API, the CLI is on PATH, the key variable is set, the server answers, and a round takes the endpoint's key, context window and `env`. If the endpoint does not take the default profile of the harness, the command names one it takes (`--profile review`). |
+| `blocked` | The pair can run once its notes are dealt with. Each note names one cause: a missing CLI, an unset key variable, a key that cairn does not take (under 8 characters, or with white space), a context window that is too small for that harness, an `env` entry that sets a variable cairn or the route sets itself, a server that gives no answer. |
+| `refused` | The two share no wire API. No setting changes that. The note is the text a round would be refused with. |
+| `unchecked` | The pair can run, and no server was asked (`--no-check`). |
+
+In the terminal UI the arrow keys or `hjkl` move over the pairs. The panel below the
+table shows the selected pair from both sides: what the harness drives and which
+endpoints it can use, what the endpoint serves and which harnesses can use it, the wire
+API the two share, and the command that runs the pair. Enter gives that panel the whole
+screen, `r` asks each server again, `?` lists the keys and `q` ends it.
+
+The terminal UI needs Node.js 24 or later; the rest of cairn does not. Its first run
+copies the app into `$XDG_STATE_HOME/cairn/matrix-tui` and installs two npm packages
+there from a lockfile (`tui` 0.5.3 and `scriptc` 0.6.0, about 3 MB, with no install
+script). Without Node.js, `cairn invoke matrix` gives the same data as text.
+
+To add a server to the matrix, ask it what it serves:
+
+```bash
+cairn invoke discover http://localhost:11434 --name ollama
+```
+
+It prints the wire APIs the server has a route for, the models it lists, and the
+`cairn config set` lines that add it as an endpoint. No model runs, and nothing is
+written. The `/setup-endpoint` skill does the whole job from there: it chooses the
+models, checks that the context window fits a coding agent, writes the entry and
+proves it with one live round per harness.
 
 ### `cairn routine`: run a peer on a schedule
 
@@ -938,7 +987,7 @@ src/cairn/__main__.py      # the `cairn` dispatcher
 src/cairn/harnesses/       # harness adapters: one per peer CLI of cairn invoke (claude, codex, antigravity, pi)
 src/cairn/endpoints.py     # model endpoints: joins the harness table and the config's endpoint table
 src/cairn/multiplexers/    # where a session ran: placement types, and the Rex adapter (rex/, with cairn.lua)
-skills/                    # plugin skills (setup, cairn, recall, search, invoke-codex, invoke-claude, invoke-antigravity, invoke-pi, invoke-model)
+skills/                    # plugin skills (setup, cairn, recall, search, invoke-codex, invoke-claude, invoke-antigravity, invoke-pi, invoke-model, setup-endpoint)
 .claude-plugin/            # plugin.json + marketplace.json (this repo is both)
 plugin.json                # portable manifest (authoritative OpenAI settings)
 .agents/plugins/           # Codex GitHub marketplace

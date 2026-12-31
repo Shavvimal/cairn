@@ -55,6 +55,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -70,6 +71,8 @@ from . import errors
 from .config import (
     BILLING_ROUTES,
     INVOKE_PEERS,
+    NAME_RE,
+    NAME_RULE,
     PROFILES,
     TEMPLATE_TOKEN_RE,
     BillingPolicy,
@@ -79,14 +82,23 @@ from .config import (
     PeerPolicy,
     check_profile_args,
     get_config,
+    key_variable,
     resolve_profile,
+    state_home,
 )
 from .endpoints import (
+    REFUSED,
     Redactor,
+    allowed_profiles,
     describe_all,
+    discover,
+    endpoint_key,
+    env_refusal,
     key_mark,
+    matrix,
     mismatch,
     probe,
+    profile_refusal,
     resolve_model,
     target_for,
     wire_api,
@@ -124,14 +136,19 @@ from .harnesses.antigravity import (
 from .harnesses.claude import KEYCHAIN_GUIDANCE, keychain_failure
 from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
-from .multiplexers import PEER_SCRUB_ENV
+from .matrix_tui.launcher import TuiUnavailable
+from .matrix_tui.launcher import start as start_tui
 from .mutations import invalid_owner_message, valid_owner
+from .peer_env import CALLER_ENV, DEPTH_ENV, ENDPOINT_VARS_ENV, engine_owned
 from .registry import BY_NAME, HARNESS_BY_NAME, HOST_NAMES
 from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
 from .timeutil import now_iso
 
 # Exit codes (the contract the skills read).
+# The directory under the cairn state home that holds the runnable copy of the matrix TUI.
+TUI_STATE = "matrix-tui"
+
 EXIT_OK = 0
 EXIT_FATAL = 1
 EXIT_USAGE = 2
@@ -165,33 +182,6 @@ KILL_GRACE_S = 10.0
 INDEX_LOCK_TIMEOUT_S = 60.0
 INDEX_RETRY_INTERVAL_S = 1.0
 STDERR_TAIL = 2000
-
-# Environment a peer must not inherit: the caller's identity hints and plugin roots
-# (D13), plus the Claude Code session/messaging variables that would make a nested
-# ``claude`` act as a child of the caller, plus the variables of the caller's
-# multiplexer pane, with which a peer would act on that pane as if it were its own.
-SCRUBBED_ENV = (
-    "CLAUDE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CODEX_SESSION_ID",
-    "CAIRN_HARNESS",
-    "CLAUDE_PLUGIN_ROOT",
-    "PLUGIN_ROOT",
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    *PEER_SCRUB_ENV,
-)
-DEPTH_ENV = "CAIRN_INVOKE_DEPTH"
-CALLER_ENV = "CAIRN_INVOKE_CALLER"
-# The names of the variables an endpoint round set for its peer (the key, the route's,
-# the endpoint's own ``env``), comma-joined. A peer that starts another peer passes its
-# environment on; the nested round drops these, so it never runs on the endpoint of
-# its caller while its record says the peer's own service.
-ENDPOINT_VARS_ENV = "CAIRN_ENDPOINT_VARS"
 
 PUBLICATION_STEPS = ("exported", "caller_exported", "linked", "exchange_written", "indexed")
 _CALLER_REF = re.compile(rf"^({'|'.join(HOST_NAMES)}):\S+$")
@@ -1425,15 +1415,6 @@ def _open_private(path: Path) -> Any:
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab")
 
 
-def _engine_owned(name: str) -> bool:
-    """Whether the engine removes or sets the variable ``name`` for every peer."""
-    return (
-        name in SCRUBBED_ENV
-        or name.endswith("PLUGIN_ROOT")
-        or name in (DEPTH_ENV, CALLER_ENV, ENDPOINT_KEY_ENV, ENDPOINT_VARS_ENV)
-    )
-
-
 def scrubbed_env(depth: int, caller: str | None) -> dict[str, str]:
     """The environment a peer starts from: the caller's, without its identity hints and
     without what an endpoint round of the caller set (:data:`ENDPOINT_VARS_ENV`)."""
@@ -1441,7 +1422,7 @@ def scrubbed_env(depth: int, caller: str | None) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not _engine_owned(key) and key not in inherited
+        if not engine_owned(key) and key not in inherited
     }
     env[DEPTH_ENV] = str(depth + 1)
     env[CALLER_ENV] = caller or "unknown"
@@ -1599,38 +1580,18 @@ class Runner:
 
         ``--extra`` is refused on every endpoint round: raw native flags can name
         another provider, model or session, so the round would run elsewhere than its
-        record says, and no profile gives that right. A profile above ``max_profile``
-        is refused. Below ``full`` a round takes a built-in profile only: a native
-        permission flag and a config profile's own args can each widen what the peer
-        may do, and the cap cannot bound what it cannot read.
+        record says, and no profile gives that right. The rest is the profile rule
+        (:func:`cairn.endpoints.profile_refusal`).
         """
-        cap = endpoint.max_profile
-        allowed = ", ".join(PROFILES[: PROFILES.index(cap) + 1])
         if self.args.extra:
             raise UsageError(
                 f"--extra is not taken on an endpoint: native flags can send the round to "
-                f"another server than {endpoint.name}. Use --profile ({allowed}) and --model"
+                f"another server than {endpoint.name}. Use --profile "
+                f"({allowed_profiles(endpoint)}) and --model"
             )
-        if PROFILES.index(base) > PROFILES.index(cap):
-            raise UsageError(
-                f"profile {profile!r} is above max_profile {cap!r} of endpoint "
-                f"{endpoint.name}; choose {allowed}, or raise "
-                f"invoke.endpoints.{endpoint.name}.max_profile"
-            )
-        if cap == PROFILES[-1]:
-            return
-        unbounded = (
-            (" ".join(native), native),
-            (f"the config profile {profile!r} (its extra_args)", profile_args),
-        )
-        for label, given in unbounded:
-            if given:
-                raise UsageError(
-                    f"{label} passes native flags that max_profile {cap!r} of endpoint "
-                    f"{endpoint.name} cannot bound; use a built-in profile ({allowed}) with "
-                    f"no native flags, or raise invoke.endpoints.{endpoint.name}.max_profile "
-                    "to full"
-                )
+        refusal = profile_refusal(endpoint, profile, base, profile_args, native)
+        if refusal:
+            raise UsageError(refusal)
 
     def _bind(
         self,
@@ -1668,12 +1629,9 @@ class Runner:
             route = self.harness.endpoint_route(target)
         except ValueError as exc:
             raise UsageError(f"endpoint {endpoint.name}: {exc}") from None
-        clash = sorted(name for name in endpoint.env if name in route.env or _engine_owned(name))
-        if clash:
-            raise UsageError(
-                f"invoke.endpoints.{endpoint.name}.env sets {', '.join(clash)}, which cairn "
-                f"or the {self.peer} route to an endpoint sets itself; remove it from env"
-            )
+        refusal = env_refusal(self.peer, endpoint, route)
+        if refusal:
+            raise UsageError(refusal)
         self.binding = EndpointBinding(endpoint, target, route)
 
     def _check_destination(self, target: EndpointTarget, recorded: ThreadState | None) -> None:
@@ -3063,6 +3021,157 @@ def cmd_endpoints(config: CairnConfig, as_json: bool, check: bool) -> int:
     return EXIT_OK
 
 
+def _matrix_table(view: dict) -> list[str]:
+    """The matrix as aligned text lines: one row per harness, one column per endpoint."""
+    pairs = {(pair["harness"], pair["endpoint"]): pair for pair in view["pairs"]}
+    names = [row["name"] for row in view["endpoints"]]
+    rows = [["HARNESS", "CLI", *names]]
+    for harness in view["harnesses"]:
+        cells = []
+        for name in names:
+            pair = pairs[harness["name"], name]
+            cells.append(pair["state"] + (f" ({pair['api']})" if pair["api"] else ""))
+        rows.append([harness["name"], "found" if harness["path"] else "MISSING", *cells])
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+    return [
+        "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    ]
+
+
+def _server_text(row: dict) -> str:
+    """Whether the servers of one endpoint row of the matrix answer, in words."""
+    if row["servers"] is None:
+        return "not checked"
+    problems = [problem for problem in row["servers"].values() if problem]
+    if not problems:
+        return "answers"
+    hint = f"; {row['hint']}" if row["hint"] else ""
+    some = "" if len(problems) == len(row["servers"]) else " at one address"
+    return f"NO ANSWER{some}: " + "; ".join(problems) + hint
+
+
+def cmd_matrix(config: CairnConfig, as_json: bool, check: bool) -> int:
+    """Every harness against every model endpoint: whether each CLI is installed, whether
+    each server answers, and for each pair the wire API it would use or why it cannot
+    run. The TUI (``--tui``) reads the JSON form."""
+    view = matrix(config.invoke, scrubbed_env(0, None), check=check)
+    if as_json:
+        print(json.dumps(view, ensure_ascii=False))
+        return EXIT_OK
+    print("\n".join(_matrix_table(view)))
+    if not view["endpoints"]:
+        print("no model endpoints configured; see what a server serves: cairn invoke discover URL")
+    for row in view["endpoints"]:
+        key = "" if row["key_set"] else f"; the variable {row['api_key_env']} is not set"
+        model = row["model"] or "(pass --model)"
+        print(f"endpoint {row['name']}: {_server_text(row)}; model {model}{key}")
+    for pair in view["pairs"]:
+        if pair["state"] != REFUSED and pair["notes"]:
+            print(f"{pair['harness']} on {pair['endpoint']}: {'; '.join(pair['notes'])}")
+    return EXIT_OK
+
+
+def _endpoint_commands(
+    name: str | None, existing: EndpointSpec | None, found: dict, key_env: str | None
+) -> list[str]:
+    """The ``cairn config`` lines that make endpoint ``name`` match what ``discover``
+    found. A new endpoint is one line with its ``apis``. An endpoint that exists gets
+    one line per key that differs, so its models and its limits stay, and an ``unset``
+    for an API whose route the server said is not there. An API whose route gave no
+    clear answer (a timeout, a rate limit) is left as it is: a slow server must not cost
+    an endpoint a working API."""
+    target = f"invoke.endpoints.{name or 'NAME'}"
+    apis = found["apis"]
+    if existing is None:
+        lines = [["set", target, json.dumps({"apis": apis})]]
+    else:
+        lines = [
+            ["set", f"{target}.apis.{api}", url]
+            for api, url in apis.items()
+            if existing.apis.get(api) != url
+        ]
+        gone = [api for api in existing.apis if api in found["absent"]]
+        lines += [["unset", f"{target}.apis.{api}"] for api in gone]
+    if key_env and (existing is None or existing.api_key_env != key_env):
+        lines.append(["set", f"{target}.api_key_env", key_env])
+    return [shlex.join(["cairn", "config", *line]) for line in lines]
+
+
+def _discover(url: str, name: str | None, key_env: str | None) -> dict:
+    """``discover`` for the command line: the key is read from the variable ``key_env``
+    names, under the rules of an endpoint's ``api_key_env``, and each outcome that gives no
+    API is a refusal with the next step."""
+    if name is not None and not NAME_RE.match(name):
+        raise UsageError(f"--name {name!r} is invalid: {NAME_RULE}")
+    key = None
+    try:
+        if key_env:
+            env = scrubbed_env(0, None)
+            key = endpoint_key(key_variable("--key-env", key_env), env, "the server")
+        found = discover(url, key)
+    except (ConfigError, ValueError) as exc:
+        raise UsageError(str(exc)) from None
+    if not found["answers"]:
+        raise UsageError(
+            f"no server answers at {found['url']}: {found['problems'][0]}",
+            code="INVOKE_ENDPOINT_UNREACHABLE",
+        )
+    if not found["apis"] and found["needs_key"]:
+        raise UsageError(
+            f"the server at {found['url']} asks for a key before it shows its routes; run "
+            "again with --key-env VARIABLE (the name of the variable that holds the key)"
+        )
+    if not found["apis"] and found["key_refused"]:
+        raise UsageError(f"the server at {found['url']} refused the key in {key_env}")
+    return found
+
+
+def cmd_discover(
+    config: CairnConfig, url: str, name: str | None, key_env: str | None, as_json: bool
+) -> int:
+    """Ask the model server at ``url`` which wire APIs it serves and which models it
+    lists, and print the commands that add it as endpoint ``name``. Nothing is written."""
+    found = _discover(url, name, key_env)
+    if not found["apis"]:
+        return errors.fail(
+            "INVOKE_ENDPOINT_NO_API",
+            f"the server at {found['url']} proved no route of a wire API cairn knows: "
+            + "; ".join(found["problems"]),
+            exit=EXIT_FATAL,
+            prefix="Error: ",
+            as_json=as_json,
+        )
+    existing = config.invoke.endpoints.get(name) if name else None
+    found["commands"] = _endpoint_commands(name, existing, found, key_env)
+    if as_json:
+        print(json.dumps(found, ensure_ascii=False))
+        return EXIT_OK
+    print(f"{found['url']} answers")
+    for api, served in found["apis"].items():
+        print(f"  {api:19} {served}")
+    if found["models"] is not None:
+        print(f"  models              {', '.join(found['models']) or 'none listed'}")
+    for problem in found["problems"]:
+        print(f"  problem             {problem}")
+    if found["needs_key"]:
+        print("  key                 the server asks for one: run again with --key-env VARIABLE")
+    if found["key_refused"]:
+        print(f"  key                 the server refused the key in {key_env} on some routes")
+    for api in existing.apis if existing else ():
+        if api not in found["apis"] and api not in found["absent"]:
+            print(f"  kept                {api}: its route gave no clear answer; run this again")
+    if existing is None:
+        print("add it" + ("" if name else " (replace NAME)") + ":")
+    elif found["commands"]:
+        print(f"change it (endpoint {name} exists; each line changes one key):")
+    else:
+        print(f"endpoint {name} already has these addresses; nothing to change")
+    for command in found["commands"]:
+        print(f"  {command}")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -3183,6 +3292,32 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument(
         "--no-check", action="store_true", help="do not ask each server whether it answers"
     )
+    table = sub.add_parser(
+        "matrix",
+        help="every harness against every model endpoint: what each pair can do, and its state",
+    )
+    table.add_argument("--json", action="store_true")
+    table.add_argument(
+        "--no-check", action="store_true", help="do not ask each server whether it answers"
+    )
+    table.add_argument(
+        "--tui",
+        action="store_true",
+        help="show it in a terminal UI (needs Node.js 24 or later; the first run installs "
+        "its npm packages into the cairn state directory)",
+    )
+    found = sub.add_parser(
+        "discover",
+        help="ask a model server which wire APIs it serves and which models it lists",
+    )
+    found.add_argument("url", metavar="URL", help="the server, with or without a trailing /v1")
+    found.add_argument("--name", metavar="NAME", help="the endpoint name for the printed commands")
+    found.add_argument(
+        "--key-env",
+        metavar="VARIABLE",
+        help="the environment variable that holds the server's key (the name, not the key)",
+    )
+    found.add_argument("--json", action="store_true")
     return parser
 
 
@@ -3240,6 +3375,16 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_publish(config, args.thread_id, args.json)
         if args.command == "endpoints":
             return cmd_endpoints(config, args.json, not args.no_check)
+        if args.command == "matrix":
+            if args.tui:
+                if args.json or args.no_check:
+                    raise UsageError("--tui is the terminal UI; drop --json and --no-check")
+                # -P keeps the current directory off the import path of each read the
+                # TUI starts: a file named json.py in a cloned repository must not run.
+                start_tui([sys.executable, "-P", "-m", "cairn"], state_home() / "cairn" / TUI_STATE)
+            return cmd_matrix(config, args.json, not args.no_check)
+        if args.command == "discover":
+            return cmd_discover(config, args.url, args.name, args.key_env, args.json)
         return cmd_list_models(config, args.json)
     except UsageError as exc:
         return errors.fail(
@@ -3250,6 +3395,8 @@ def main(argv: list[str] | None = None) -> int:
             as_json=bool(getattr(args, "json", False)),
             peer=args.command if args.command in INVOKE_PEERS else None,
         )
+    except TuiUnavailable as exc:
+        return errors.fail("INVOKE_TUI_UNAVAILABLE", str(exc), exit=EXIT_FATAL, prefix="Error: ")
     except LookupError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_FATAL

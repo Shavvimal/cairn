@@ -59,7 +59,8 @@ background task's exit status; never treat elapsed time as completion.
 
 Invoke `/cairn:setup` explicitly; other workflows are `/cairn:cairn`, `/cairn:recall`,
 `/cairn:search`, `/cairn:invoke-codex`, `/cairn:invoke-claude`,
-`/cairn:invoke-antigravity`, `/cairn:invoke-pi` and `/cairn:invoke-model`.
+`/cairn:invoke-antigravity`, `/cairn:invoke-pi`, `/cairn:invoke-model` and
+`/cairn:setup-endpoint`.
 `disable-model-invocation` keeps setup explicit. Read the selected source's
 reference for native data, independently of Claude as the executing harness.
 
@@ -108,7 +109,8 @@ current session spawned with its execution state, activity and outcome. Run
 the last one exits. After a context reset, run `cairn agents list` before resuming work.
 
 Skills: `/cairn:invoke-codex`, `/cairn:invoke-claude`, `/cairn:invoke-antigravity` and
-`/cairn:invoke-pi` (one per harness), and `/cairn:invoke-model` (a model of a model
-endpoint, on a harness that can run it). All may be invoked by the model
+`/cairn:invoke-pi` (one per harness), `/cairn:invoke-model` (a model of a model
+endpoint, on a harness that can run it) and `/cairn:setup-endpoint` (adds a model server
+as an endpoint). All may be invoked by the model
 when the user asks for a peer run or a quality gate; the engine's read-only default profile,
 timeouts and depth guard bound what a run can do.

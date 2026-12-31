@@ -45,11 +45,13 @@ exit; the command decides it.
 | `INVOKE_BUSY` | 75 | yes | Another round of the thread holds the lock. |
 | `INVOKE_CANCELLED` | 130 | no | A signal stopped the round. |
 | `INVOKE_DENIED` | 2 | yes | The peer's tool calls were refused and nothing it did stands. |
+| `INVOKE_ENDPOINT_NO_API` | 1 | no | The server answers, but it proved no route of a wire API that cairn knows (cairn invoke discover). |
 | `INVOKE_ENDPOINT_UNREACHABLE` | 2 | no | No server answers at the address of the model endpoint (--endpoint). |
 | `INVOKE_FAILED` | the peer's exit code when it is positive, else 1 | no | The peer exited non-zero or without a final event, or its runner died and the round was adopted without one (outcome 'aborted' or 'unknown'). |
 | `INVOKE_IDLE_TIMEOUT` | 125 | yes | The round showed no activity for idle_timeout_s. |
 | `INVOKE_NESTED` | 2 | no | invoke started inside a peer run without --allow-nested. |
 | `INVOKE_TIMEOUT` | 124 | yes | The round hit its wall-clock timeout. |
+| `INVOKE_TUI_UNAVAILABLE` | 1 | no | The matrix TUI cannot start (cairn invoke matrix --tui). |
 | `INVOKE_USAGE` | 2 | no | The request was refused before spawning: a bad flag, profile, prompt, cwd, owner or resume target, or a failed self-check or permissions check. |
 | `MEMORY_DIR_MISSING` | 1 | no | cairn claude memory import found no Claude Code memory directory for the project. |
 | `MEMORY_IMPORT_WRITE_FAILED` | 1 | yes | cairn claude memory import could not write a decisions document. |
@@ -284,6 +286,17 @@ exit; the command decides it.
 - Shown in: 'code' and 'fix' in the result line
 - Raised at: `src/cairn/invoke.py:round_result`
 
+## INVOKE_ENDPOINT_NO_API
+
+- Meaning: The server answers, but it proved no route of a wire API that cairn knows (cairn invoke discover).
+- Why: An endpoint entry with no API that a harness can drive runs on no peer.
+- Next step: Check the address (the server root, or the URL that ends in /v1) and whether the server speaks the Anthropic Messages, OpenAI Responses or OpenAI Chat Completions API. The message lists what each route answered.
+- Verify: none
+- Exit: 1
+- Retryable: no
+- Shown in: stderr code line; --json failure object
+- Raised at: `src/cairn/invoke.py:cmd_discover`
+
 ## INVOKE_ENDPOINT_UNREACHABLE
 
 - Meaning: No server answers at the address of the model endpoint (--endpoint).
@@ -293,7 +306,7 @@ exit; the command decides it.
 - Exit: 2
 - Retryable: no
 - Shown in: stderr code line; --json failure object
-- Raised at: `src/cairn/invoke.py:_bind`
+- Raised at: `src/cairn/invoke.py:_bind`, `src/cairn/invoke.py:_discover`
 
 ## INVOKE_FAILED
 
@@ -338,6 +351,17 @@ exit; the command decides it.
 - Retryable: yes
 - Shown in: 'code' and 'fix' in the result line
 - Raised at: `src/cairn/invoke.py:round_result`
+
+## INVOKE_TUI_UNAVAILABLE
+
+- Meaning: The matrix TUI cannot start (cairn invoke matrix --tui).
+- Why: The TUI is a Node.js app: it needs a terminal and Node.js 24 or later, and its first run needs npm to install its packages into the cairn state directory.
+- Next step: Read the message: it names what is missing. The same data without the TUI: cairn invoke matrix.
+- Verify: none
+- Exit: 1
+- Retryable: no
+- Shown in: stderr code line
+- Raised at: `src/cairn/invoke.py:main`
 
 ## INVOKE_USAGE
 

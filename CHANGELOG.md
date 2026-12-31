@@ -5,6 +5,55 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.28.0]
+
+### Added
+- **`cairn invoke matrix`**: every harness against every model endpoint in one table.
+  Each harness row says whether its CLI is on PATH. Each endpoint says whether its server
+  answers and whether its key variable is set. A key, a context window or an `env` entry
+  that a round would refuse blocks the pair, in the words of the round. The command of a
+  pair holds `--profile review` when the endpoint does not take the peer's default
+  profile. Each pair has one of four states: `ready`,
+  `unchecked` (with `--no-check`), `blocked` (with each reason) or `refused` (no shared
+  wire API, with the reason a round would give). `--json` prints the same data.
+  `src/cairn/endpoints.py` computes it, so the rule for a pair stays in one place.
+- **`cairn invoke matrix --tui`**: the same data in a terminal UI. The arrow keys or
+  `hjkl` move over the pairs, the detail panel shows the selected harness and endpoint as
+  two cards joined by the wire API they share, Enter gives that detail the whole screen,
+  `r` asks each server again, `?` shows the keys and `q` ends it. The UI is a TypeScript app that ships in the wheel as source
+  (`src/cairn/matrix_tui/`) and runs on Node.js 24 or later. The first run copies it into
+  `$XDG_STATE_HOME/cairn/matrix-tui` and installs its npm packages there from the lockfile
+  (`tui` 0.5.3 of Vercel Labs and its dependency `scriptc` 0.6.0) with
+  `npm ci --ignore-scripts --omit=optional --omit=dev`: about 3 MB, no install script and
+  no native compiler. Without Node.js or npm the command exits 1 with the new code
+  `INVOKE_TUI_UNAVAILABLE` and names the plain command; so does a run with no terminal,
+  before anything is installed. The engine itself stays standard-library Python.
+- **`cairn invoke discover URL [--name NAME] [--key-env VARIABLE] [--json]`**: asks a
+  model server that is in no config which wire APIs it has a route for and which models it
+  lists, and prints the `cairn config` lines that add it. It sends one POST of an empty
+  object per wire API, so no model runs and nothing is billed, and one to a route that
+  cannot exist: a route counts only when its answer differs from that one, so a gateway
+  that answers every path alike proves nothing. It uses no proxy, follows no redirect,
+  and sends the key (read from the named variable) only to the host the caller named. The
+  key is held to the rules of a round (8 characters or more, no white space) and is
+  redacted from what the server sends back.
+  For an endpoint that exists, the printed lines change only the addresses that differ
+  and `unset` an API only when the server said its route is not there (an API whose
+  route gave no clear answer is kept), so its models and limits stay. No answer
+  is exit 2 (`INVOKE_ENDPOINT_UNREACHABLE`); a server that wants a key before it shows
+  its routes, or refuses the key, is exit 2 with the next step; a server with no known
+  route is exit 1 with the new code `INVOKE_ENDPOINT_NO_API`.
+- **The `setup-endpoint` skill**: sets up a model endpoint from a server address. It runs
+  `discover`, chooses the models and their short names, checks that the context window
+  fits a coding agent (64000 tokens or more), writes the entry, reads the matrix, and runs
+  one live round per harness with a prompt that needs a tool call. Its reference file has
+  the address, the start command and the context setting of Ollama, llama.cpp, LM Studio,
+  vLLM and a hosted provider, and says for each what was run and what is from documents.
+
+### Changed
+- CI has a second job, `tui`, which type-checks the TypeScript app and runs its tests on
+  Node.js 24. `make tui-check` runs the same locally.
+
 ## [2.27.0]
 
 ### Added

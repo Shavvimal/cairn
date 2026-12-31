@@ -1,0 +1,8 @@
+{"intent":"I want to add my GPU box to cairn as an endpoint the peers can run on","expected":"setup-endpoint"}
+{"intent":"can you set ollama up so that the peers can use it","expected":"setup-endpoint"}
+{"intent":"there is a server running llama cpp on my other machine, wire it in","expected":"setup-endpoint"}
+{"intent":"I started a new server that serves a model, make cairn know about it","expected":"setup-endpoint"}
+{"intent":"connect cairn to a hosted provider that needs a key","expected":"setup-endpoint"}
+{"intent":"walk me through the setup of an endpoint from scratch","expected":"setup-endpoint"}
+{"intent":"help me configure the endpoint for the box in the office","expected":"setup-endpoint"}
+{"intent":"pull a qwen build so each of the peers can take it as its model","expected":"setup-endpoint"}

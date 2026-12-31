@@ -117,7 +117,9 @@ it, as the doctrine says, and say which model gave it.
 
 ## Add an endpoint
 
-Only on the user's request. `apis` maps each wire API the server speaks
+Only on the user's request. The `setup-endpoint` skill does this in full: it asks the
+server what it serves, checks the context window and proves the entry with a live round.
+The short form: `apis` maps each wire API the server speaks
 (`anthropic-messages`, `openai-responses`, `openai-chat`) to the URL a client of that API
 is given. A new endpoint takes one JSON object:
 

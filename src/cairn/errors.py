@@ -587,8 +587,35 @@ _ENTRIES = (
         ("cairn", "doctor"),
         2,
         False,
-        ("src/cairn/invoke.py:_bind",),
+        ("src/cairn/invoke.py:_bind", "src/cairn/invoke.py:_discover"),
         "stderr code line; --json failure object",
+    ),
+    ErrorCode(
+        "INVOKE_ENDPOINT_NO_API",
+        "The server answers, but it proved no route of a wire API that cairn knows "
+        "(cairn invoke discover).",
+        "An endpoint entry with no API that a harness can drive runs on no peer.",
+        "Check the address (the server root, or the URL that ends in /v1) and whether "
+        "the server speaks the Anthropic Messages, OpenAI Responses or OpenAI Chat "
+        "Completions API. The message lists what each route answered.",
+        None,
+        1,
+        False,
+        ("src/cairn/invoke.py:cmd_discover",),
+        "stderr code line; --json failure object",
+    ),
+    ErrorCode(
+        "INVOKE_TUI_UNAVAILABLE",
+        "The matrix TUI cannot start (cairn invoke matrix --tui).",
+        "The TUI is a Node.js app: it needs a terminal and Node.js 24 or later, and its "
+        "first run needs npm to install its packages into the cairn state directory.",
+        "Read the message: it names what is missing. The same data without the TUI: "
+        "cairn invoke matrix.",
+        None,
+        1,
+        False,
+        ("src/cairn/invoke.py:main",),
+        "stderr code line",
     ),
     ErrorCode(
         "INVOKE_BUSY",

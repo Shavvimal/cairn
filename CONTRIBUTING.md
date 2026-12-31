@@ -239,7 +239,9 @@ for a new provider and a new harness:
   `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
 - The runner tests no peer name for an endpoint. What a round may not do on an endpoint
   (the profile cap, the thread's server, the environment) is checked once, in the runner,
-  for every harness.
+  for every harness. The profile rule (`profile_refusal`) and the environment rule
+  (`env_refusal`) are functions of `src/cairn/endpoints.py`, because the matrix asks them
+  too. The variables that cairn itself owns are in `src/cairn/peer_env.py`.
 - An adapter never holds the endpoint key. `Redactor` in `src/cairn/endpoints.py` takes
   the key out of each stream line before `parse_event` reads it, calls the adapter once
   for each line, and withholds the text in a process that does not hold the round's key. Every text of a peer that becomes a
@@ -247,12 +249,54 @@ for a new provider and a new harness:
   `_finish`). Do not parse a stream line for a record in any other way, and do not add
   key handling to an adapter.
 
+Two listings read the same join and must not restate it: `matrix` (every harness against
+every endpoint, `cairn invoke matrix`) and `discover` (what a server that is in no config
+serves, `cairn invoke discover`). `matrix` calls `target_for` and the adapter's
+`endpoint_route`, so a limit that an adapter raises there shows as a note of the pair, and
+then `env_refusal`. It calls `profile_refusal` for the default profile of the peer, and
+puts `--profile review` in the command when the endpoint refuses that profile.
+`discover` reads its key with `endpoint_key`, as `target_for` does, and passes what the
+server sent through `Redactor.text`: add no key rule to either listing. A new wire API
+also gets its route in `API_ROUTES` of `src/cairn/endpoints.py`; `TestDiscover` in
+`tests/test_invoke_matrix.py` fails when one has none.
+
 `tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
 that names an unknown wire API, one its adapter cannot route, an argv that leaves the
 route out, or a peer with no policy or subcommand, and `TestRoutes` fails when a route
 puts the key in an argv or an adapter routes an API outside its row. `TestRedactor` fails
 when a part of the key reaches an event's text through a cut or an escape of an adapter. A new wire API is a name in `WIRE_APIS` of
 `src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
+
+## The matrix TUI
+
+`cairn invoke matrix --tui` starts a TypeScript app, `src/cairn/matrix_tui/`. It is the
+one part of cairn that is not Python, and it ships in the wheel as source. Its
+`README.md` names each module.
+
+```bash
+make tui-install    # npm ci in src/cairn/matrix_tui (needs Node.js 24 or later)
+make tui-check      # tsc --noEmit, then node --test
+```
+
+CI runs `make tui-check` in its own job. `make check` stays Python only, so a machine
+with no Node.js still runs the gate.
+
+Rules, each with its guard:
+
+- The app decides nothing about the work. A state, a note and a command come from
+  `cairn invoke matrix --json`. `logic.ts` and `schema.ts` import no terminal library.
+- The engine's answer passes a strict schema (`MatrixSchema` in `logic.ts`): an unknown key
+  is an error. `tests/fixtures/invoke/matrix.json` is the contract of the two sides.
+  `TestMatrix.test_the_fixture_of_the_tui_has_the_keys_and_states_the_engine_prints` holds
+  it to the engine, and `logic.test.ts` parses it. If you add a key to the matrix, change
+  the fixture and the schema in the same commit.
+- Each npm package has an exact version, and the lockfile is committed
+  (`TestTuiLauncher.test_each_npm_package_has_an_exact_version`). A new version of `tui`
+  is its own change: read its changelog and run `make tui-check`.
+- The launcher copies each `.ts` module that is not a test. A module that a shipped
+  module imports must ship too
+  (`TestTuiLauncher.test_the_app_ships_its_modules_and_manifests_and_no_test`).
+- A test file ends in `.test.ts`. Any other `.ts` file in the folder ships to users.
 
 ## Adding a multiplexer
 
