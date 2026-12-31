@@ -5,6 +5,60 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.0]
+
+### Added
+- **Model endpoints**: a peer of `cairn invoke` can run on another model server (a local
+  Ollama or llama.cpp server, a hosted provider) in place of its own service, with
+  `--endpoint NAME`. The design and the live evidence are in
+  `docs/model-endpoints-spec.md`.
+  - An endpoint is one entry under `invoke.endpoints` in the config. `apis` maps each wire
+    API its server speaks (`anthropic-messages`, `openai-responses`, `openai-chat`) to its
+    URL. It also takes a default `model`, short model names (`models`), `api_key_env` (the
+    name of the variable that holds the key), `context_tokens`, `max_profile`, `hint` and
+    `env`. `cairn config set` and `unset` edit it, `cairn config show` and `cairn doctor`
+    report it.
+  - Each harness row in the registry names the wire APIs its CLI can drive. cairn works
+    out the pairs: Claude Code runs on `anthropic-messages`, Codex on `openai-responses`,
+    Pi on all three. Antigravity is refused, with the reason: `agy` has no setting for
+    another model server. A peer and an endpoint that share no API are refused before
+    anything starts, and the message names the peers that can use the endpoint.
+  - `cairn invoke endpoints [--json] [--no-check]` lists each endpoint, the peers that can
+    run on it with the API each would use, its models, and whether its server answers.
+  - Before a round starts, cairn asks the server whether it answers. No answer ends the
+    command with exit 2 and the new code `INVOKE_ENDPOINT_UNREACHABLE`, with the
+    endpoint's `hint`. `--skip-self-check` skips the request.
+  - A thread stays on the service it started on. A resume or a fork runs on the recorded
+    endpoint, and `--endpoint` with another name is refused.
+  - The key stays in the environment of the peer (`CAIRN_ENDPOINT_KEY`) and out of every
+    argv and record. Nothing is written to the configuration of Claude Code, Codex or Pi.
+  - A round on an endpoint cannot use a profile above the endpoint's `max_profile`
+    (default `edit`), and a native permission flag is refused there unless the cap is
+    `full`. The peer's own model check does not run there, and `--fast` is refused.
+  - The result line, `cairn invoke status --json`, the thread record and the exchange
+    document carry `endpoint` (name, API and URL).
+- **Pi as a peer**: `cairn invoke pi` runs the Pi coding agent headlessly
+  (`pi --mode json`), on Pi's own providers or on a model endpoint. cairn reads the verdict
+  from the stream, because Pi exits 0 after a failed answer. Pi has no sandbox, so a
+  profile is a tool allowlist: `review` reads and searches, `edit` also writes files,
+  `full` adds the shell. `review` and `edit` load no MCP server and no project extension.
+  Pi is a peer only: no hook, no host support and no export of Pi's own session files.
+- Two skills: `invoke-pi` (the Pi harness) and `invoke-model` (a request that names a
+  model or a model server, such as "use kimi" or "codex with kimi": it reads
+  `cairn invoke endpoints --json` and picks the endpoint and a harness that can run it).
+  The Claude, Codex and Antigravity invoke skills and the harness references name them.
+
+### Changed
+- `cairn hook install`, `cairn hook uninstall`, `cairn hook status`, `cairn hook handle`
+  and `cairn doctor` take for `--harness` only a harness that sends a session-end event
+  (`claude`, `codex`, `antigravity`). The choices derive from a new `hook` field of the
+  registry row. The accepted values are the same as before this release.
+- A fork is part of the request an adapter receives (`InvokeRequest.fork`). The Claude and
+  Codex adapters now write `--fork-session` and `codex exec fork` themselves, where the
+  runner used to edit their argv. The commands that run are the same.
+- `cairn config show --json`: `invoke` has two more keys, `pi` (the peer's defaults) and
+  `endpoints` (the endpoints by name).
+
 ## [2.26.0]
 
 ### Added

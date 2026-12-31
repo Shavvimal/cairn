@@ -35,6 +35,11 @@ named them ("astra high" means `gpt-6-astra` at `high`) or said "just run it". T
 come from the config (`cairn config show --json`, key `invoke.codex`). If the list says there
 is no model cache, ask the user to run `codex` once, then retry.
 
+Another model: `--endpoint NAME` runs Codex on a model endpoint of the config (a local or
+hosted server that speaks the OpenAI Responses API) in place of OpenAI. The model list
+above does not apply there. The `invoke-model` skill lists the endpoints and resolves a
+model name. A thread stays on the endpoint it started on, and the profile is capped there.
+
 ## 3. Profile
 
 Default `--profile review` (Codex sandbox `read-only`). Ask before `edit` (`workspace-write`)

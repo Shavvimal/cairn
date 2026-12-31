@@ -191,17 +191,24 @@ cairn invoke codex --resume <thread-id> --prompt "…"        # continue the sam
 cairn invoke cancel <thread-id>                            # stop a run
 cairn invoke publish <thread-id>                           # finish pending export/link/index
 cairn invoke list-models                                   # Codex model and effort catalogue
+cairn invoke pi --prompt "…"                               # the Pi agent, on Pi's own providers
+cairn invoke endpoints [--json]                            # model endpoints, the peers each can run, its models
+cairn invoke claude --endpoint <name> --prompt "…"         # a peer on another model server (claude, codex, pi)
 cairn agents list [--session SOURCE:ID] [--all]            # peer runs plus Claude/Codex subagents, with health
 cairn agents wait --session SOURCE:ID [--timeout-s N]      # block until the fan-out has exited
 ```
 
-The `invoke-codex`, `invoke-claude` and `invoke-antigravity` skills drive these; the doctrine for adversarial
+The `invoke-codex`, `invoke-claude`, `invoke-antigravity` and `invoke-pi` skills drive these, one
+per harness, and `invoke-model` picks a model endpoint and a harness for it; the doctrine for adversarial
 review lives in `references/peer-review.md`. Defaults (model, effort, profile, timeouts) are
 config as data under the `invoke` block: `cairn config set invoke.codex.effort medium`.
 Claude and Codex also take named profiles under `invoke.<peer>.profiles`: a built-in `base`
 plus native `extra_args`, usable as `--profile NAME`. A profile cannot drop its base's deny
 rules or switch to a looser permission mode. `--owner LABEL` records who started a round
 (`routine:<name>` for a routine) on the thread, the result line and the peer session.
+A model endpoint is config as data too (`invoke.endpoints.<name>`: the wire APIs a model
+server speaks with their URLs, a default model, short model names). A peer runs on it with
+`--endpoint` when the two share a wire API, and a thread stays on the endpoint it started on.
 
 ## One folder per session
 

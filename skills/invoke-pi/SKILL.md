@@ -1,0 +1,119 @@
+---
+name: invoke-pi
+description: Run the Pi coding agent headlessly through `cairn invoke pi` for a second opinion, a code review, a plan review or an independent pass, on Pi's own providers or on a model endpoint of the cairn config (a local Ollama or llama.cpp server), with progress readable mid-run, the session resumable later, and the exchange recorded in cairn. Use when the user says "invoke pi", "ask pi", "run pi", "pi review", "pi agent", or asks for an open-model quality gate from Claude or Codex.
+argument-hint: "[prompt or gate name] [endpoint] [model]"
+allowed-tools: Bash(cairn:*), Bash(qmd:*), Read, AskUserQuestion, Monitor
+---
+
+Read [the harness contract](../../references/harnesses/contract.md) and its relevant
+Claude, Codex or Antigravity reference from this installed package before host-specific
+operations.
+Then read [the peer review doctrine](../../references/peer-review.md).
+
+
+# Invoke Pi
+
+The engine is `cairn invoke pi`. This skill only drives it. The CLI is authoritative for
+flags: run `cairn invoke pi --help`. Every run is recorded under cairn's data root, and an
+exchange document with the prompt, progress, answer and result per round lands in the
+calling session's folder. Pi's own session file is not exported yet, so the exchange
+document is the record.
+
+Pi must be installed (`pi --version`). If it is not, tell the user: the install is theirs
+to approve.
+
+## 1. Prompt
+
+Take the prompt from the user's words, or pick a gate prompt from the doctrine. Write
+anything longer than a few lines to a file and pass `--prompt-file`. Always ask for the
+`VERDICT:` line when the task is a review.
+
+## 2. Model
+
+Two ways, and the user's words decide:
+
+- **A model endpoint of the cairn config** (a local or hosted model server). Run
+  `cairn invoke endpoints --json` and pick an entry whose `peers` holds `pi`, then pass
+  `--endpoint NAME` and, if the user named a model, `--model SHORT_NAME_OR_ID`. Pi needs
+  no provider entry of its own for this. The `invoke-model` skill describes the listing.
+- **Pi's own providers** (what `pi --list-models` shows). Pass `--model` as Pi takes it,
+  or omit it for Pi's default.
+
+`--effort` is a Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+`max`. Defaults come from the config (`cairn config show --json`, key `invoke.pi`).
+
+## 3. Profile
+
+Pi has no sandbox and asks for no approval: a tool call runs with the rights of the
+account, in any directory. A profile is therefore a tool allowlist.
+
+| Profile | Tools | Also |
+|---|---|---|
+| `review` (default) | read, grep, find, ls | no MCP server, no project extension |
+| `edit` | review plus edit and write, in any directory the account can write | no MCP server, no project extension |
+| `full` | edit plus bash | the user's Pi configuration decides the rest |
+
+Ask before `edit` and before `full`. On an endpoint the engine refuses a profile above
+the endpoint's `max_profile` (default `edit`). The record stores the exact flags that ran.
+
+## 4. Run in the background
+
+Start it the way the host reference describes (Claude: `Bash` with `run_in_background:
+true`; Codex: `exec_command` with a long yield) and keep the handle:
+
+```bash
+cairn invoke pi --json --prompt-file <brief.md> --endpoint <name> --profile review [--cd <repo>] [--timeout-s 1800]
+```
+
+Pi picks the session id. The first stderr line names it, as soon as Pi has printed its
+session header. Nested runs are refused at depth 1 unless the user asks for
+`--allow-nested`.
+
+## 5. Watch
+
+```bash
+cairn invoke status <session_id>              # health line, progress, answer so far
+cairn invoke tail <session_id>                # one line per event, until RESULT <outcome>
+cairn invoke wait <session_id> --json         # block until the round exits; its result line
+```
+
+`silent` beyond the stall threshold means a probable hang: wait one more interval, then
+`cairn invoke cancel <session_id>` and resume with a narrower task, or report. Silence
+from the host task is never completion.
+
+## 6. Read the result
+
+One JSON line on the task's stdout. Lead with `last_message`. Then check `status`,
+`outcome`, `exit_code`, `retryable`, `warnings`, `model` and `endpoint`. Evaluate
+critically per the doctrine, and say which model answered. Pi itself exits 0 after a
+failed answer, so trust `status`, not the exit code of Pi. Exit codes of the command:
+0 succeeded; 2 a usage, endpoint or depth refusal; 75 thread busy; 124 wall-clock
+timeout; 125 idle timeout; 130 cancelled; 1 a failed answer.
+A round that did not succeed carries `code` and `fix`; `cairn errors CODE` gives the next step.
+
+## 7. Debate
+
+```bash
+cairn invoke pi --json --resume <session_id> --prompt "This is <host> (<model>) following up. Re: <finding>. <evidence>. Convince me otherwise or concede. End with one line: VERDICT: accept | reject | unresolved - <reason>."
+```
+
+Resume inherits the recorded cwd, profile, model, effort and endpoint. At most three
+rounds per thread, then escalate to the user with the accepted, dismissed and unresolved
+lists.
+
+## 8. Close
+
+Tell the user: the session id, the exchange document path from the result, the model and
+endpoint that ran, and how to continue: `cairn invoke pi --resume <session_id> --prompt "…"`.
+
+## Errors
+
+- Exit 2 before any run: an unknown thinking level, `--fast` (Codex only), an endpoint
+  refusal (see the `invoke-model` skill), or a nested run refused.
+- A failed round with an error that names the model or a status such as 404: the model id
+  is wrong for that provider. List the models and retry with one of them.
+- Exit 124 or 125: raise `--timeout-s` or `--idle-timeout-s`, or narrow the task. Never
+  retry blind; read `status` first.
+- `warnings`: the answer is saved but a publishing step is pending.
+  `cairn invoke publish <session_id>` finishes it; the next `cairn sync` also does.
+- `status: busy` (exit 75): another round of this session is running. Wait or `status` it.

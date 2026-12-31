@@ -7,7 +7,16 @@ import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .base import Event, InvokeRequest, SessionEvent, clip, decode_event
+from .base import (
+    ENDPOINT_KEY_ENV,
+    EndpointRoute,
+    EndpointTarget,
+    Event,
+    InvokeRequest,
+    SessionEvent,
+    clip,
+    decode_event,
+)
 from .codex_models import (
     check_codex_invocation,
     codex_home,
@@ -212,13 +221,14 @@ class Codex:
         return ("-s", _sandbox_mode(profile, native), *profile_args)
 
     def exec_argv(self, request: InvokeRequest) -> list[str]:
-        """The ``codex exec`` argv for a fresh run, or ``codex exec resume`` for a resume.
+        """The ``codex exec`` argv for a fresh run, or ``codex exec resume`` for a resume
+        (``codex exec fork`` for a fork, which takes exactly the options of a resume).
 
         Resume has no ``-C`` and no ``-s``: the runner starts it in the recorded cwd,
         and the sandbox is re-asserted with ``-c sandbox_mode=...`` so a resume can
         never silently widen it.
         """
-        options: list[str] = []
+        options: list[str] = [*request.route_argv]
         if request.model:
             options += ["-m", request.model]
         if request.effort:
@@ -236,7 +246,7 @@ class Codex:
             return [
                 self.executable,
                 "exec",
-                "resume",
+                "fork" if request.fork else "resume",
                 "--json",
                 "--skip-git-repo-check",
                 "-c",
@@ -327,6 +337,30 @@ class Codex:
                 "or pass --skip-self-check"
             ]
         return check_codex_invocation(model, effort, fast, catalog)
+
+    def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
+        """``-c`` overrides that define one model provider for this run and select it.
+
+        Codex speaks the Responses API to a provider (``wire_api``), and reads the key
+        from the variable ``env_key`` names. The provider is named after the endpoint
+        with a ``cairn-`` prefix, so it never replaces one of the user's own. Nothing
+        is written to the Codex config. The shape follows Ollama's own launcher
+        (``ollama/ollama cmd/launch/codex.go``, read 2026-12-31) and ran live on Codex
+        0.180.0 against Ollama 0.40.26 that day. Codex has no metadata for a model it
+        does not know and says so in a warning; ``context_tokens`` gives it the window.
+        """
+        provider = f"cairn-{target.name}"
+        table = f"model_providers.{provider}"
+        pairs = [
+            f"model_provider={json.dumps(provider)}",
+            f"{table}.name={json.dumps(f'{target.name} (cairn endpoint)')}",
+            f"{table}.base_url={json.dumps(target.url)}",
+            f'{table}.wire_api="responses"',
+            f"{table}.env_key={json.dumps(ENDPOINT_KEY_ENV)}",
+        ]
+        if target.context_tokens:
+            pairs.append(f"model_context_window={target.context_tokens}")
+        return EndpointRoute(argv=tuple(arg for pair in pairs for arg in ("-c", pair)))
 
     def plugin_enabled(self, cwd: str) -> bool:
         """Conservative guard for our user-level fallback after disable/removal."""

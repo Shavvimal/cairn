@@ -184,11 +184,36 @@ Each source is a thin adapter over the shared renderer. Adding one is typically:
 A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 
 1. One `HarnessSpec(...)` row in `src/cairn/registry.py`: its label, its adapter class and
-   what it can do (host, profiles, routines, budget, billing). Every list of harness
-   names derives from the rows.
+   what it can do (host, profiles, routines, budget, billing, hook, the wire APIs its CLI
+   can be pointed at). Every list of harness names derives from the rows.
 2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
    `harnesses/base.py`.
 3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
+4. When its CLI can be pointed at another model server: the wire APIs in the row's
+   `endpoint_apis`, most preferred first, and an `endpoint_route` method on the adapter
+   (the `EndpointRouter` protocol). See "Model endpoints" below.
+
+## Model endpoints
+
+A peer can run on a model endpoint (`cairn invoke <peer> --endpoint <name>`) in place of
+its own service. The design is in `docs/model-endpoints-spec.md`. Three rules keep it open
+for a new provider and a new harness:
+
+- An endpoint is data (`EndpointSpec`, from `invoke.endpoints` in the config). It lists
+  the wire APIs its server speaks and names no harness. A new provider or model is a
+  config entry and no code.
+- A harness row lists the wire APIs its CLI can drive and names no endpoint.
+  `src/cairn/endpoints.py` is the only module that joins the two: it picks the API they
+  share and builds an `EndpointTarget`. Do not test a peer name or an endpoint name
+  anywhere else.
+- An adapter turns the target into its own flags and variables in `endpoint_route`. It
+  reads no config and no environment there, puts the key in no argv (the runner sets
+  `CAIRN_ENDPOINT_KEY` for the peer), and writes nothing to the CLI's own configuration.
+
+`tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
+that names an unknown wire API, or one its adapter cannot route, and `TestRoutes` fails
+when a route puts the key in an argv. A new wire API is a name in `WIRE_APIS` of
+`src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
 
 ## Adding a multiplexer
 

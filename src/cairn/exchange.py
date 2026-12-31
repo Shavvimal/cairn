@@ -69,7 +69,9 @@ class ThreadState:
     not serialised. ``profile`` is the name as given (built-in or config profile);
     ``profile_base`` and ``profile_args`` are what it resolved to, reused verbatim on
     a resume. ``owner`` is the owner label (``--owner``, for example
-    ``routine:daily``), not to be confused with :func:`document_owner`.
+    ``routine:daily``), not to be confused with :func:`document_owner`. ``endpoint``
+    names the model endpoint the thread runs on (``invoke.endpoints``); ``None`` is
+    the peer's own service. A thread never changes it.
     """
 
     peer: str
@@ -90,6 +92,7 @@ class ThreadState:
     owner: str | None = None
     profile_base: str | None = None
     profile_args: list[str] = field(default_factory=list)
+    endpoint: str | None = None
     created_at: str = field(default_factory=now_iso)
     rounds: list[dict] = field(default_factory=list)
     path: Path | None = field(default=None, compare=False)
@@ -266,6 +269,11 @@ def billing_text(billing: dict) -> str:
     return " ".join(parts)
 
 
+def endpoint_text(endpoint: dict) -> str:
+    """One line for a round's model endpoint: its name, the wire API and the URL."""
+    return f"{endpoint.get('name')} ({endpoint.get('api')} at {endpoint.get('url')})"
+
+
 def _usage_text(usage: object) -> str:
     if not isinstance(usage, dict) or not usage:
         return "n/a"
@@ -298,6 +306,10 @@ def _round_lines(round_: dict) -> list[str]:
         f"- peer session: {round_.get('peer_session_doc') or 'n/a'}",
         f"- usage: {_usage_text(round_.get('usage'))}",
     ]
+    endpoint = round_.get("endpoint")
+    if isinstance(endpoint, dict):
+        lines.append(f"- model: {round_.get('model') or 'n/a'}")
+        lines.append(f"- endpoint: {endpoint_text(endpoint)}")
     billing = round_.get("billing")
     if isinstance(billing, dict):
         lines.append(f"- billing: {billing_text(billing)}")
@@ -465,6 +477,7 @@ __all__ = [
     "ThreadState",
     "billing_text",
     "document_owner",
+    "endpoint_text",
     "exchange_destination",
     "exchange_document_path",
     "peer_short_id",

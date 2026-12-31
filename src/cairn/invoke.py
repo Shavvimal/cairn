@@ -1,4 +1,4 @@
-"""``cairn invoke``: run Codex, Claude or Antigravity headlessly as a peer agent (plan Part B, Part D).
+"""``cairn invoke``: run Codex, Claude, Antigravity or Pi headlessly as a peer agent (plan Part B, Part D).
 
 One invocation runs one round of one thread in the foreground; the host runs it
 in the background and reads progress with ``cairn invoke status`` (D2), one line per
@@ -15,6 +15,11 @@ Round lifecycle:
    built-in (``review``, ``edit``, ``full``) or a config profile
    (``invoke.<peer>.profiles``: a base plus native ``extra_args``); a resume without
    ``--profile`` reuses the recorded base and args verbatim, never today's config.
+   ``--endpoint`` runs the round on a model endpoint of ``invoke.endpoints`` in place
+   of the peer's own service (:mod:`cairn.endpoints`): the peer must share a wire API
+   with the endpoint, its adapter turns the endpoint into its CLI's flags and
+   environment, cairn checks that the server answers, and the thread stays on that
+   endpoint for every later round.
 2. Take the per-thread lock (D19) without blocking; a second caller gets
    ``busy`` (exit 75) and nothing is spawned. The lock is held until the round,
    including the post-run pipeline, is finalised. A thread whose id is not known
@@ -70,18 +75,24 @@ from .config import (
     BillingPolicy,
     CairnConfig,
     ConfigError,
+    EndpointSpec,
     PeerPolicy,
     check_profile_args,
     get_config,
     resolve_profile,
 )
-from .exchange import ThreadState, billing_text, write_exchange
+from .endpoints import describe, mismatch, probe, resolve_model, target_for, wire_api
+from .exchange import ThreadState, billing_text, endpoint_text, write_exchange
 from .harnesses import (
+    ENDPOINT_KEY_ENV,
+    EndpointRoute,
+    EndpointTarget,
     Event,
     Harness,
     InvokeRequest,
     clip,
     detect_harness,
+    endpoint_router,
     get_harness,
     is_client_error,
 )
@@ -106,7 +117,7 @@ from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .multiplexers import PEER_SCRUB_ENV
 from .mutations import invalid_owner_message, valid_owner
-from .registry import BY_NAME, HOST_NAMES
+from .registry import BY_NAME, HARNESS_BY_NAME, HOST_NAMES
 from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
 from .timeutil import now_iso
@@ -1203,6 +1214,7 @@ def observation_json(obs: Observation) -> dict:
         if round_.get("finished_at")
         else obs.replay.refusals(),
         "billing": round_.get("billing"),
+        "endpoint": round_.get("endpoint"),
         "publication": round_.get("publication") or {},
         "events_path": round_.get("events_path"),
         "transcript_path": round_.get("transcript_path"),
@@ -1255,6 +1267,7 @@ def round_result(
         "denied": round_.get("denied") or [],
         "usage": round_.get("usage"),
         "billing": round_.get("billing"),
+        "endpoint": round_.get("endpoint"),
         "indexed": "indexed" in publication,
         "publication": publication,
         "error": round_.get("error"),
@@ -1377,6 +1390,9 @@ class Runner:
         self.run_dir: Path
         self.thread_id: str | None = None
         self.billing: BillingPolicy | None = None
+        self.endpoint: EndpointSpec | None = None
+        self.target: EndpointTarget | None = None
+        self.route: EndpointRoute | None = None
 
     # ---- settings -------------------------------------------------------
 
@@ -1399,6 +1415,84 @@ class Runner:
             return None
         route = getattr(self.args, "billing", None)
         return replace(self.policy.billing, route=route) if route else self.policy.billing
+
+    def _endpoint(self, recorded: ThreadState | None) -> EndpointSpec | None:
+        """The model endpoint of this round, or ``None`` for the peer's own service.
+
+        A fresh thread takes ``--endpoint``. A resumed or forked thread stays where it
+        started: its history was written by that model, and sending it to another
+        service is a decision nobody made. The endpoint's address and key variable are
+        today's config, so a moved server needs no new thread.
+        """
+        asked = getattr(self.args, "endpoint", None)
+        name = asked
+        if recorded is not None:
+            if asked is not None and asked != recorded.endpoint:
+                home = (
+                    f"endpoint {recorded.endpoint!r}"
+                    if recorded.endpoint
+                    else f"{self.peer}'s own service"
+                )
+                raise UsageError(
+                    f"thread {recorded.thread_id} runs on {home}; a thread stays on the "
+                    "service it started on (omit --endpoint, or start a new thread)"
+                )
+            name = recorded.endpoint
+        if name is None:
+            return None
+        spec = self.config.invoke.endpoints.get(name)
+        if spec is None:
+            known = ", ".join(sorted(self.config.invoke.endpoints)) or "none"
+            raise UsageError(
+                f"unknown endpoint {name!r}; configured: {known} "
+                f"(add invoke.endpoints.{name} to the config)"
+            )
+        # Said here, before the model and the profile are looked at: a peer that cannot
+        # use the endpoint at all needs no other message.
+        if wire_api(self.peer, spec) is None:
+            raise UsageError(mismatch(self.peer, spec))
+        if self.args.fast:
+            raise UsageError("--fast is a tier of Codex's own service; drop it with --endpoint")
+        return spec
+
+    def _check_cap(self, endpoint: EndpointSpec, profile: str, base: str, native: tuple) -> None:
+        """Refuse a round whose permissions go past the endpoint's ``max_profile``."""
+        cap = endpoint.max_profile
+        if PROFILES.index(base) > PROFILES.index(cap):
+            raise UsageError(
+                f"profile {profile!r} is above max_profile {cap!r} of endpoint "
+                f"{endpoint.name}; choose {', '.join(PROFILES[: PROFILES.index(cap) + 1])}, or "
+                f"raise invoke.endpoints.{endpoint.name}.max_profile"
+            )
+        if native and cap != PROFILES[-1]:
+            raise UsageError(
+                f"{' '.join(native)} replaces the profile's permission flags, which "
+                f"max_profile {cap!r} of endpoint {endpoint.name} cannot bound; pass --profile"
+            )
+
+    def _route(self, endpoint: EndpointSpec, model: str) -> None:
+        """Resolve ``endpoint`` for this peer, check that its server answers, and ask
+        the adapter for the route to it (``self.target``, ``self.route``)."""
+        try:
+            target = target_for(self.peer, endpoint, model, os.environ)
+        except ValueError as exc:
+            raise UsageError(str(exc)) from None
+        if not self.args.skip_self_check:
+            problem = probe(target.url)
+            if problem:
+                hint = f"; {endpoint.hint}" if endpoint.hint else ""
+                raise UsageError(
+                    f"endpoint {endpoint.name} is not reachable: {problem}{hint}",
+                    code="INVOKE_ENDPOINT_UNREACHABLE",
+                )
+        route = endpoint_router(self.peer).endpoint_route(target)
+        clash = sorted(set(endpoint.env) & {ENDPOINT_KEY_ENV, *route.env})
+        if clash:
+            raise UsageError(
+                f"invoke.endpoints.{endpoint.name}.env sets {', '.join(clash)}, which the "
+                f"{self.peer} route to an endpoint sets itself; remove it from env"
+            )
+        self.target, self.route = target, route
 
     def _resolve_profile(self, name: str) -> tuple[str, tuple[str, ...] | None]:
         """``(base, args)`` for profile ``name`` from today's config; ``args`` is
@@ -1486,10 +1580,23 @@ class Runner:
                 )
         if base not in PROFILES:
             raise UsageError(f"unknown profile {profile!r}; choose {', '.join(PROFILES)}")
+        if self.endpoint is not None:
+            # The peer's default model belongs to its own service: an endpoint round
+            # takes --model, else the thread's model, else the endpoint's default.
+            asked = args.model or (recorded.model if recorded is not None else None)
+            try:
+                model = resolve_model(self.endpoint, asked)
+            except ValueError as exc:
+                raise UsageError(str(exc)) from None
+            self._check_cap(self.endpoint, profile, base, native)
         if not cwd.is_dir():
             raise UsageError(f"working directory does not exist: {cwd}")
         schema = None
         if args.output_schema:
+            if not HARNESS_BY_NAME[self.peer].output_schema:
+                raise UsageError(
+                    f"{self.peer} takes no --output-schema; ask for the shape in the prompt"
+                )
             schema = Path(args.output_schema).expanduser().resolve()
             if not schema.is_file():
                 raise UsageError(f"--output-schema file not found: {schema}")
@@ -1561,8 +1668,14 @@ class Runner:
                 if caller:
                     caller_warnings = []
         self.warnings += caller_warnings
+        self.endpoint = self._endpoint(recorded)
         settings = self.settings(recorded)
-        if recorded is None and not args.skip_self_check:
+        if self.endpoint is not None:
+            # The model is the endpoint's, so the peer's own catalogue has nothing to
+            # say about it: the check is that the server answers.
+            assert settings.model is not None  # settings() resolved it or refused
+            self._route(self.endpoint, settings.model)
+        elif recorded is None and not args.skip_self_check:
             problems = self.harness.self_check(settings.model, settings.effort, settings.fast)
             if problems:
                 raise UsageError("self-check failed: " + "; ".join(problems))
@@ -1646,6 +1759,7 @@ class Runner:
             caller_session=caller,
             forked_from=recorded.thread_id if recorded is not None else None,
             owner=self.args.owner or (recorded.owner if recorded is not None else None),
+            endpoint=self.endpoint.name if self.endpoint else None,
         )
         state.path = self.run_dir / "thread.json"
         return state, None
@@ -1699,9 +1813,6 @@ class Runner:
             if recorded_args:
                 # codex exec resume takes no --add-dir: record the policy as emitted.
                 recorded_args = split_profile_args(recorded_args)[0]
-        extra = settings.extra
-        if self.args.fork and self.peer == "claude":
-            extra = ("--fork-session", *extra)
         # Codex writes ``-o`` at the end of the run. The target lives outside the run
         # directory, which may be renamed mid-run, and moves to answer-NN.md once the
         # peer has exited (by the runner, or by whoever adopts the round).
@@ -1736,16 +1847,13 @@ class Runner:
             output_schema=settings.output_schema,
             last_message_path=answer_target,
             prompt_via_stdin=via_stdin,
-            extra=extra,
+            extra=settings.extra,
             log_path=log_target,
             profile_args=settings.profile_args,
+            fork=bool(self.args.fork),
+            route_argv=self.route.argv if self.route else (),
         )
         argv = self.harness.exec_argv(request)
-        if self.args.fork and self.peer == "codex":
-            # ``codex exec fork`` takes exactly the options of ``codex exec resume``.
-            if argv[1:3] != ["exec", "resume"]:
-                raise RuntimeError(f"unexpected codex resume argv: {argv[:3]}")
-            argv[2] = "fork"
         # The round keeps the prompt once, under "prompt"; mask it in the recorded
         # argv whether it rides as a bare argument (codex, claude) or glued to a
         # flag (agy -p=...).
@@ -1785,6 +1893,12 @@ class Runner:
             "answer_target": str(answer_target) if answer_target else None,
             "log_target": str(log_target) if log_target else None,
             "billing": billing,
+            # The name, the API and the URL only: the route's variables can hold the key.
+            "endpoint": (
+                {"name": self.target.name, "api": self.target.api, "url": self.target.url}
+                if self.target
+                else None
+            ),
             "permissions": permissions,
             "publication": {"pending": {}},
         }
@@ -1859,6 +1973,13 @@ class Runner:
                     env = scrubbed_env(depth, caller)
                     if self.billing is not None:
                         env = billing_env(self.billing, env)
+                    if self.endpoint and self.target and self.route:
+                        env = {
+                            **env,
+                            **self.endpoint.env,
+                            ENDPOINT_KEY_ENV: self.target.key,
+                            **self.route.env,
+                        }
                     process = subprocess.Popen(
                         argv,
                         cwd=str(request.cwd),
@@ -2646,9 +2767,38 @@ def cmd_list_models(config: CairnConfig, as_json: bool) -> int:
     print(
         "note: claude has no model catalogue; pass any model name it accepts "
         "(efforts: low, medium, high, xhigh, max). antigravity lists its slugs with "
-        "'agy models' (efforts: low, medium, high, xhigh, max)",
+        "'agy models' (efforts: low, medium, high, xhigh, max). pi lists its models with "
+        "'pi --list-models' (efforts: off, minimal, low, medium, high, xhigh, max)",
         file=sys.stderr,
     )
+    return EXIT_OK
+
+
+def cmd_endpoints(config: CairnConfig, as_json: bool, check: bool) -> int:
+    """List the model endpoints: for each, the peers that can run on it (with the wire
+    API each would use), its default model and short model names, and whether its
+    server answers. The skills read the JSON form to turn "use kimi" into a command."""
+    views = [describe(spec, check=check) for _, spec in sorted(config.invoke.endpoints.items())]
+    if as_json:
+        print(json.dumps({"endpoints": views}, ensure_ascii=False))
+        return EXIT_OK
+    if not views:
+        print("no model endpoints configured (invoke.endpoints in the config)")
+        return EXIT_OK
+    for view in views:
+        state = ""
+        if check:
+            state = " [answers]" if view["reachable"] else " [NO ANSWER]"
+        print(f"{view['name']}{state}")
+        peers = ", ".join(f"{peer} ({api})" for peer, api in view["peers"].items())
+        print(f"  peers       {peers or 'none: no peer drives an API it serves'}")
+        print(f"  model       {view['model'] or '(pass --model)'}")
+        for short, model in sorted(view["models"].items()):
+            print(f"  --model {short} = {model}")
+        print(f"  max_profile {view['max_profile']}")
+        for problem in view.get("problems") or []:
+            hint = f"; {view['hint']}" if view["hint"] else ""
+            print(f"  problem     {problem}{hint}")
     return EXIT_OK
 
 
@@ -2661,7 +2811,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cairn invoke",
         description=(
-            "Run Codex, Claude or Antigravity headlessly as a peer agent, one round per call."
+            "Run Codex, Claude, Antigravity or Pi headlessly as a peer agent, one round per call."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2695,8 +2845,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fork", action="store_true", help="with --resume: fork into a new thread")
     run.add_argument("--parent", metavar="SOURCE:ID", help="the calling session")
     run.add_argument("--output-schema", metavar="FILE", help="JSON schema for the final answer")
+    run.add_argument(
+        "--endpoint",
+        metavar="NAME",
+        help="run on this model endpoint of invoke.endpoints in place of the peer's own "
+        "service (a fresh thread only; a resumed thread keeps its own). "
+        "'cairn invoke endpoints' lists them",
+    )
     run.add_argument("--allow-nested", action="store_true", help="permit invoke inside a peer")
-    run.add_argument("--skip-self-check", action="store_true", help="skip the model check")
+    run.add_argument(
+        "--skip-self-check",
+        action="store_true",
+        help="skip the model check and the check that a model endpoint answers",
+    )
     run.add_argument("--no-index", action="store_true", help="do not refresh the QMD index")
     run.add_argument("--json", action="store_true", help="print one JSON result line")
     codex = sub.add_parser("codex", parents=[run], help="run codex exec as a peer")
@@ -2727,6 +2888,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="start an accept-edits run even when agy has no command allow rule",
     )
     antigravity.add_argument("--extra", nargs=argparse.REMAINDER, default=[], help="native args")
+    pi = sub.add_parser("pi", parents=[run], help="run pi --mode json (the Pi agent) as a peer")
+    pi.add_argument("--extra", nargs=argparse.REMAINDER, default=[], help="native args")
     for name, text in (
         ("status", "health, progress and answer of a thread"),
         ("tail", "one line per tool call of a round, until its final event"),
@@ -2746,6 +2909,13 @@ def build_parser() -> argparse.ArgumentParser:
             )
     models = sub.add_parser("list-models", help="the Codex model catalogue")
     models.add_argument("--json", action="store_true")
+    listing = sub.add_parser(
+        "endpoints", help="the model endpoints, the peers that can use each, and its models"
+    )
+    listing.add_argument("--json", action="store_true")
+    listing.add_argument(
+        "--no-check", action="store_true", help="do not ask each server whether it answers"
+    )
     return parser
 
 
@@ -2762,6 +2932,8 @@ def _summary(result: dict, run_dir: Path | None) -> str:
         lines += ["", str(result["last_message"]), ""]
     if isinstance(result.get("billing"), dict):
         lines.append(f"billing: {billing_text(result['billing'])}")
+    if isinstance(result.get("endpoint"), dict):
+        lines.append(f"endpoint: {endpoint_text(result['endpoint'])} model {result.get('model')}")
     files = result.get("files_written")
     if files:
         lines.append(f"files_written: {', '.join(str(f) for f in files)}")
@@ -2799,6 +2971,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_cancel(config, args.thread_id, args.json)
         if args.command == "publish":
             return cmd_publish(config, args.thread_id, args.json)
+        if args.command == "endpoints":
+            return cmd_endpoints(config, args.json, not args.no_check)
         return cmd_list_models(config, args.json)
     except UsageError as exc:
         return errors.fail(

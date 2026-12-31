@@ -45,6 +45,7 @@ exit; the command decides it.
 | `INVOKE_BUSY` | 75 | yes | Another round of the thread holds the lock. |
 | `INVOKE_CANCELLED` | 130 | no | A signal stopped the round. |
 | `INVOKE_DENIED` | 2 | yes | The peer's tool calls were refused and nothing it did stands. |
+| `INVOKE_ENDPOINT_UNREACHABLE` | 2 | no | No server answers at the address of the model endpoint (--endpoint). |
 | `INVOKE_FAILED` | the peer's exit code when it is positive, else 1 | no | The peer exited non-zero or without a final event, or its runner died and the round was adopted without one (outcome 'aborted' or 'unknown'). |
 | `INVOKE_IDLE_TIMEOUT` | 125 | yes | The round showed no activity for idle_timeout_s. |
 | `INVOKE_NESTED` | 2 | no | invoke started inside a peer run without --allow-nested. |
@@ -282,6 +283,17 @@ exit; the command decides it.
 - Retryable: yes
 - Shown in: 'code' and 'fix' in the result line
 - Raised at: `src/cairn/invoke.py:round_result`
+
+## INVOKE_ENDPOINT_UNREACHABLE
+
+- Meaning: No server answers at the address of the model endpoint (--endpoint).
+- Why: A peer started against a server that is off retries for minutes, then fails with an error that names neither the endpoint nor the fix.
+- Next step: Start the server or open the tunnel (the message carries the endpoint's hint), then run the command again.
+- Verify: `cairn doctor`
+- Exit: 2
+- Retryable: no
+- Shown in: stderr code line; --json failure object
+- Raised at: `src/cairn/invoke.py:_route`
 
 ## INVOKE_FAILED
 

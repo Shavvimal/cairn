@@ -24,6 +24,7 @@ from .config import (
     BILLING_PEERS,
     EMBED_MODES,
     EMBED_ON_BATTERY,
+    ENDPOINTS_KEY,
     IMAGE_COLLECTIONS,
     INVOKE_PEERS,
     PROFILE_PEERS,
@@ -35,6 +36,7 @@ from .config import (
     Collection,
     ConfigError,
     DeepRecall,
+    EndpointSpec,
     IndexPolicy,
     PeerPolicy,
     RoutineSpec,
@@ -58,7 +60,7 @@ from .qmd import (
     qmd_version,
     read_embed_stamp,
 )
-from .registry import HARNESS_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
+from .registry import HOOK_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -164,8 +166,26 @@ def _collection_view(name: str, coll: Collection) -> dict:
 
 
 def _invoke_view(cfg: CairnConfig) -> dict:
-    """Machine-readable ``invoke`` block: one policy dict per peer."""
-    return {peer: asdict(cfg.invoke.for_peer(peer)) for peer in INVOKE_PEERS}
+    """Machine-readable ``invoke`` block: one policy dict per peer, and the model
+    endpoints by name under ``endpoints``."""
+    view: dict = {peer: asdict(cfg.invoke.for_peer(peer)) for peer in INVOKE_PEERS}
+    view[ENDPOINTS_KEY] = {name: asdict(spec) for name, spec in cfg.invoke.endpoints.items()}
+    return view
+
+
+def _endpoint_summary(spec: EndpointSpec) -> str:
+    """One-line human summary of a model endpoint."""
+    served = " ".join(f"{api}={url}" for api, url in spec.apis.items())
+    text = f"{served} model={spec.model or '(pass --model)'} max_profile={spec.max_profile}"
+    if spec.models:
+        text += f" models={','.join(sorted(spec.models))}"
+    if spec.context_tokens:
+        text += f" context_tokens={spec.context_tokens}"
+    if spec.api_key_env:
+        text += f" key=env:{spec.api_key_env}"
+    if spec.env:
+        text += f" env={','.join(sorted(spec.env))}"
+    return text
 
 
 def _routine_view(cfg: CairnConfig, spec: RoutineSpec) -> dict:
@@ -260,6 +280,8 @@ def _config_show(as_json: bool) -> int:
         for name, profile in sorted(policy.profiles.items()):
             extra = f" + {' '.join(profile.extra_args)}" if profile.extra_args else ""
             print(f"  {peer} profile {name} = base {profile.base}{extra}")
+    for name, endpoint in sorted(cfg.invoke.endpoints.items()):
+        print(f"  endpoint {name:13} {_endpoint_summary(endpoint)}")
     if cfg.routines:
         print("routines    :")
     for name, spec in cfg.routines.items():
@@ -286,6 +308,18 @@ _INVOKE_NULLABLE = {"model", "effort"}
 _BILLING_FIELDS = {f.name for f in fields(BillingPolicy)}
 _BILLING_NULLABLE = {"project", "location"}
 _BILLING_KEY_HINT = "invoke.antigravity.billing.route|project|location"
+_PEER_KEY = f"invoke.<{'|'.join(INVOKE_PEERS)}>"
+# An endpoint field that is an object of strings by name (set one entry at a time).
+_ENDPOINT_MAPS = ("apis", "models", "env")
+_ENDPOINT_SCALARS = tuple(
+    f.name for f in fields(EndpointSpec) if f.name not in ("name", *_ENDPOINT_MAPS)
+)
+_ENDPOINT_NULLABLE = {"api_key_env", "model", "hint", "context_tokens"}
+_ENDPOINT_KEY = f"invoke.{ENDPOINTS_KEY}.<name>"
+_ENDPOINT_KEY_HINT = (
+    f"{_ENDPOINT_KEY} '{{...}}' or .{'|'.join(_ENDPOINT_SCALARS)} or "
+    f".<{'|'.join(_ENDPOINT_MAPS)}>.<key>"
+)
 
 
 def _coerce_invoke(field: str, value: str) -> object:
@@ -433,6 +467,66 @@ def _set_routine(data: dict, key: str, parts: list[str], value: str) -> None:
     raise ValueError(f"unknown routine field {'.'.join(parts[2:])!r}; known: {known}")
 
 
+def _endpoints_of(data: dict) -> dict:
+    """The ``invoke.endpoints`` object of the config dict, created when absent."""
+    endpoints = data.setdefault("invoke", {}).setdefault(ENDPOINTS_KEY, {})
+    if not isinstance(endpoints, dict):
+        raise ValueError(f"invoke.{ENDPOINTS_KEY} in the config is not an object")
+    return endpoints
+
+
+def _endpoint_field(parts: list[str]) -> tuple[str | None, str]:
+    """``(map, key)`` for the tail of an endpoint key: ``("apis", "openai-chat")`` for
+    one entry of a map field, ``(None, "model")`` for a scalar. Raises on any other."""
+    tail = parts[3:]
+    if len(tail) == 2 and tail[0] in _ENDPOINT_MAPS:
+        return tail[0], tail[1]
+    if len(tail) == 1 and tail[0] in _ENDPOINT_SCALARS:
+        return None, tail[0]
+    raise ValueError(f"unknown endpoint field {'.'.join(tail)!r}; use {_ENDPOINT_KEY_HINT}")
+
+
+def _set_endpoint(data: dict, key: str, parts: list[str], value: str) -> None:
+    """``invoke.endpoints.<name>`` (a JSON object), one scalar field of it, or one
+    entry of its ``apis``, ``models`` or ``env``."""
+    endpoints = _endpoints_of(data)
+    name = parts[2]
+    if len(parts) == 3:
+        endpoints[name] = _json_object(key, value)
+        return
+    endpoint = endpoints.get(name)
+    if not isinstance(endpoint, dict):
+        raise ValueError(
+            f"endpoint {name!r} does not exist; create it with: cairn config set "
+            f"invoke.{ENDPOINTS_KEY}.{name} "
+            '\'{"apis": {"openai-chat": "http://localhost:11434/v1"}}\''
+        )
+    held, field = _endpoint_field(parts)
+    if held is not None:
+        endpoint.setdefault(held, {})[field] = value
+    elif field in _ENDPOINT_NULLABLE and _is_null(value):
+        endpoint[field] = None
+    else:
+        endpoint[field] = _coerce_int(key, value) if field == "context_tokens" else value
+
+
+def _unset_endpoint(data: dict, key: str, parts: list[str]) -> str:
+    """Remove an endpoint, one scalar field of it, or one entry of a map field."""
+    endpoints = (data.get("invoke") or {}).get(ENDPOINTS_KEY)
+    name = parts[2]
+    if not isinstance(endpoints, dict) or not isinstance(endpoints.get(name), dict):
+        raise ValueError(f"no endpoint {name!r} in invoke.{ENDPOINTS_KEY}")
+    if len(parts) == 3:
+        del endpoints[name]
+        return f"Removed {key}; a thread that started on it cannot continue"
+    held, field = _endpoint_field(parts)
+    holder = endpoints[name].get(held) if held is not None else endpoints[name]
+    if not isinstance(holder, dict) or field not in holder:
+        raise ValueError(f"{key} is not set")
+    del holder[field]
+    return f"Removed {key}"
+
+
 def _set_profile(data: dict, key: str, parts: list[str], value: str) -> None:
     """``invoke.<peer>.profiles.<name>`` and ``invoke.<peer>.profiles.<name>.<field>``."""
     peer, name = parts[1], parts[3]
@@ -567,6 +661,9 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
     if parts[0] == "routines" and 2 <= len(parts) <= 4:
         _set_routine(data, key, parts, value)
         return []
+    if parts[0] == "invoke" and len(parts) in (3, 4, 5) and parts[1] == ENDPOINTS_KEY:
+        _set_endpoint(data, key, parts, value)
+        return []
     if parts[0] == "invoke" and len(parts) in (4, 5) and parts[2] == "profiles":
         _set_profile(data, key, parts, value)
         return []
@@ -629,9 +726,9 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
     raise ValueError(
         f"unsupported key {key!r}. Use data_root, qmd_binary, {_SCHEDULE_KEY_HINT}, "
         f"{_DEEP_KEY_HINT}, {_INDEX_KEY_HINT}, "
-        "<collection>.store|enabled|since|on_hook, claude.images, invoke.<codex|claude|antigravity>."
+        f"<collection>.store|enabled|since|on_hook, claude.images, {_PEER_KEY}."
         "model|effort|profile|timeout_s|idle_timeout_s|quiet_after_s|stall_after_s, "
-        f"{_BILLING_KEY_HINT}, {_PROFILE_KEY_HINT}, or {_ROUTINE_KEY_HINT}"
+        f"{_BILLING_KEY_HINT}, {_PROFILE_KEY_HINT}, {_ENDPOINT_KEY_HINT}, or {_ROUTINE_KEY_HINT}"
     )
 
 
@@ -656,6 +753,8 @@ def _unset_dotted(data: dict, key: str) -> str:
             raise ValueError(f"{key} is not set")
         del index[parts[1]]
         return f"Removed {key}; the default applies"
+    if parts[0] == "invoke" and len(parts) in (3, 4, 5) and parts[1] == ENDPOINTS_KEY:
+        return _unset_endpoint(data, key, parts)
     if parts[0] == "invoke" and len(parts) == 4 and parts[2] == "profiles":
         profiles = ((data.get("invoke") or {}).get(parts[1]) or {}).get("profiles")
         if not isinstance(profiles, dict) or parts[3] not in profiles:
@@ -688,8 +787,8 @@ def _unset_dotted(data: dict, key: str) -> str:
     raise ValueError(
         f"unsupported key {key!r} for unset. Use {_SCHEDULE_KEY_HINT}, {_DEEP_KEY_HINT}, "
         f"{_INDEX_KEY_HINT}, "
-        "routines.<name>, routines.<name>.<optional field>, routines.<name>.outputs.<key> or "
-        f"{_PROFILE_KEY}"
+        "routines.<name>, routines.<name>.<optional field>, routines.<name>.outputs.<key>, "
+        f"{_PROFILE_KEY} or {_ENDPOINT_KEY}"
     )
 
 
@@ -843,20 +942,22 @@ def build_config_parser() -> argparse.ArgumentParser:
         metavar="KEY",
         help=(
             "data_root | qmd_binary | cron.schedule | <collection>.store|enabled|since|on_hook"
-            f" | invoke.<codex|claude|antigravity>.<field> | {_BILLING_KEY_HINT}"
-            f" | {_PROFILE_KEY_HINT} | {_ROUTINE_KEY_HINT} (objects and argv lists as JSON)"
+            f" | {_PEER_KEY}.<field> | {_BILLING_KEY_HINT}"
+            f" | {_PROFILE_KEY_HINT} | {_ENDPOINT_KEY_HINT} | {_ROUTINE_KEY_HINT} "
+            "(objects and argv lists as JSON)"
         ),
     )
     p_set.add_argument("value", metavar="VALUE")
     p_unset = sub.add_parser(
-        "unset", help="remove a routine, a routine field or output, or an invoke profile"
+        "unset",
+        help="remove a routine, a routine field or output, an invoke profile or a model endpoint",
     )
     p_unset.add_argument(
         "key",
         metavar="KEY",
         help=(
             "routines.<name> | routines.<name>.<optional field> | "
-            f"routines.<name>.outputs.<key> | {_PROFILE_KEY}"
+            f"routines.<name>.outputs.<key> | {_PROFILE_KEY} | {_ENDPOINT_KEY}[.<field>]"
         ),
     )
     p_add = sub.add_parser(
@@ -1270,6 +1371,7 @@ def _check_invoke(config: CairnConfig) -> None:
         f"{peer}: {_peer_summary(config.invoke.for_peer(peer))}" for peer in INVOKE_PEERS
     )
     _ok("invoke defaults", summary)
+    _check_endpoints(config)
     _check_antigravity_billing(config)
     _check_antigravity_permissions(config)
     if shutil.which("codex") and not models_cache_path().is_file():
@@ -1278,6 +1380,27 @@ def _check_invoke(config: CairnConfig) -> None:
             f"{models_cache_path()} not found - run 'codex' once so 'cairn invoke codex' "
             "can check models (or pass --skip-self-check)",
         )
+
+
+def _check_endpoints(config: CairnConfig) -> None:
+    """Report each model endpoint: the peers that can run on it, and whether its
+    server answers (the same probe ``cairn invoke`` runs before a spawn). Warn-only: a
+    local server is often off."""
+    from .endpoints import describe
+
+    for name, endpoint in sorted(config.invoke.endpoints.items()):
+        label = f"endpoint {name}"
+        view = describe(endpoint, check=True)
+        peers = ", ".join(view["peers"]) or "no peer drives an API it serves"
+        if view["problems"]:
+            hint = f"; {endpoint.hint}" if endpoint.hint else ""
+            _warn(label, f"{view['problems'][0]}{hint} (for {peers})")
+        elif endpoint.api_key_env and not os.environ.get(endpoint.api_key_env):
+            _warn(
+                label, f"answers, for {peers}; the key variable {endpoint.api_key_env} is not set"
+            )
+        else:
+            _ok(label, f"answers, for {peers}")
 
 
 def _check_routines(config: CairnConfig) -> None:
@@ -1470,7 +1593,7 @@ def build_doctor_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="path to the plugin's plugin.json (else $CLAUDE_PLUGIN_ROOT) for a drift check",
     )
-    parser.add_argument("--harness", choices=HARNESS_NAMES)
+    parser.add_argument("--harness", choices=HOOK_NAMES)
     parser.add_argument(
         "--strict-index",
         action="store_true",

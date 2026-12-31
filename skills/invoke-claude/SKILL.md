@@ -38,6 +38,11 @@ Claude has no local model catalogue. `--model` and `--effort` are optional; effo
 the host's input tool when the user cares. Defaults come from the config
 (`cairn config show --json`, key `invoke.claude`).
 
+Another model: `--endpoint NAME` runs Claude Code on a model endpoint of the config (a
+local or hosted server that speaks the Anthropic Messages API) in place of Anthropic. The
+`invoke-model` skill lists the endpoints and resolves a model name. A thread stays on the
+endpoint it started on, and the profile is capped there.
+
 ## 3. Profile
 
 Default `--profile review`: permission mode `plan` with the edit tools disallowed. Ask before

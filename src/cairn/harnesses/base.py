@@ -3,10 +3,15 @@ protocol, and the checks on a hook payload and on an error text."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
+
+# The variable that holds the endpoint's key in the environment of a peer that runs on
+# a model endpoint. A route names the variable; the key itself never goes into an argv.
+ENDPOINT_KEY_ENV = "CAIRN_ENDPOINT_KEY"
 
 # Substrings in a peer's stderr or error text that mark a request the service
 # rejected (bad model, bad auth). Retrying the same request cannot succeed.
@@ -59,6 +64,8 @@ class InvokeRequest:
     be told to (agy ``--log-file``); ``None`` leaves the peer's default.
     ``profile`` is always a built-in base. ``profile_args`` is ``None`` for a
     built-in profile, else the config profile's native ``extra_args`` (rendered).
+    ``fork`` continues ``resume`` in a new thread. ``route_argv`` holds the flags of
+    the round's :class:`EndpointRoute`, empty on the peer's own service.
     """
 
     peer: str
@@ -78,6 +85,8 @@ class InvokeRequest:
     extra: tuple[str, ...]
     log_path: Path | None = None
     profile_args: tuple[str, ...] | None = None
+    fork: bool = False
+    route_argv: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,6 +105,42 @@ class Event:
     error: str | None = None
     usage: dict | None = None
     raw_type: str = ""
+
+
+@dataclass(frozen=True)
+class EndpointTarget:
+    """A model endpoint resolved for one round of one harness: the wire API the two
+    share (``api``, one of :data:`cairn.registry.WIRE_APIS`), the URL a client of that
+    API is given, the model id, and the key. ``key`` is the endpoint's own name when
+    the server needs none. It knows nothing of any CLI: a harness adapter turns it
+    into an :class:`EndpointRoute`."""
+
+    name: str
+    api: str
+    url: str
+    model: str
+    key: str
+    context_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class EndpointRoute:
+    """How one harness reaches one :class:`EndpointTarget`: flags for its argv and
+    variables for its environment. The variables can hold the key, so a route is
+    never recorded; the round keeps the endpoint's name, API and URL."""
+
+    argv: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)
+
+
+class EndpointRouter(Protocol):
+    """The part of an adapter that turns a model endpoint into its own CLI's form.
+    A harness has it when its registry row names an ``endpoint_apis`` entry."""
+
+    def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
+        """The route to ``target``. The runner puts ``target.key`` in the peer's
+        environment as :data:`ENDPOINT_KEY_ENV`, so a route can name that variable."""
+        ...
 
 
 class Harness(Protocol):
@@ -127,11 +172,11 @@ def decode_event(name: str, payload: object) -> SessionEvent:
         raise ValueError("hook input must be an object")
     if payload.get("hook_event_name") != "SessionEnd":
         raise ValueError("expected a SessionEnd event")
-    for field in ("session_id", "cwd"):
-        if not isinstance(payload.get(field), str) or not payload[field].strip():
-            raise ValueError(f"hook requires a nonempty {field}")
-        if any(ord(c) < 32 for c in payload[field]):
-            raise ValueError(f"invalid {field}")
+    for key in ("session_id", "cwd"):
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            raise ValueError(f"hook requires a nonempty {key}")
+        if any(ord(c) < 32 for c in payload[key]):
+            raise ValueError(f"invalid {key}")
     transcript = payload.get("transcript_path")
     if transcript is not None and (
         not isinstance(transcript, str) or not Path(transcript).is_absolute()
@@ -144,6 +189,10 @@ def decode_event(name: str, payload: object) -> SessionEvent:
 
 __all__ = [
     "CLIENT_ERROR_MARKERS",
+    "ENDPOINT_KEY_ENV",
+    "EndpointRoute",
+    "EndpointRouter",
+    "EndpointTarget",
     "Event",
     "Harness",
     "InvokeRequest",

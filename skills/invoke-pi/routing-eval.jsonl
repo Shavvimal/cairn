@@ -1,0 +1,8 @@
+{"intent":"invoke a headless pi on the plan","expected":"invoke-pi"}
+{"intent":"can you ask the pi harness if this migration is safe","expected":"invoke-pi"}
+{"intent":"run this prompt through pi in the background","expected":"invoke-pi"}
+{"intent":"have pi look at the change and review it","expected":"invoke-pi"}
+{"intent":"start the pi coding agent on this task","expected":"invoke-pi"}
+{"intent":"get pi to review the tests before I merge","expected":"invoke-pi"}
+{"intent":"ask whether pi can continue where it stopped","expected":"invoke-pi"}
+{"intent":"run the pi harness on the failing test","expected":"invoke-pi"}

@@ -265,7 +265,7 @@ document into a tracked file.
 Service docs is a verbatim mirror with no `--since`/`--all`:
 `cairn service-docs export [--clean]`.
 
-### `/invoke-codex`, `/invoke-claude` and `/invoke-antigravity` — ask another agent
+### `/invoke-codex`, `/invoke-claude`, `/invoke-antigravity`, `/invoke-pi` and `/invoke-model` — ask another agent
 
 Run another agent headlessly from either host, for an adversarial review, a plan review or
 an independent pass, and keep the whole exchange searchable:
@@ -278,6 +278,9 @@ cairn invoke wait <thread-id> --json                        # block until the ro
 cairn invoke codex --resume <thread-id> --prompt "…"         # continue the same thread, days later too
 cairn invoke claude --prompt "…" --profile review            # the mirror direction
 cairn invoke antigravity --prompt "…" --model gemini-3.1-pro-high   # Google Antigravity (agy), a Gemini opinion
+cairn invoke pi --prompt "…"                                # the Pi coding agent
+cairn invoke endpoints                                      # model endpoints, and the peers that can run on each
+cairn invoke claude --endpoint ollama --model kimi --prompt "…"   # Claude Code on another model server
 cairn agents list                                           # peer runs and subagents of this session, with health
 cairn agents wait --session claude:<id>                     # one completion notice for a whole fan-out
 ```
@@ -296,6 +299,28 @@ Application Default Credentials on a named quota project, checked before the spa
 back from agy's log afterwards). `cairn invoke antigravity --billing ROUTE` overrides one round. The doctrine for adversarial review and the bounded debate loop is
 in [references/peer-review.md](references/peer-review.md); the design is in
 [docs/agent-exchange-plan.md](docs/agent-exchange-plan.md).
+
+A peer can also run on a **model endpoint** in place of its own service: a local Ollama
+or llama.cpp server, or a hosted provider. An endpoint is one entry of the config. It
+lists the wire APIs its server speaks, each with its URL, and cairn works out which
+harness can use it: Claude Code drives the Anthropic Messages API, Codex the OpenAI
+Responses API, Pi all three, and Antigravity has no setting for another server.
+
+```bash
+cairn config set invoke.endpoints.ollama '{"apis": {"anthropic-messages": "http://localhost:11434", "openai-responses": "http://localhost:11434/v1", "openai-chat": "http://localhost:11434/v1"}}'
+cairn config set invoke.endpoints.ollama.models.kimi kimi-k2.7-code:cloud   # a short name for a model id
+cairn config set invoke.endpoints.ollama.model kimi                         # the default model
+cairn invoke endpoints                                                      # who can run on it, and whether it answers
+cairn invoke codex --endpoint ollama --prompt "…"                           # the same endpoint, another harness
+cairn invoke pi --endpoint ollama --model kimi --prompt "…"
+```
+
+cairn asks the server whether it answers before it starts the peer, keeps a thread on the
+endpoint it started on, keeps the key in an environment variable (`api_key_env` names it)
+and out of every record, and caps the permission profile of a round there (`max_profile`,
+default `edit`). Nothing is written to the configuration of Claude Code, Codex or Pi. The
+design, the config keys and the live evidence are in
+[docs/model-endpoints-spec.md](docs/model-endpoints-spec.md).
 
 ### `cairn routine`: run a peer on a schedule
 
@@ -843,7 +868,7 @@ not add it back without `--force`. Deleting the block by hand counts as the same
 src/cairn/                 # the engine (config, schema, renderer, sources, CLI, sync)
 src/cairn/__main__.py      # the `cairn` dispatcher
 src/cairn/multiplexers/    # where a session ran: placement types, and the Rex adapter (rex/, with cairn.lua)
-skills/                    # plugin skills (setup, cairn, recall, search, invoke-codex, invoke-claude, invoke-antigravity)
+skills/                    # plugin skills (setup, cairn, recall, search, invoke-codex, invoke-claude, invoke-antigravity, invoke-pi, invoke-model)
 .claude-plugin/            # plugin.json + marketplace.json (this repo is both)
 plugin.json                # portable manifest (authoritative OpenAI settings)
 .agents/plugins/           # Codex GitHub marketplace

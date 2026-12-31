@@ -578,6 +578,19 @@ _ENTRIES = (
         "stderr code line; --json failure object",
     ),
     ErrorCode(
+        "INVOKE_ENDPOINT_UNREACHABLE",
+        "No server answers at the address of the model endpoint (--endpoint).",
+        "A peer started against a server that is off retries for minutes, then fails "
+        "with an error that names neither the endpoint nor the fix.",
+        "Start the server or open the tunnel (the message carries the endpoint's hint), "
+        "then run the command again.",
+        ("cairn", "doctor"),
+        2,
+        False,
+        ("src/cairn/invoke.py:_route",),
+        "stderr code line; --json failure object",
+    ),
+    ErrorCode(
         "INVOKE_BUSY",
         "Another round of the thread holds the lock.",
         "One thread runs one round at a time.",
