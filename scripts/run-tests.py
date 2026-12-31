@@ -194,7 +194,9 @@ def worker_main(
     while True:
         try:
             message = conn.recv()
-        except EOFError:
+        except (EOFError, OSError):
+            # The parent closed the pipe: no class is left, or the parent is gone. Linux
+            # says "connection reset" when the parent had not read everything.
             return
         if message is None:
             return

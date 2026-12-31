@@ -618,17 +618,22 @@ class TestAWorkerThatEnds(RunnerFixture):
             """,
         )
         # The run must not wait for the child. A run that waits ends only when the limit
-        # of subprocess.run here (30 s) stops the script, and the test fails.
-        done = subprocess.run(
-            [sys.executable, str(SCRIPT), "--jobs", "2"],
-            cwd=self.tmp,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("worker 0 ended with exit code 3 while it ran", done.stdout)
+        # of subprocess.run here (30 s) stops the script, and the test fails. The output
+        # goes to a file: the child also holds the output of the script, so a pipe would
+        # stay open for as long as the child lives.
+        report = self.tmp / "report.txt"
+        with open(report, "w", encoding="utf-8") as out:
+            done = subprocess.run(
+                [sys.executable, str(SCRIPT), "--jobs", "2"],
+                cwd=self.tmp,
+                env=self.env,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                timeout=30,
+            )
+        text = report.read_text("utf-8")
+        self.assertEqual(done.returncode, 1, text)
+        self.assertIn("worker 0 ended with exit code 3 while it ran", text)
 
     def test_a_test_that_interrupts_itself_is_an_error_and_the_next_class_runs(self):
         self.write(
