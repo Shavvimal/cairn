@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the address, the start command and the context setting of Ollama, llama.cpp, LM Studio,
   vLLM and a hosted provider, and says for each what was run and what is from documents.
 
+### Changed
+- CI has a second job, `tui`, which type-checks the TypeScript app and runs its tests on
+  Node.js 24. `make tui-check` runs the same locally.
+
 ## [2.27.0]
 
 ### Added

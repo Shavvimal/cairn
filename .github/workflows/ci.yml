@@ -39,6 +39,23 @@ jobs:
             if [ -e "$d" ]; then echo "::error::$d exists after the tests"; find "$d" | head -20; exit 1; fi
           done
 
+  # The matrix TUI (cairn invoke matrix --tui) is TypeScript: its type check and tests.
+  tui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/cairn/matrix_tui/package-lock.json
+      # The whole lockfile, with no install script. The type checker's platform binary is
+      # an optional package, so the optional packages cannot be left out here.
+      - run: npm ci --ignore-scripts
+        working-directory: src/cairn/matrix_tui
+      - run: npm run check
+        working-directory: src/cairn/matrix_tui
+
   version-bump:
     name: version-bump
     if: github.event_name == 'pull_request'

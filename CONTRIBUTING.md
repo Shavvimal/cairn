@@ -274,8 +274,8 @@ make tui-install    # npm ci in src/cairn/matrix_tui (needs Node.js 24 or later)
 make tui-check      # tsc --noEmit, then node --test
 ```
 
-`make check` stays Python only, so a machine with no Node.js still runs the gate. Run
-`make tui-check` yourself before you push a change to the app: CI does not run it yet.
+CI runs `make tui-check` in its own job. `make check` stays Python only, so a machine
+with no Node.js still runs the gate.
 
 Rules, each with its guard:
 
