@@ -34,6 +34,11 @@ GENERIC_PATTERNS = {
 
 
 def private_terms_path() -> Path:
+    """``$CAIRN_PRIVATE_TERMS`` when set (``make test`` runs the suite in a temporary
+    home and names the real file there), else the file in the per-user config."""
+    named = os.environ.get("CAIRN_PRIVATE_TERMS")
+    if named:
+        return Path(named)
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "cairn" / "private-terms"
 

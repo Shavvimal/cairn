@@ -38,6 +38,11 @@ Claude has no local model catalogue. `--model` and `--effort` are optional; effo
 the host's input tool when the user cares. Defaults come from the config
 (`cairn config show --json`, key `invoke.claude`).
 
+Another model: `--endpoint NAME` runs Claude Code on a model endpoint of the config (a
+local or hosted server that speaks the Anthropic Messages API) in place of Anthropic. The
+`invoke-model` skill lists the endpoints and resolves a model name. A thread stays on the
+endpoint it started on, and the profile is capped there.
+
 ## 3. Profile
 
 Default `--profile review`: permission mode `plan` with the edit tools disallowed. Ask before
@@ -103,7 +108,8 @@ then escalate to the user with the accepted, dismissed and unresolved lists.
 
 Tell the user: the session id, the exchange document path and the Claude session document path
 from the result, and how to continue: `cairn invoke claude --resume <session_id> --prompt "…"` for another
-round, or `cairn resume claude:<session_id>` to open it interactively. If `warnings` is empty
+round, or `cairn resume claude:<session_id>` to open it interactively (a thread on a model
+endpoint continues with `cairn invoke` only; `cairn resume` refuses it). If `warnings` is empty
 and `indexed` is true, `/search` finds the exchange document and `/recall` lists the peer
 session now; if `indexed` is false, `rg` finds them at once and `/search` after `cairn invoke publish <session_id>` or the next
 `cairn sync`.

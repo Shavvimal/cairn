@@ -35,6 +35,11 @@ named them ("astra high" means `gpt-6-astra` at `high`) or said "just run it". T
 come from the config (`cairn config show --json`, key `invoke.codex`). If the list says there
 is no model cache, ask the user to run `codex` once, then retry.
 
+Another model: `--endpoint NAME` runs Codex on a model endpoint of the config (a local or
+hosted server that speaks the OpenAI Responses API) in place of OpenAI. The model list
+above does not apply there. The `invoke-model` skill lists the endpoints and resolves a
+model name. A thread stays on the endpoint it started on, and the profile is capped there.
+
 ## 3. Profile
 
 Default `--profile review` (Codex sandbox `read-only`). Ask before `edit` (`workspace-write`)
@@ -100,7 +105,8 @@ then escalate to the user with the accepted, dismissed and unresolved lists.
 
 Tell the user: the thread id, the exchange document path and the Codex session document path
 from the result, and how to continue: `cairn invoke codex --resume <thread_id> --prompt "…"` for another
-round, or `cairn resume codex:<thread_id>` to open it interactively. If `warnings` is empty
+round, or `cairn resume codex:<thread_id>` to open it interactively (a thread on a model
+endpoint continues with `cairn invoke` only; `cairn resume` refuses it). If `warnings` is empty
 and `indexed` is true, `/search` finds the exchange document and `/recall` lists the peer
 session now; if `indexed` is false, `rg` finds them at once and `/search` after `cairn invoke publish <thread_id>` or the next
 `cairn sync`.

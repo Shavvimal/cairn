@@ -71,12 +71,22 @@ def _codex(config: CairnConfig) -> SecretRules:
     )
 
 
+def _pi(config: CairnConfig) -> SecretRules:
+    return SecretRules(
+        uncovered=(
+            "Pi has no permission settings: a tool call runs with the rights of the account, "
+            "and only a Pi extension can refuse a path. cairn installs none"
+        )
+    )
+
+
 # One function per peer. A peer with no row is reported as not covered, and
 # tests/test_secret_rules.py fails until a new peer gets its row.
 RULES_BY_PEER: dict[str, Callable[[CairnConfig], SecretRules]] = {
     "claude": _claude,
     "codex": _codex,
     "antigravity": _antigravity,
+    "pi": _pi,
 }
 
 

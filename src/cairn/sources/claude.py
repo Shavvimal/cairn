@@ -1123,9 +1123,13 @@ class ClaudeSource(ConversationSource):
             print(f"Error: No session_id in {target_file}", file=sys.stderr)
             return 1
 
-        from ..harnesses import get_harness
+        from ..resume import native_resume_argv
 
-        cmd = get_harness("claude").resume(session_id, args.fork)
+        try:
+            cmd = native_resume_argv(self.config, "claude", session_id, args.fork)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(f"Resuming: {session_id}")
         os.execvp("claude", cmd)
 

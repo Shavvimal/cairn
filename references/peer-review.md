@@ -1,6 +1,7 @@
 # Peer review doctrine
 
-Shared by `invoke-codex` and `invoke-claude`. The peer is the other agent: Codex when Claude
+Shared by the invoke skills (`invoke-codex`, `invoke-claude`, `invoke-antigravity`,
+`invoke-pi`, `invoke-model`). The peer is the other agent: Codex when Claude
 calls, Claude when Codex calls. The same rules apply when a host calls its own kind with a
 fresh context.
 

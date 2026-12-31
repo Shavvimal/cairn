@@ -49,7 +49,8 @@ Keep required answers pending and continue only independent work; elapsed time i
 answer or permission.
 
 Use `/skills` or the `$` picker to select an installed skill: `$setup`, `$cairn`,
-`$recall`, `$search`, `$invoke-codex`, `$invoke-claude` or `$invoke-antigravity`. Skill
+`$recall`, `$search`, `$invoke-codex`, `$invoke-claude`, `$invoke-antigravity`, `$invoke-pi`,
+`$invoke-model` or `$setup-endpoint`. Skill
 text that says `/search` or `/cairn:recall` means `$search` or `$recall` here. Codex does
 not read `allowed-tools`; its sandbox and approval policy decide. Run setup only on
 explicit request or explicit onboarding. The setup policy
@@ -176,6 +177,7 @@ network, and denies writes under `~/.codex` and `~/.claude`. Never start a neste
 
 `cairn agents list` shows every peer run and subagent of the current thread with execution
 state, activity and outcome; `cairn agents wait --session codex:<id>` blocks until the last
-one exits. The `invoke-codex`, `invoke-claude` and `invoke-antigravity` skills ship with
+one exits. The `invoke-codex`, `invoke-claude`, `invoke-antigravity`, `invoke-pi`,
+`invoke-model` and `setup-endpoint` skills ship with
 `allow_implicit_invocation: true`, so a request in conversation can start them; setup stays
 explicit.

@@ -46,7 +46,7 @@ class TestConfigExamplesInSync(unittest.TestCase):
         assert routine.prepare is not None
         self.assertEqual(routine.prepare[:3], ("cairn", "recall", "digest"))
         self.assertEqual(routine.validate[:3], ("cairn", "recall", "verify"))
-        self.assertIn("scheduled", loaded.invoke.claude.profiles)
+        self.assertIn("scheduled", loaded.invoke.for_peer("claude").profiles)
         self.assertIn("journal", loaded.collections)
         self.assertIsNone(loaded.collections["journal"].store)
 

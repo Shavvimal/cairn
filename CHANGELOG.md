@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.27.0]
+## [2.29.0]
 
 ### Added
 - `cairn invoke deny-secrets` adds deny rules for SSH keys and dotenv files to the user
@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Codex: reported as not covered. Codex takes a file deny rule only in a permission
     profile, and its docs (read 2026-12-31) say that a permission profile does not apply
     when `--sandbox` is passed, which `cairn invoke codex` does on every run.
+  - Pi: reported as not covered. Pi has no permission settings, and only a Pi extension
+    can refuse a path. cairn installs none.
 
   The rules hold in every session of that CLI, not only in a peer run. They are
   tool-permission rules, not an operating-system sandbox: a shell command that the CLI
@@ -39,6 +41,163 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes through a symlink, keeps non-ASCII text as it is, and stops when the file
   changed after it was read. It no longer adds an empty `allow` list, and an invalid
   JSON file fails with its path.
+
+## [2.28.0]
+
+### Added
+- **`cairn invoke matrix`**: every harness against every model endpoint in one table.
+  Each harness row says whether its CLI is on PATH. Each endpoint says whether its server
+  answers and whether its key variable is set. A key, a context window or an `env` entry
+  that a round would refuse blocks the pair, in the words of the round. The command of a
+  pair holds `--profile review` when the endpoint does not take the peer's default
+  profile. Each pair has one of four states: `ready`,
+  `unchecked` (with `--no-check`), `blocked` (with each reason) or `refused` (no shared
+  wire API, with the reason a round would give). `--json` prints the same data.
+  `src/cairn/endpoints.py` computes it, so the rule for a pair stays in one place.
+- **`cairn invoke matrix --tui`**: the same data in a terminal UI. The arrow keys or
+  `hjkl` move over the pairs, the detail panel shows the selected harness and endpoint as
+  two cards joined by the wire API they share, Enter gives that detail the whole screen,
+  `r` asks each server again, `?` shows the keys and `q` ends it. The UI is a TypeScript app that ships in the wheel as source
+  (`src/cairn/matrix_tui/`) and runs on Node.js 24 or later. The first run copies it into
+  `$XDG_STATE_HOME/cairn/matrix-tui` and installs its npm packages there from the lockfile
+  (`tui` 0.5.3 of Vercel Labs and its dependency `scriptc` 0.6.0) with
+  `npm ci --ignore-scripts --omit=optional --omit=dev`: about 3 MB, no install script and
+  no native compiler. Without Node.js or npm the command exits 1 with the new code
+  `INVOKE_TUI_UNAVAILABLE` and names the plain command; so does a run with no terminal,
+  before anything is installed. The engine itself stays standard-library Python.
+- **`cairn invoke discover URL [--name NAME] [--key-env VARIABLE] [--json]`**: asks a
+  model server that is in no config which wire APIs it has a route for and which models it
+  lists, and prints the `cairn config` lines that add it. It sends one POST of an empty
+  object per wire API, so no model runs and nothing is billed, and one to a route that
+  cannot exist: a route counts only when its answer differs from that one, so a gateway
+  that answers every path alike proves nothing. It uses no proxy, follows no redirect,
+  and sends the key (read from the named variable) only to the host the caller named. The
+  key is held to the rules of a round (8 characters or more, no white space) and is
+  redacted from what the server sends back.
+  For an endpoint that exists, the printed lines change only the addresses that differ
+  and `unset` an API only when the server said its route is not there (an API whose
+  route gave no clear answer is kept), so its models and limits stay. No answer
+  is exit 2 (`INVOKE_ENDPOINT_UNREACHABLE`); a server that wants a key before it shows
+  its routes, or refuses the key, is exit 2 with the next step; a server with no known
+  route is exit 1 with the new code `INVOKE_ENDPOINT_NO_API`.
+- **The `setup-endpoint` skill**: sets up a model endpoint from a server address. It runs
+  `discover`, chooses the models and their short names, checks that the context window
+  fits a coding agent (64000 tokens or more), writes the entry, reads the matrix, and runs
+  one live round per harness with a prompt that needs a tool call. Its reference file has
+  the address, the start command and the context setting of Ollama, llama.cpp, LM Studio,
+  vLLM and a hosted provider, and says for each what was run and what is from documents.
+
+### Changed
+- CI has a second job, `tui`, which type-checks the TypeScript app and runs its tests on
+  Node.js 24. `make tui-check` runs the same locally.
+
+## [2.27.0]
+
+### Added
+- **Model endpoints**: the harness and the model are now two separate choices. A peer of
+  `cairn invoke` can run on another model server (a local Ollama or llama.cpp server, a
+  hosted provider) in place of its own service, with `--endpoint NAME`, so an open-weight
+  model can work inside the Claude Code, Codex or Pi harness. The design, the rules, the
+  limits, the live evidence and the record of three review rounds are in
+  `docs/model-endpoints-spec.md`.
+  - An endpoint is one entry under `invoke.endpoints` in the config. `apis` maps each wire
+    API its server speaks (`anthropic-messages`, `openai-responses`, `openai-chat`) to its
+    URL. It also takes a default `model`, short model names (`models`), `api_key_env` (the
+    name of the variable that holds the key), `context_tokens`, `max_profile`, `hint` and
+    `env`. `cairn config set` and `unset` edit it, `cairn config show` and `cairn doctor`
+    report it.
+  - Each harness row in the registry names the wire APIs its CLI can drive. cairn works
+    out the pairs: Claude Code runs on `anthropic-messages`, Codex on `openai-responses`,
+    Pi on all three. Antigravity is refused, with the reason: `agy` has no setting for
+    another model server. A peer and an endpoint that share no API are refused before
+    anything starts, and the message names the peers that can use the endpoint.
+  - `cairn invoke endpoints [--json] [--no-check]` lists each endpoint: the peers that can
+    run on it, with the API and the URL each would use and whether that URL answers, and
+    its models. Every server is asked at the same time.
+  - Before a round starts, cairn asks the server whether it answers: one request, sent
+    straight to the host, with no redirect followed and no proxy. No answer, or a 502,
+    503 or 504, ends the command with exit 2 and the new code
+    `INVOKE_ENDPOINT_UNREACHABLE`, with the endpoint's `hint`. `--skip-self-check` skips
+    the request.
+  - A thread stays on the server it started on. A resume or a fork runs on the recorded
+    endpoint, `--endpoint` with another name is refused, and an endpoint that the config
+    moved to another URL needs `--endpoint NAME` stated again. `cairn resume` and the
+    Claude picker refuse a thread that ran on an endpoint, because the harness's own
+    resume would send its history to the harness's own service.
+  - cairn puts the key in the peer's environment (`CAIRN_ENDPOINT_KEY`) and in no argv and
+    no record, and redacts it from the answer, the progress, the error, the result line
+    and the exchange document. It takes the key out of each stream line before the
+    harness adapter reads the line, so a cut or a JSON escape cannot hide a part of it.
+    A key has 8 characters or more and no white space. The raw stream files (now readable by their owner
+    only) and the peer's exported transcript keep what the peer printed. A `status`, a
+    `tail` or the adoption of a dead round in a shell that does not hold the key variable
+    withholds the text of the peer and says so: the output, `cairn invoke status --json`,
+    the result line and the exchange document carry `redaction`. So does a shell whose
+    variable holds another key: a round records a check value of its key (`key_check`,
+    four hex digits of a salted hash). Nothing is written to
+    the configuration of Claude Code, Codex or Pi.
+  - A round on an endpoint takes no `--extra` and cannot use a profile above the
+    endpoint's `max_profile` (default `edit`). Below `full` it takes a built-in profile
+    only: a native permission flag and a config profile with arguments of its own are
+    refused. The peer's own model check, default model and default effort are not used
+    there, an effort is checked against the CLI's own list, and `--fast` is refused.
+  - An endpoint's `env` may not set a `CAIRN_*` variable, `PATH`, `HOME` or a variable the
+    engine or the route sets. A nested peer does not inherit what an endpoint round set,
+    its key included. A round on the
+    peer's own service warns when the shell sets a variable that sends its CLI to
+    another server (`ANTHROPIC_BASE_URL`).
+  - The result line, `cairn invoke status --json`, the thread record and the exchange
+    document carry `endpoint` (name, API and URL).
+- **Pi as a peer**: `cairn invoke pi` runs the Pi coding agent headlessly
+  (`pi --mode json`), on Pi's own providers or on a model endpoint. cairn reads the verdict
+  from the stream, because Pi exits 0 after a failed answer. Pi has no sandbox, so a
+  profile is a tool allowlist: `review` reads and searches, `edit` also writes files,
+  `full` adds the shell. `review` and `edit` load no MCP server and no project extension.
+  A `context_tokens` below 16,384 is refused for Pi, which keeps 4,096 tokens free.
+  Pi is a peer only: no hook, no host support and no export of Pi's own session files. A
+  Pi round is kept as its exchange document when the caller is known, and the result
+  warns when it is not.
+- Two skills: `invoke-pi` (the Pi harness) and `invoke-model` (a request that names a
+  model or a model server, such as "use kimi" or "codex with kimi": it reads
+  `cairn invoke endpoints --json` and picks the endpoint and a harness that can run it).
+  The Claude, Codex and Antigravity invoke skills and the harness references name them.
+
+### Changed
+- `cairn hook install`, `cairn hook uninstall`, `cairn hook status`, `cairn hook handle`
+  and `cairn doctor` take for `--harness` only a harness that sends a session-end event
+  (`claude`, `codex`, `antigravity`). The choices derive from a new `hook` field of the
+  registry row. The accepted values are the same as before this release.
+- A fork is part of the request an adapter receives (`InvokeRequest.fork`). The Claude and
+  Codex adapters now write `--fork-session` and `codex exec fork` themselves, where the
+  runner used to edit their argv. The commands that run are the same.
+- The peer policies of the config are a table by registry name (`InvokePolicy.peers`), and
+  a peer with no native flag of its own gets its `cairn invoke` subcommand from its
+  registry row. A new harness needs no config field and no parser entry.
+- `cairn config show --json`: `invoke` has two more keys, `pi` (the peer's defaults) and
+  `endpoints` (the endpoints by name).
+- `--output-schema` is refused for a harness that cannot pass a schema on (Pi).
+- For contributors: `make test` runs the suite with `HOME` and the `XDG_*` directories
+  set to an empty temporary directory, and fails when a test leaves a file there. Three
+  fixtures that left a per-user directory pointing at the real home are fixed
+  (`tests/homes.py` gives a fixture all five variables).
+- `cairn invoke status` shows the recorded progress of a finished round, where it
+  read the stream again. The result line and `cairn invoke status --json` have one more
+  key, `redaction` (null unless text was withheld on an endpoint round).
+
+### Fixed
+- `cairn config set` and `unset` edit the config file in effect and no other. With
+  `$CAIRN_CONFIG` naming a file that did not load, they wrote the per-user config. They
+  now validate the data in memory and replace the file in one step, so an invalid or
+  half-written config is never on disk. Each edit holds one lock from its read to its
+  replace, so two cairn editors do not lose each other's edit, and a write by another
+  program in that time is refused when the replace sees it. A null `invoke` block or
+  peer block is filled in by an edit. A config that is not a JSON object, or whose
+  `invoke` block is not one, gets a message where `unset` gave a traceback.
+- A resume whose thread got another round between its checks and the thread lock is
+  refused, where it ran with settings resolved against the older record.
+- The stream files of a round (`events-NN.jsonl`, `stderr-NN.log`) are created readable by
+  their owner only.
+- The Codex effort value is quoted as a TOML string in every case.
 
 ## [2.26.0]
 

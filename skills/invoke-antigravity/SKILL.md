@@ -55,6 +55,9 @@ ask with the host's input tool when the user cares. Defaults come from the confi
 (`cairn config show --json`, key `invoke.antigravity`). An unknown slug fails the run with
 exit 1 and the available models in `error`.
 
+`--endpoint` is refused for Antigravity: `agy` has no setting for another model server.
+For a model of a model endpoint, the `invoke-model` skill picks a harness that can run it.
+
 ## 3. Profile
 
 Default `--profile review`: `agy --mode plan`, which reads the workspace and defers every

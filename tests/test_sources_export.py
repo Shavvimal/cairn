@@ -28,6 +28,7 @@ from unittest.mock import Mock, patch
 from cairn import cli, config, decisions
 from cairn.frontmatter import parse_frontmatter
 from cairn.schema import SessionData
+from tests.homes import home_env
 from tests.test_shared_store import table_rows
 
 
@@ -56,7 +57,7 @@ class _AdapterFixture(unittest.TestCase):
     def setUp(self):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self._home_patch = patch.dict(os.environ, {"HOME": str(self.root / "home")})
+        self._home_patch = patch.dict(os.environ, home_env(self.root))
         self._home_patch.start()
         self._prev = os.environ.get("CAIRN_CONFIG")
 

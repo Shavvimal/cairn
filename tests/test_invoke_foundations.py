@@ -1036,9 +1036,13 @@ class TestAntigravityBilling(unittest.TestCase):
         policy = config._parse_invoke(
             {"antigravity": {"billing": {"route": "gcp", "project": "p"}}}
         )
-        self.assertEqual(policy.antigravity.billing, config.BillingPolicy("gcp", "p", None))
-        self.assertEqual(config._parse_invoke({}).antigravity.billing, config.BillingPolicy())
-        self.assertIsNone(config._parse_invoke({}).codex.billing)
+        self.assertEqual(
+            policy.for_peer("antigravity").billing, config.BillingPolicy("gcp", "p", None)
+        )
+        self.assertEqual(
+            config._parse_invoke({}).for_peer("antigravity").billing, config.BillingPolicy()
+        )
+        self.assertIsNone(config._parse_invoke({}).for_peer("codex").billing)
         for bad in (
             {"codex": {"billing": {"route": "gcp"}}},
             {"antigravity": {"billing": {"route": "free"}}},

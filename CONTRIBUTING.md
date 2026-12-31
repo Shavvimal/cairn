@@ -97,6 +97,28 @@ A pipe reports the exit status of its last command, so `make check | tail` exits
 the tests fail. `tail` also drops the start of the log, where the first error is. Read
 the whole file, and report the number that `echo` printed.
 
+### Tests never touch the real home
+
+No test reads or writes the home directory of the person or the runner that runs it.
+Two things hold this:
+
+- A fixture takes every per-user directory from `tests.homes.home_env(root)`: `HOME`
+  and the four `XDG_*` directories, all under the test's own temporary directory. It
+  puts them in `os.environ` for code that runs in the test process, and in the `env` of
+  every process it starts. The engine keeps lock files under `HOME` and its receipts,
+  catalogs and stamps under the `XDG_*` directories, so a fixture that sets only some of
+  the five leaves the rest in the real home.
+- `make test` (and so `make check`) runs the suite with the same five variables set to
+  an empty temporary directory, and fails with `tests left files in HOME:` and the paths
+  when a test leaves anything there. CI runs the suite in the runner's own home and
+  checks afterwards that `~/.local/state/cairn` and `~/.cache/cairn` do not exist. A fixture that forgot a variable shows
+  as that error, not as files in a real home. The private-terms list of the hygiene
+  test is the one file read from the real home; `make test` passes its path in
+  `CAIRN_PRIVATE_TERMS`.
+
+A single test run by hand (`python -m unittest tests.test_x`) has only the first of the
+two, so write the fixture first.
+
 ### Recording harness evidence
 
 An acceptance document for a harness (`docs/codex-acceptance.md`) opens with a dated
@@ -184,15 +206,101 @@ Each source is a thin adapter over the shared renderer. Adding one is typically:
 A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 
 1. One `HarnessSpec(...)` row in `src/cairn/registry.py`: its label, its adapter class and
-   what it can do (host, profiles, routines, budget, billing). Every list of harness
-   names derives from the rows.
+   what it can do (host, profiles, routines, budget, billing, hook, output schema, the
+   wire APIs its CLI can be pointed at). Every list of harness names derives from the
+   rows, and so do the peer's policy (`invoke.<peer>` in the config) and its
+   `cairn invoke <peer>` subcommand.
 2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
    `harnesses/base.py`.
-3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
-4. A row in `RULES_BY_PEER` of `src/cairn/harnesses/secret_rules.py`, when it is a peer:
+3. Only when the CLI has a native permission flag of its own to expose: its subparser in
+   `build_parser` of `src/cairn/invoke.py`.
+4. When its CLI can be pointed at another model server: the wire APIs in the row's
+   `endpoint_apis`, most preferred first, and an `endpoint_route` method and a
+   `redirect_env` tuple on the adapter (the `EndpointRouter` protocol). See "Model
+   endpoints" below.
+5. A row in `RULES_BY_PEER` of `src/cairn/harnesses/secret_rules.py`, when it is a peer:
    the settings file and the deny rules that keep it away from `~/.ssh` and dotenv files,
    or the reason why cairn cannot write them. `cairn invoke deny-secrets` reads the rows,
    and `tests/test_secret_rules.py` fails while a peer has no row.
+
+## Model endpoints
+
+A peer can run on a model endpoint (`cairn invoke <peer> --endpoint <name>`) in place of
+its own service. The design is in `docs/model-endpoints-spec.md`. Five rules keep it open
+for a new provider and a new harness:
+
+- An endpoint is data (`EndpointSpec`, from `invoke.endpoints` in the config). It lists
+  the wire APIs its server speaks and names no harness. A new provider or model is a
+  config entry and no code.
+- A harness row lists the wire APIs its CLI can drive and names no endpoint.
+  `src/cairn/endpoints.py` is the only module that joins the two: it picks the API they
+  share and builds an `EndpointTarget`. Do not test a peer name or an endpoint name
+  anywhere else.
+- An adapter turns the target into its own flags and variables in `endpoint_route`. It
+  reads no config and no environment there, puts the key in no argv (the runner sets
+  `CAIRN_ENDPOINT_KEY` for the peer), and writes nothing to the CLI's own configuration.
+  It raises `ValueError` for a wire API outside its row. Its `exec_argv` puts
+  `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
+- The runner tests no peer name for an endpoint. What a round may not do on an endpoint
+  (the profile cap, the thread's server, the environment) is checked once, in the runner,
+  for every harness. The profile rule (`profile_refusal`) and the environment rule
+  (`env_refusal`) are functions of `src/cairn/endpoints.py`, because the matrix asks them
+  too. The variables that cairn itself owns are in `src/cairn/peer_env.py`.
+- An adapter never holds the endpoint key. `Redactor` in `src/cairn/endpoints.py` takes
+  the key out of each stream line before `parse_event` reads it, calls the adapter once
+  for each line, and withholds the text in a process that does not hold the round's key. Every text of a peer that becomes a
+  record or an output goes through it (`Redactor.parse`, `replay_file`, `_stderr_tail`,
+  `_finish`). Do not parse a stream line for a record in any other way, and do not add
+  key handling to an adapter.
+
+Two listings read the same join and must not restate it: `matrix` (every harness against
+every endpoint, `cairn invoke matrix`) and `discover` (what a server that is in no config
+serves, `cairn invoke discover`). `matrix` calls `target_for` and the adapter's
+`endpoint_route`, so a limit that an adapter raises there shows as a note of the pair, and
+then `env_refusal`. It calls `profile_refusal` for the default profile of the peer, and
+puts `--profile review` in the command when the endpoint refuses that profile.
+`discover` reads its key with `endpoint_key`, as `target_for` does, and passes what the
+server sent through `Redactor.text`: add no key rule to either listing. A new wire API
+also gets its route in `API_ROUTES` of `src/cairn/endpoints.py`; `TestDiscover` in
+`tests/test_invoke_matrix.py` fails when one has none.
+
+`tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
+that names an unknown wire API, one its adapter cannot route, an argv that leaves the
+route out, or a peer with no policy or subcommand, and `TestRoutes` fails when a route
+puts the key in an argv or an adapter routes an API outside its row. `TestRedactor` fails
+when a part of the key reaches an event's text through a cut or an escape of an adapter. A new wire API is a name in `WIRE_APIS` of
+`src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
+
+## The matrix TUI
+
+`cairn invoke matrix --tui` starts a TypeScript app, `src/cairn/matrix_tui/`. It is the
+one part of cairn that is not Python, and it ships in the wheel as source. Its
+`README.md` names each module.
+
+```bash
+make tui-install    # npm ci in src/cairn/matrix_tui (needs Node.js 24 or later)
+make tui-check      # tsc --noEmit, then node --test
+```
+
+CI runs `make tui-check` in its own job. `make check` stays Python only, so a machine
+with no Node.js still runs the gate.
+
+Rules, each with its guard:
+
+- The app decides nothing about the work. A state, a note and a command come from
+  `cairn invoke matrix --json`. `logic.ts` and `schema.ts` import no terminal library.
+- The engine's answer passes a strict schema (`MatrixSchema` in `logic.ts`): an unknown key
+  is an error. `tests/fixtures/invoke/matrix.json` is the contract of the two sides.
+  `TestMatrix.test_the_fixture_of_the_tui_has_the_keys_and_states_the_engine_prints` holds
+  it to the engine, and `logic.test.ts` parses it. If you add a key to the matrix, change
+  the fixture and the schema in the same commit.
+- Each npm package has an exact version, and the lockfile is committed
+  (`TestTuiLauncher.test_each_npm_package_has_an_exact_version`). A new version of `tui`
+  is its own change: read its changelog and run `make tui-check`.
+- The launcher copies each `.ts` module that is not a test. A module that a shipped
+  module imports must ship too
+  (`TestTuiLauncher.test_the_app_ships_its_modules_and_manifests_and_no_test`).
+- A test file ends in `.test.ts`. Any other `.ts` file in the folder ships to users.
 
 ## Adding a multiplexer
 

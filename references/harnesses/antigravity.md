@@ -59,7 +59,8 @@ answer or permission.
 ## Skills
 
 Antigravity names a skill without the plugin name: `/setup`, `/cairn`, `/recall`,
-`/search`, `/invoke-codex`, `/invoke-claude` and `/invoke-antigravity`. Skill text that
+`/search`, `/invoke-codex`, `/invoke-claude`, `/invoke-antigravity`, `/invoke-pi`,
+`/invoke-model` and `/setup-endpoint`. Skill text that
 says `/cairn:recall` or `$recall` means `/recall` here. Run setup only on explicit request
 or explicit onboarding: it installs software and writes the crontab. Whether Antigravity
 honours `disable-model-invocation` is not checked, so this sentence is the guard.

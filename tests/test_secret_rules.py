@@ -74,6 +74,7 @@ class TestDenySecrets(StoreFixture):
         self.assertIn(f"  + deny {self.ssh_rule}", out)
         # Codex is named, with the reason, and the run still exits 0.
         self.assertIn("codex: not covered. Codex takes a file deny rule only in", out)
+        self.assertIn("pi: not covered. Pi has no permission settings", out)
 
     def test_a_second_run_changes_nothing(self):
         self.assertEqual(self.deny_secrets()[0], 0)
