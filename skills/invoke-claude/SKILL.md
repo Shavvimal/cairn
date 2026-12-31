@@ -48,8 +48,8 @@ endpoint it started on, and the profile is capped there.
 Default `--profile review`: permission mode `plan` with the edit tools disallowed. Ask before
 `edit` (`acceptEdits`) or `full` (`bypassPermissions`). These are tool-permission guarantees,
 not an operating-system sandbox; Claude's own sandbox settings are separate.
-`cairn invoke deny-secrets --peer claude` adds `Read` and `Edit` deny rules for `~/.ssh` and
-dotenv files to the user settings, once per machine; they hold in every profile.
+`cairn invoke deny-secrets` adds `Read` and `Edit` deny rules for `~/.ssh` and dotenv files
+to the user settings, once per machine; they hold in every profile.
 `--permission-mode` passes a native mode directly and overrides the profile. The record
 stores the exact flags that ran.
 

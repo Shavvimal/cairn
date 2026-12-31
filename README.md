@@ -307,20 +307,34 @@ back from agy's log afterwards). `cairn invoke antigravity --billing ROUTE` over
 in [references/peer-review.md](references/peer-review.md); the design is in
 [docs/agent-exchange-plan.md](docs/agent-exchange-plan.md).
 
-A peer loads the user settings of its own CLI, so `cairn invoke deny-secrets` puts the
-deny rules for secrets there. Claude Code gets `Read` and `Edit` rules for `~/.ssh/**`
-and for `.env` and `.env.*` files anywhere on the disk (`.env.example` included). agy
-gets `read_file` and `write_file` rules for the common dotenv names and for the SSH
-directory. The command writes only the rules that are missing, prints each one, keeps every
-other setting, and skips a rule that you allow explicitly, so a second run changes
-nothing. A rule that you keep on `ask` is denied, because deny is the stricter of the
-two, and each run prints a line that names it. `--dry-run` writes nothing and `--peer NAME` takes one peer. The rules hold in
-every session of that CLI, not only in a peer run. They are tool-permission rules, not an
-operating-system sandbox: a shell command that the CLI may run can still read the files.
-Codex is not covered: it takes a file deny rule only in a permission profile, and a
-permission profile does not apply when `--sandbox` is passed, which `cairn invoke codex`
-does on every run. Pi is not covered: it has no permission settings, and only a Pi
-extension can refuse a path.
+A peer loads the user settings of its own CLI, so `cairn invoke deny-secrets` puts what
+keeps it away from SSH keys and dotenv files there, once per machine:
+
+| Peer | What the command writes | What it stops |
+| --- | --- | --- |
+| Claude Code | `Read` and `Edit` deny rules for `~/.ssh/**`, `.env` and `.env.*` anywhere on the disk, in the user `settings.json` | Claude's file tools, in every session |
+| agy | `read_file` and `write_file` deny rules for the common dotenv names and the SSH directory, in agy's `settings.json` | agy's file tools, in the CLI and its ACP clients |
+| Codex | two permission profiles, `cairn-review` and `cairn-edit`, in one marked block of `config.toml` | every shell command of a `cairn invoke codex` round with `--profile review` or `edit`: the sandbox refuses `~/.ssh` and dotenv files |
+| Pi | the extension `cairn-deny-secrets.ts` in Pi's extension directory | each tool call that names `~/.ssh` or a dotenv file, by path or in a shell command, in every Pi session |
+
+The command writes only what is missing, prints each rule, and keeps every other setting,
+so a second run changes nothing. It skips a rule that you allow explicitly. A rule that
+you keep on `ask` is denied, because deny is the stricter of the two, and each run prints
+a line that names it. `--dry-run` writes nothing and `--peer NAME` takes one peer.
+`.env.*` includes `.env.example`.
+
+The strength differs. The Codex profile is enforced by Codex's sandbox on each command. A
+Codex sandbox mode (`-s`) has no file deny rule, so once the profiles are in the config a
+`review` or `edit` round names its profile in place of `-s`; a round with `--profile full`,
+with `--sandbox`, or with a config profile that has `--add-dir` runs as before, without
+the rules. The command does not set `default_permissions`, so your own Codex sessions
+change only if you name a profile there. The Claude and agy rules are tool-permission
+rules, not an operating-system sandbox: a shell command that the CLI may run can still
+read the files. The Pi extension is a best-effort gate, because Pi has no permission
+settings and no sandbox: a command that builds the path when it runs is not seen.
+Checked live on macOS with Codex 0.180.0 and Pi 1.11.0; the Codex profiles have no run on
+Linux yet. To remove the Codex profiles, delete the block between the two
+marker lines (`# >>> cairn deny-secrets` and `# <<< cairn deny-secrets`).
 
 A peer can also run on another model server in place of its own service: see
 [Model endpoints](#model-endpoints-choose-the-harness-and-the-model-separately), next.

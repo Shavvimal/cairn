@@ -8,34 +8,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.29.0]
 
 ### Added
-- `cairn invoke deny-secrets` adds deny rules for SSH keys and dotenv files to the user
-  settings of each peer CLI, which every `cairn invoke` round loads. The command writes
-  only the rules that are missing and prints each one, so a second run changes nothing.
-  `--dry-run` writes nothing, and `--peer NAME` takes one peer and exits 1 when that peer
-  is not covered.
-  - Claude Code (`settings.json` in its config directory): `Read` and `Edit` rules for
-    `~/.ssh/**`, `//**/.env` and `//**/.env.*`. The `//` form matches anywhere on the
-    disk, and `.env.*` includes `.env.example`.
-  - agy (`settings.json` in its app data): `read_file` and `write_file` rules for the
-    dotenv names that `--grant-commands` already denied to `read_file`, and for the SSH
-    directory as an absolute path.
-  - Codex: reported as not covered. Codex takes a file deny rule only in a permission
-    profile, and its docs (read 2026-12-31) say that a permission profile does not apply
-    when `--sandbox` is passed, which `cairn invoke codex` does on every run.
-  - Pi: reported as not covered. Pi has no permission settings, and only a Pi extension
-    can refuse a path. cairn installs none.
+- `cairn invoke deny-secrets` keeps each peer CLI away from SSH keys and dotenv files,
+  through the user settings of that CLI, which every `cairn invoke` round loads. The
+  command writes only what is missing and prints each rule, so a second run changes
+  nothing. `--dry-run` writes nothing, and `--peer NAME` takes one peer and exits 1 when
+  that peer is not covered.
+  - Claude Code (`settings.json` in its config directory): `Read` and `Edit` deny rules
+    for `~/.ssh/**`, `//**/.env` and `//**/.env.*`. The `//` form matches anywhere on
+    the disk, and `.env.*` includes `.env.example`.
+  - agy (`settings.json` in its app data): `read_file` and `write_file` deny rules for
+    the dotenv names that `--grant-commands` already denied to `read_file`, and for the
+    SSH directory as an absolute path.
+  - Codex (`config.toml`): two permission profiles in one block between two marker
+    lines. `cairn-review` extends `:read-only` and `cairn-edit` extends `:workspace`.
+    Each denies `~/.ssh`, and `.env` and `.env.*` at any depth of the workspace; on
+    macOS also anywhere on the disk. A later run replaces the block when its text
+    differs. `default_permissions` is not set, and the report says which profile your
+    own Codex sessions use.
+  - Pi (its agent directory, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`): the extension
+    `extensions/cairn-deny-secrets.ts`. It refuses a tool call that names `~/.ssh` or a
+    dotenv file, by the path of `read`, `edit`, `write`, `ls`, `grep` and `find`, or in
+    the text of a shell command. Pi has no permission settings and no sandbox, so the
+    extension is a best-effort gate.
 
-  The rules hold in every session of that CLI, not only in a peer run. They are
-  tool-permission rules, not an operating-system sandbox: a shell command that the CLI
-  may run can still read the files. A rule that the user allows explicitly is skipped and
-  reported, and a peer whose settings directory does not exist gets no file. A rule that
-  is also in `permissions.ask` is denied, and every run prints a line that names it.
+  The Claude and agy rules are tool-permission rules, not an operating-system sandbox: a
+  shell command that the CLI may run can still read the files. A rule that the user
+  allows explicitly is skipped and reported, and a peer whose settings directory does not
+  exist gets no file. A rule that is also in `permissions.ask` is denied, and every run
+  prints a line that names it. A Codex config that is not valid TOML, or that defines a
+  `cairn-` profile outside the block, fails with its path and stays as it is.
+- A `cairn invoke codex` round with `--profile review` or `edit` names its permission
+  profile (`-c default_permissions="cairn-review"`) in place of `-s`, once the profiles
+  are in Codex's config. A resume and a fork name it again. Before the command runs,
+  every Codex round is as it was. A round with `--profile full`, with `--sandbox`, or
+  with a config profile that has `--add-dir` keeps its sandbox mode and runs without the
+  rules. Checked live on Codex 0.180.0 and macOS: the sandbox refused a file that the
+  profile denies in a fresh round, a resumed round and a round on a model endpoint, the
+  profile held when `sandbox_mode` was set as well, and `-s` switched it off. No Linux
+  run is on record.
+- A `cairn invoke pi` round loads the extension from Pi's agent directory, below
+  `full` too. Checked live on Pi 1.11.0 with a model endpoint: a `read` of `./.env` was
+  refused.
 
 ### Changed
 - `cairn hook install --harness antigravity --grant-commands` also denies the SSH
   directory and writes to the dotenv files (`write_file`), because its deny set and the
   new command use one list of secret rules. It also prints a line for each deny rule that
   is in `permissions.ask`.
+- A Codex config profile (`invoke.codex.profiles`) may not set `default_permissions` or
+  a `permissions.*` key in its `extra_args`: the permission profile is cairn's to choose.
 - The function that adds rules to a settings file (`grant_rules`, now in
   `cairn.harnesses.permission_file`) replaces the file in one step, keeps its mode,
   writes through a symlink, keeps non-ASCII text as it is, and stops when the file

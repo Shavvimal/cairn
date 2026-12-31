@@ -3331,12 +3331,12 @@ def build_parser() -> argparse.ArgumentParser:
     found.add_argument("--json", action="store_true")
     secrets = sub.add_parser(
         "deny-secrets",
-        help="add deny rules for SSH keys and dotenv files to each peer's own settings",
+        help="keep each peer away from SSH keys and dotenv files, through its own settings",
         description=(
-            "Add deny rules for ~/.ssh and dotenv files to the user settings of Claude Code "
-            "and agy, which every peer run loads. Only missing rules are written, so a second "
-            "run changes nothing. Every rule written is printed. Codex and Pi are reported as "
-            "not covered, each with its reason."
+            "Keep each peer away from ~/.ssh and dotenv files through its own user settings, "
+            "which every peer run loads: deny rules for Claude Code and agy, permission "
+            "profiles for Codex, an extension for Pi. Only what is missing is written, so a "
+            "second run changes nothing. Everything written is printed."
         ),
     )
     secrets.add_argument("--peer", choices=INVOKE_PEERS, help="one peer (default: every peer)")

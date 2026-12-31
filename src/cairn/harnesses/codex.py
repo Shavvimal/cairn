@@ -46,8 +46,19 @@ PROFILE_FORBIDDEN_KEYS = frozenset(
         "model_reasoning_effort",
         "service_tier",
         "profile",
+        # The permission profile is cairn's to choose: see SECRET_PROFILES.
+        "default_permissions",
+        "permissions",
     }
 )
+# A Codex sandbox mode (``-s``) has no file deny rule; a permission profile has. So
+# ``cairn invoke deny-secrets`` writes one profile per base into Codex's config, and a
+# round names it in place of ``-s`` when the config defines it. Checked live on codex
+# 0.180.0 (macOS, 2026-12-31): ``-c default_permissions="NAME"`` holds for a fresh run
+# and a resume, also when ``sandbox_mode`` is set elsewhere, and ``-s`` switches the
+# profile off. ``full`` has no profile: Codex lets none extend ``:danger-full-access``.
+SECRET_PROFILES: dict[str, str] = {"review": "cairn-review", "edit": "cairn-edit"}
+SECRET_PROFILE_PARENTS: dict[str, str] = {"cairn-review": ":read-only", "cairn-edit": ":workspace"}
 _PROGRESS_ITEMS = ("mcp_tool_call", "web_search", "collab_tool_call")
 
 
@@ -63,6 +74,43 @@ def _sandbox_mode(profile: str, native: tuple[str, ...]) -> str:
     except KeyError:
         known = ", ".join(SANDBOX_BY_PROFILE)
         raise ValueError(f"unknown profile {profile!r}; choose {known}") from None
+
+
+def config_path() -> Path:
+    """Codex's user config file."""
+    return codex_home() / "config.toml"
+
+
+def secret_profile(profile: str) -> str | None:
+    """The permission profile that holds the secret deny rules for built-in ``profile``,
+    when Codex's config defines it; else ``None`` (no such base, no config, no profile)."""
+    name = SECRET_PROFILES.get(profile)
+    if name is None:
+        return None
+    try:
+        data = tomllib.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    permissions = data.get("permissions")
+    return (
+        name if isinstance(permissions, dict) and isinstance(permissions.get(name), dict) else None
+    )
+
+
+def _sandbox_policy(
+    profile: str, native: tuple[str, ...], profile_args: tuple[str, ...] | None
+) -> tuple[str, str]:
+    """The flag pair that sets the sandbox of a round: the secret permission profile
+    when one is installed, else the sandbox mode. An explicit ``--sandbox`` is the
+    caller's choice and keeps the mode. So does a config profile with ``--add-dir``:
+    that flag and a permission profile have no run on record together."""
+    mode = _sandbox_mode(profile, native)
+    explicit = any(arg in ("-s", "--sandbox") or arg.startswith("--sandbox=") for arg in native)
+    if not explicit and "--add-dir" not in (profile_args or ()):
+        name = secret_profile(profile)
+        if name is not None:
+            return ("-c", f'default_permissions="{name}"')
+    return ("-s", mode)
 
 
 def check_profile_args(base: str, args: tuple[str, ...]) -> None:
@@ -217,20 +265,22 @@ class Codex:
 
         With a config profile (``profile_args`` not ``None``) an explicit ``-s`` only
         replaces the sandbox mode; the profile's ``--add-dir`` and ``-c`` pairs follow.
+        A ``review`` or ``edit`` round names the secret permission profile in place of
+        ``-s`` when Codex's config defines it (:func:`secret_profile`).
         """
         if profile_args is None:
             if native:
                 return native
-            return ("-s", _sandbox_mode(profile, ()))
-        return ("-s", _sandbox_mode(profile, native), *profile_args)
+            return _sandbox_policy(profile, (), None)
+        return (*_sandbox_policy(profile, native, profile_args), *profile_args)
 
     def exec_argv(self, request: InvokeRequest) -> list[str]:
         """The ``codex exec`` argv for a fresh run, or ``codex exec resume`` for a resume
         (``codex exec fork`` for a fork, which takes exactly the options of a resume).
 
         Resume has no ``-C`` and no ``-s``: the runner starts it in the recorded cwd,
-        and the sandbox is re-asserted with ``-c sandbox_mode=...`` so a resume can
-        never silently widen it.
+        and the sandbox is re-asserted with ``-c sandbox_mode=...`` (or the secret
+        permission profile) so a resume can never silently widen it.
         """
         options: list[str] = [*request.route_argv]
         if request.model:
@@ -247,7 +297,11 @@ class Codex:
             outputs += ["-o", str(request.last_message_path)]
         prompt = "-" if request.prompt_via_stdin else request.prompt
         if request.resume:
-            mode = _sandbox_mode(request.profile, request.native_policy)
+            flag, value = _sandbox_policy(
+                request.profile, request.native_policy, request.profile_args
+            )
+            # A resume takes no ``-s``: the mode goes in as a config key.
+            sandbox = value if flag == "-c" else f'sandbox_mode="{value}"'
             return [
                 self.executable,
                 "exec",
@@ -255,7 +309,7 @@ class Codex:
                 "--json",
                 "--skip-git-repo-check",
                 "-c",
-                f'sandbox_mode="{mode}"',
+                sandbox,
                 *_APPROVAL_NEVER,
                 *split_profile_args(request.profile_args or ())[0],
                 *options,

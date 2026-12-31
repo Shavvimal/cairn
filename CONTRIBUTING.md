@@ -219,9 +219,11 @@ A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
    `redirect_env` tuple on the adapter (the `EndpointRouter` protocol). See "Model
    endpoints" below.
 5. A row in `RULES_BY_PEER` of `src/cairn/harnesses/secret_rules.py`, when it is a peer:
-   the settings file and the deny rules that keep it away from `~/.ssh` and dotenv files,
-   or the reason why cairn cannot write them. `cairn invoke deny-secrets` reads the rows,
-   and `tests/test_secret_rules.py` fails while a peer has no row.
+   a function that puts what keeps the CLI away from `~/.ssh` and dotenv files into the
+   CLI's own user settings (deny rules, a permission profile, an extension), writes only
+   what is missing, and says in its `scope` line what that does not stop.
+   `cairn invoke deny-secrets` reads the rows, and `tests/test_secret_rules.py` fails
+   while a peer has no row.
 
 ## Model endpoints
 
