@@ -63,6 +63,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed after it was read. It no longer adds an empty `allow` list, and an invalid
   JSON file fails with its path.
 
+## [2.28.1]
+
+### Fixed
+- The Claude export no longer fails for a conversation that Claude Code continued under a
+  new session id (a resume, a fork, a branch or a compaction). Claude Code puts the
+  subagent transcripts of the earlier session into the new session's folder, and they
+  keep the earlier `sessionId`. cairn refused each one ("transcript sessionId ... does
+  not match parent"), so the hourly sync and the session-end hook ended as failed, and the
+  links of the parent document to those subagents led nowhere. Such a subagent is now
+  exported under the new session when the new transcript names the earlier one (a
+  `derived-from` record, or `forkedFrom` on a copied record). Its document carries
+  `origin_session_id`. A transcript with a `sessionId` that the parent does not name is
+  still refused.
+- A Claude session that holds no turn (opened and closed) no longer reads as parser drift
+  (`zero-messages`, `EXPORT_PARSER_DRIFT`). Claude Code 2.1.358 writes nine record types
+  beside the turns that the adapter did not know: `api-request-route`, `call-started`,
+  `continued-in`, `data-flow-incomplete`, `data-flow-records`, `derived-from`,
+  `relocated`, `repl-mode` and `worktree-state`. None holds a turn. The spec target of
+  the Claude adapter is now 2026-12-31 (Claude Code 2.1.358).
+
 ## [2.28.0]
 
 ### Added
