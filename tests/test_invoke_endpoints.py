@@ -352,7 +352,18 @@ class TestHarnessRowsAndRouters(unittest.TestCase):
                 self.assertIn(harness.name, choices)
         management = set(choices) - {harness.name for harness in HARNESSES}
         self.assertEqual(
-            management, {"status", "tail", "wait", "cancel", "publish", "list-models", "endpoints"}
+            management,
+            {
+                "status",
+                "tail",
+                "wait",
+                "cancel",
+                "publish",
+                "list-models",
+                "endpoints",
+                "matrix",
+                "discover",
+            },
         )
 
 

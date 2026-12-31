@@ -2,6 +2,7 @@
 
 Status: implemented in 2.27.0. Written 2026-12-31. Section 9 records two adversarial
 reviews of the first version (a fresh Claude agent and Codex) and what changed after them.
+Section 10 (the matrix, its terminal UI and discovery) was added in 2.28.0 on the same day.
 
 `cairn invoke` ran each peer on its own service only: Codex on OpenAI, Claude Code on
 Anthropic, Antigravity on Google. This change adds a second axis, the model endpoint, so
@@ -257,7 +258,7 @@ release-age limit of the machine), and a context window passed to Codex.
   (`TestHarnessRowsAndRouters`) fails for a row that names an API its adapter cannot
   route, and for an argv (fresh, resume or fork) that leaves the route out.
 - **A wire API**: a name in `WIRE_APIS`, then the rows and adapters of the harnesses that
-  can drive it.
+  can drive it, and its route in `API_ROUTES` of `src/cairn/endpoints.py` (section 10.3).
 
 ## 8. Not in this change
 
@@ -350,3 +351,118 @@ defects were found on the way and are not part of this change: the Antigravity r
 tells a caller to pass `--parent antigravity:ID`, which the engine refuses, and
 `cairn config set` gives a traceback for a config whose `collections`, `sync`,
 `project_groups` or `repo_catalog` block is not an object.
+
+## 10. The matrix, its terminal UI and discovery (2.28.0)
+
+Three additions read the join of section 2 and add no second copy of it.
+
+### 10.1 `cairn invoke matrix`
+
+`cairn.endpoints.matrix` returns every harness against every endpoint:
+
+| Part | Holds |
+|---|---|
+| `harnesses` | Each peer: its CLI, where the CLI is on PATH (`null`: not found), the wire APIs it drives. |
+| `endpoints` | Each endpoint: its data, `key_set`, and `servers`: per URL, why no server answers there (`null`: one does). `servers` is `null` with `--no-check`. |
+| `pairs` | One per harness and endpoint: `api`, `url`, `state`, `notes`, `command`. |
+
+A pair has one of four states:
+
+| State | Meaning |
+|---|---|
+| `ready` | Nothing known stops a round. |
+| `unchecked` | The pair can run. The server was not asked. |
+| `blocked` | The pair can run once its notes are dealt with: the CLI is not on PATH, the key variable is not set, the round would refuse the key or the context window, or no server answers. |
+| `refused` | The two share no wire API. The note is the text a round would be refused with. |
+
+A refusal of the key (rule 2) or of the context window (rule 7) is not restated: the
+matrix resolves the target and asks the adapter for its route, as a round does, and the
+note is the text of the refusal. The key variables are read from the cleaned environment
+of rule 6. The matrix does not read the profile: a default profile of a peer above
+`max_profile` still refuses a round of a `ready` pair.
+
+The servers are asked at once, each URL one time, so five servers that are off cost one
+timeout of 3 seconds.
+
+### 10.2 The terminal UI
+
+`cairn invoke matrix --tui` shows the matrix in a terminal UI. The decision record:
+
+```text
+Problem: the matrix is a table with detail per cell; a person wants to move over it
+Layer: a second reader of "cairn invoke matrix --json"; boundary: a child process and JSON
+Decision: a TypeScript app on the tui library of Vercel Labs, shipped in the wheel as
+  source and started by the engine
+Why: the owner chose a cairn command over a tool of the checkout (2026-12-31)
+Cost: Node.js 24 or later at run time for this one flag; an npm install on the first run
+Kept: the engine has no dependency. Without Node.js the flag exits 1 and names the
+  plain command, which gives the same data
+Rule: the app decides nothing. A state, a note and a command come from the engine
+```
+
+- The app is `src/cairn/matrix_tui/`: `schema.ts` (a runtime schema), `logic.ts` (state,
+  key table, no terminal library), `engine.ts` (runs the engine and checks its answer),
+  `theme.ts`, `view.ts`, `main.ts` (the runner and the one shutdown).
+- `launcher.py` copies the modules and the two npm manifests into
+  `$XDG_STATE_HOME/cairn/matrix-tui` and runs
+  `npm ci --ignore-scripts --omit=optional --omit=dev --no-audit --no-fund` there. A stamp
+  holds a digest of what was copied: a later run starts at once, a changed module is
+  copied again, and only a changed lockfile installs again.
+- The packages are `tui` 0.5.3 and its dependency `scriptc` 0.6.0. The optional packages
+  of `scriptc` (a native compiler, about 440 MB) are left out: the app runs on Node.js.
+- The launcher refuses to start without a terminal, before it installs anything, and
+  names `cairn invoke matrix`. It holds a lock while it copies and installs, and it
+  removes the stamp before the first change, so a run that stops half way is done again.
+- The app starts the engine as `python -P -m cairn`: `-P` keeps the current directory
+  off the import path, so a file named `json.py` in a cloned repository does not run.
+- The answer of the engine passes a strict schema: a key the app does not know is an
+  error. `tests/fixtures/invoke/matrix.json` is the contract. A Python test holds its
+  keys and states to the engine, and a TypeScript test parses it with the app's schema.
+
+### 10.3 `cairn invoke discover`
+
+`cairn.endpoints.discover` asks a server that is in no config what it serves. For each
+wire API it sends one POST of an empty object to the API's route (`API_ROUTES`), and one
+to a route that cannot exist (the control):
+
+| Answer of a route | Reading |
+|---|---|
+| 2xx, 500, or 4xx other than those below | The route exists, unless the control got the same answer. |
+| The same status as the control | Proves nothing: the server says this to every path (a gateway that checks the key first, a site that answers 200 to all). |
+| 404, 405 | No such route. |
+| 3xx, 407, 408, 429, 502, 503, 504, no answer | Proves nothing: the API is left out and the reason is listed. |
+
+- No request names a model, so nothing is generated.
+- The request goes straight to the host of the URL, as `probe` does: no proxy of the
+  environment, no redirect. A key goes only to the host the caller named.
+- A key is read from the variable `--key-env` names, under the rules of `api_key_env`
+  (rules 2 and 6): the cleaned environment, no `CAIRN_*` variable, 8 characters or more,
+  no white space or control character. The function that a round reads its key with
+  (`endpoint_key`) holds this for both, so `discover` takes no key that every round would
+  refuse. A key that is not ASCII is refused here too, because the request sends it in a
+  header. Each refusal comes before any request, and the key is in no message. `Redactor`
+  takes a key that the server sends back out of the model list and the problems, as it
+  does for the text of a peer.
+- A 502, 503 or 504 to every request reads as no answer, as in rule 4.
+- `needs_key` says the server answered 401 or 403 with no key sent. `key_refused` says
+  it did so to the key that was sent. With no API proved, each is an exit 2 with the
+  next step.
+- The model list is `GET /v1/models` in the OpenAI shape, which Anthropic's list
+  shares. It is read up to 1 MB and within the time limit of one request. A character
+  of an id that is not printable is replaced.
+- `--name` must be a valid endpoint name. For an endpoint that exists, the printed
+  lines set only the addresses that differ and `unset` an API the server does not have.
+
+### 10.4 Evidence (2026-12-31, macOS)
+
+| Behaviour | Result |
+|---|---|
+| `cairn invoke discover http://localhost:11434` on Ollama 0.40.26 | All three wire APIs found: each route answered 400 to the empty object, and the control route 404. With a local model pulled, `models` listed it. |
+| `cairn invoke matrix` with four endpoints (two up, one off, one with an unset key variable) | `ready`, `blocked` and `refused` pairs, each with its notes. |
+| `cairn invoke matrix --tui` in a pseudo-terminal, 100 x 30 | The first run installed 3.1 MB (`tui`, `scriptc`). The screen drew, the keys moved the selection, the help opened, `q` ended it with exit 0. |
+| The app's own tests | 58 tests on Node.js 24.22.3, and a type check with TypeScript 7.1.2. |
+| A local model: `qwen4:latest` (36 GB, `tools` in its capabilities), set up by the steps of the `setup-endpoint` skill as endpoint `ollama-local`, context 262144 as `ollama ps` reported it | One round each with a prompt that needs a file read. Pi on `openai-chat`: succeeded, 129 s. Claude Code on `anthropic-messages`: succeeded, 71 s. Codex on `openai-responses`: succeeded, 47 s. Each answer held the heading of the file. |
+
+Not checked: the UI in each terminal program by a person, a server that needs a key,
+and a llama.cpp, LM Studio or vLLM server. This closes the "local model" gap of
+section 6; the llama.cpp gap of R7 stays open.

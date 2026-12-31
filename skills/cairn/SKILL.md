@@ -194,12 +194,14 @@ cairn invoke list-models                                   # Codex model and eff
 cairn invoke pi --prompt "…"                               # the Pi agent, on Pi's own providers
 cairn invoke endpoints [--json]                            # model endpoints, the peers each can run, its models
 cairn invoke claude --endpoint <name> --prompt "…"         # a peer on another model server (claude, codex, pi)
+cairn invoke matrix [--json] [--tui]                       # each harness on each endpoint: ready, blocked or refused
+cairn invoke discover <url> [--name <name>]                # the wire APIs and models a server offers, and the lines that add it
 cairn agents list [--session SOURCE:ID] [--all]            # peer runs plus Claude/Codex subagents, with health
 cairn agents wait --session SOURCE:ID [--timeout-s N]      # block until the fan-out has exited
 ```
 
 The `invoke-codex`, `invoke-claude`, `invoke-antigravity` and `invoke-pi` skills drive these, one
-per harness, and `invoke-model` picks a model endpoint and a harness for it; the doctrine for adversarial
+per harness, `invoke-model` picks a model endpoint and a harness for it, and `setup-endpoint` adds a model server as an endpoint; the doctrine for adversarial
 review lives in `references/peer-review.md`. Defaults (model, effort, profile, timeouts) are
 config as data under the `invoke` block: `cairn config set invoke.codex.effort medium`.
 Claude and Codex also take named profiles under `invoke.<peer>.profiles`: a built-in `base`

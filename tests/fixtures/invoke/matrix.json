@@ -1,0 +1,459 @@
+{
+  "//": "What cairn invoke matrix --json prints, with and without --no-check. tests/test_invoke_matrix.py holds its keys to the engine, and src/cairn/matrix_tui/logic.test.ts parses it with the schema of the TUI. Paths are invented.",
+  "states": [
+    "ready",
+    "unchecked",
+    "blocked",
+    "refused"
+  ],
+  "checked": {
+    "checked": true,
+    "harnesses": [
+      {
+        "name": "codex",
+        "label": "Codex",
+        "executable": "codex",
+        "path": "/usr/local/bin/codex",
+        "apis": [
+          "openai-responses"
+        ]
+      },
+      {
+        "name": "claude",
+        "label": "Claude Code",
+        "executable": "claude",
+        "path": "/usr/local/bin/claude",
+        "apis": [
+          "anthropic-messages"
+        ]
+      },
+      {
+        "name": "antigravity",
+        "label": "Antigravity",
+        "executable": "agy",
+        "path": "/usr/local/bin/agy",
+        "apis": []
+      },
+      {
+        "name": "pi",
+        "label": "Pi",
+        "executable": "pi",
+        "path": null,
+        "apis": [
+          "openai-chat",
+          "openai-responses",
+          "anthropic-messages"
+        ]
+      }
+    ],
+    "endpoints": [
+      {
+        "name": "hosted",
+        "apis": {
+          "openai-chat": "https://api.example.invalid/v1"
+        },
+        "model": "orchard-1",
+        "models": {},
+        "context_tokens": null,
+        "max_profile": "edit",
+        "api_key_env": "EXAMPLE_HOSTED_KEY",
+        "hint": null,
+        "key_set": false,
+        "servers": {
+          "https://api.example.invalid/v1": "no answer at https://api.example.invalid/v1 ([Errno 8] nodename nor servname provided, or not known)"
+        }
+      },
+      {
+        "name": "muse",
+        "apis": {
+          "anthropic-messages": "http://localhost:8080",
+          "openai-chat": "http://localhost:8080/v1"
+        },
+        "model": "muse-glimmer-1.5",
+        "models": {},
+        "context_tokens": 262144,
+        "max_profile": "edit",
+        "api_key_env": null,
+        "hint": "open the tunnel to the model server, then start it",
+        "key_set": true,
+        "servers": {
+          "http://localhost:8080": "no answer at http://localhost:8080 ([Errno 61] Connection refused)",
+          "http://localhost:8080/v1": "no answer at http://localhost:8080/v1 ([Errno 61] Connection refused)"
+        }
+      },
+      {
+        "name": "ollama",
+        "apis": {
+          "anthropic-messages": "http://localhost:11434",
+          "openai-responses": "http://localhost:11434/v1",
+          "openai-chat": "http://localhost:11434/v1"
+        },
+        "model": "kimi",
+        "models": {
+          "kimi": "kimi-k2.7-code:cloud"
+        },
+        "context_tokens": null,
+        "max_profile": "edit",
+        "api_key_env": null,
+        "hint": null,
+        "key_set": true,
+        "servers": {
+          "http://localhost:11434": null,
+          "http://localhost:11434/v1": null
+        }
+      }
+    ],
+    "pairs": [
+      {
+        "harness": "codex",
+        "endpoint": "hosted",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "endpoint hosted serves openai-chat; codex needs openai-responses. Peers that can use it: pi"
+        ]
+      },
+      {
+        "harness": "codex",
+        "endpoint": "muse",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "endpoint muse serves anthropic-messages, openai-chat; codex needs openai-responses. Peers that can use it: claude, pi"
+        ]
+      },
+      {
+        "harness": "codex",
+        "endpoint": "ollama",
+        "api": "openai-responses",
+        "url": "http://localhost:11434/v1",
+        "command": "cairn invoke codex --endpoint ollama --prompt TEXT",
+        "state": "ready",
+        "notes": []
+      },
+      {
+        "harness": "claude",
+        "endpoint": "hosted",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "endpoint hosted serves openai-chat; claude needs anthropic-messages. Peers that can use it: pi"
+        ]
+      },
+      {
+        "harness": "claude",
+        "endpoint": "muse",
+        "api": "anthropic-messages",
+        "url": "http://localhost:8080",
+        "command": "cairn invoke claude --endpoint muse --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "no answer at http://localhost:8080 ([Errno 61] Connection refused)"
+        ]
+      },
+      {
+        "harness": "claude",
+        "endpoint": "ollama",
+        "api": "anthropic-messages",
+        "url": "http://localhost:11434",
+        "command": "cairn invoke claude --endpoint ollama --prompt TEXT",
+        "state": "ready",
+        "notes": []
+      },
+      {
+        "harness": "antigravity",
+        "endpoint": "hosted",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "antigravity cannot run on a model endpoint: its CLI has no setting for another model server. Peers that can use hosted: pi"
+        ]
+      },
+      {
+        "harness": "antigravity",
+        "endpoint": "muse",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "antigravity cannot run on a model endpoint: its CLI has no setting for another model server. Peers that can use muse: claude, pi"
+        ]
+      },
+      {
+        "harness": "antigravity",
+        "endpoint": "ollama",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "antigravity cannot run on a model endpoint: its CLI has no setting for another model server. Peers that can use ollama: codex, claude, pi"
+        ]
+      },
+      {
+        "harness": "pi",
+        "endpoint": "hosted",
+        "api": "openai-chat",
+        "url": "https://api.example.invalid/v1",
+        "command": "cairn invoke pi --endpoint hosted --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "the pi CLI is not on PATH",
+          "the variable EXAMPLE_HOSTED_KEY is not set",
+          "no answer at https://api.example.invalid/v1 ([Errno 8] nodename nor servname provided, or not known)"
+        ]
+      },
+      {
+        "harness": "pi",
+        "endpoint": "muse",
+        "api": "openai-chat",
+        "url": "http://localhost:8080/v1",
+        "command": "cairn invoke pi --endpoint muse --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "the pi CLI is not on PATH",
+          "no answer at http://localhost:8080/v1 ([Errno 61] Connection refused)"
+        ]
+      },
+      {
+        "harness": "pi",
+        "endpoint": "ollama",
+        "api": "openai-chat",
+        "url": "http://localhost:11434/v1",
+        "command": "cairn invoke pi --endpoint ollama --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "the pi CLI is not on PATH"
+        ]
+      }
+    ]
+  },
+  "unchecked": {
+    "checked": false,
+    "harnesses": [
+      {
+        "name": "codex",
+        "label": "Codex",
+        "executable": "codex",
+        "path": "/usr/local/bin/codex",
+        "apis": [
+          "openai-responses"
+        ]
+      },
+      {
+        "name": "claude",
+        "label": "Claude Code",
+        "executable": "claude",
+        "path": "/usr/local/bin/claude",
+        "apis": [
+          "anthropic-messages"
+        ]
+      },
+      {
+        "name": "antigravity",
+        "label": "Antigravity",
+        "executable": "agy",
+        "path": "/usr/local/bin/agy",
+        "apis": []
+      },
+      {
+        "name": "pi",
+        "label": "Pi",
+        "executable": "pi",
+        "path": null,
+        "apis": [
+          "openai-chat",
+          "openai-responses",
+          "anthropic-messages"
+        ]
+      }
+    ],
+    "endpoints": [
+      {
+        "name": "hosted",
+        "apis": {
+          "openai-chat": "https://api.example.invalid/v1"
+        },
+        "model": "orchard-1",
+        "models": {},
+        "context_tokens": null,
+        "max_profile": "edit",
+        "api_key_env": "EXAMPLE_HOSTED_KEY",
+        "hint": null,
+        "key_set": false,
+        "servers": null
+      },
+      {
+        "name": "muse",
+        "apis": {
+          "anthropic-messages": "http://localhost:8080",
+          "openai-chat": "http://localhost:8080/v1"
+        },
+        "model": "muse-glimmer-1.5",
+        "models": {},
+        "context_tokens": 262144,
+        "max_profile": "edit",
+        "api_key_env": null,
+        "hint": "open the tunnel to the model server, then start it",
+        "key_set": true,
+        "servers": null
+      },
+      {
+        "name": "ollama",
+        "apis": {
+          "anthropic-messages": "http://localhost:11434",
+          "openai-responses": "http://localhost:11434/v1",
+          "openai-chat": "http://localhost:11434/v1"
+        },
+        "model": "kimi",
+        "models": {
+          "kimi": "kimi-k2.7-code:cloud"
+        },
+        "context_tokens": null,
+        "max_profile": "edit",
+        "api_key_env": null,
+        "hint": null,
+        "key_set": true,
+        "servers": null
+      }
+    ],
+    "pairs": [
+      {
+        "harness": "codex",
+        "endpoint": "hosted",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "endpoint hosted serves openai-chat; codex needs openai-responses. Peers that can use it: pi"
+        ]
+      },
+      {
+        "harness": "codex",
+        "endpoint": "muse",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "endpoint muse serves anthropic-messages, openai-chat; codex needs openai-responses. Peers that can use it: claude, pi"
+        ]
+      },
+      {
+        "harness": "codex",
+        "endpoint": "ollama",
+        "api": "openai-responses",
+        "url": "http://localhost:11434/v1",
+        "command": "cairn invoke codex --endpoint ollama --prompt TEXT",
+        "state": "unchecked",
+        "notes": []
+      },
+      {
+        "harness": "claude",
+        "endpoint": "hosted",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "endpoint hosted serves openai-chat; claude needs anthropic-messages. Peers that can use it: pi"
+        ]
+      },
+      {
+        "harness": "claude",
+        "endpoint": "muse",
+        "api": "anthropic-messages",
+        "url": "http://localhost:8080",
+        "command": "cairn invoke claude --endpoint muse --prompt TEXT",
+        "state": "unchecked",
+        "notes": []
+      },
+      {
+        "harness": "claude",
+        "endpoint": "ollama",
+        "api": "anthropic-messages",
+        "url": "http://localhost:11434",
+        "command": "cairn invoke claude --endpoint ollama --prompt TEXT",
+        "state": "unchecked",
+        "notes": []
+      },
+      {
+        "harness": "antigravity",
+        "endpoint": "hosted",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "antigravity cannot run on a model endpoint: its CLI has no setting for another model server. Peers that can use hosted: pi"
+        ]
+      },
+      {
+        "harness": "antigravity",
+        "endpoint": "muse",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "antigravity cannot run on a model endpoint: its CLI has no setting for another model server. Peers that can use muse: claude, pi"
+        ]
+      },
+      {
+        "harness": "antigravity",
+        "endpoint": "ollama",
+        "api": null,
+        "url": null,
+        "command": null,
+        "state": "refused",
+        "notes": [
+          "antigravity cannot run on a model endpoint: its CLI has no setting for another model server. Peers that can use ollama: codex, claude, pi"
+        ]
+      },
+      {
+        "harness": "pi",
+        "endpoint": "hosted",
+        "api": "openai-chat",
+        "url": "https://api.example.invalid/v1",
+        "command": "cairn invoke pi --endpoint hosted --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "the pi CLI is not on PATH",
+          "the variable EXAMPLE_HOSTED_KEY is not set"
+        ]
+      },
+      {
+        "harness": "pi",
+        "endpoint": "muse",
+        "api": "openai-chat",
+        "url": "http://localhost:8080/v1",
+        "command": "cairn invoke pi --endpoint muse --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "the pi CLI is not on PATH"
+        ]
+      },
+      {
+        "harness": "pi",
+        "endpoint": "ollama",
+        "api": "openai-chat",
+        "url": "http://localhost:11434/v1",
+        "command": "cairn invoke pi --endpoint ollama --prompt TEXT",
+        "state": "blocked",
+        "notes": [
+          "the pi CLI is not on PATH"
+        ]
+      }
+    ]
+  }
+}

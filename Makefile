@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test check discriminates
+.PHONY: install lint format typecheck test check discriminates tui-install tui-check tui-shot
 
 # Sync the dev env including the optional `granola` extra (cryptography), so the
 # Granola decrypt/export path is exercisable locally and in CI.
@@ -38,6 +38,20 @@ test:
 	exit $$code
 
 check: lint typecheck test
+
+# The matrix TUI (cairn invoke matrix --tui) is TypeScript and needs Node.js 24 or later.
+# It has its own gate, so that "make check" runs on a machine with no Node.js.
+TUI = src/cairn/matrix_tui
+
+tui-install:
+	cd $(TUI) && npm ci --ignore-scripts
+
+tui-check:
+	cd $(TUI) && npm run check
+
+# The picture of the TUI in README.md, drawn from what the app draws.
+tui-shot:
+	node scripts/render-matrix-tui.mjs docs/images/matrix-tui.svg 100 24
 
 # Run one test with the fix reverted (it must fail) and with it (it must pass); print the
 # evidence line for the PR body. See CONTRIBUTING.md, "A new test must fail without its fix".

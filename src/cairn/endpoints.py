@@ -12,6 +12,11 @@ harness is a registry row and an adapter, and neither names the other.
 value an adapter turns into its own flags and variables. :func:`probe` says whether
 the server answers: a peer started against a server that is off spends minutes in its
 own retries and then fails with an error that names neither the endpoint nor the fix.
+
+Two listings read the same join. :func:`matrix` is every harness against every
+endpoint, each pair with what it can do now (``cairn invoke matrix``). :func:`discover`
+asks a server that is in no config yet which wire APIs it serves, so that a new
+endpoint is written from what the server says (``cairn invoke discover``).
 """
 
 from __future__ import annotations
@@ -21,14 +26,16 @@ import hmac
 import http.client
 import json
 import secrets
+import shutil
+import time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import urlsplit
 
-from .config import INVOKE_PEERS, EndpointSpec
-from .harnesses import EndpointTarget, Event
+from .config import INVOKE_PEERS, ConfigError, EndpointSpec, endpoint_url
+from .harnesses import EndpointRouter, EndpointTarget, Event, get_harness
 from .registry import HARNESS_BY_NAME
 
 # How long one probe waits for the connection, and again for each read of the answer.
@@ -47,6 +54,32 @@ WITHHELD = "<withheld: this shell does not hold the key of the round>"
 # The shortest start of the key that cairn takes out at the very end of a text: output
 # that stopped inside the key.
 _MIN_KEY_PART = 4
+
+# What one pair of the matrix (a harness on an endpoint) can do now.
+READY = "ready"  # nothing known stops a round
+UNCHECKED = "unchecked"  # the pair can run; the server was not asked
+BLOCKED = "blocked"  # the pair can run once its notes are dealt with
+REFUSED = "refused"  # the harness and the endpoint share no wire API
+
+# Where a client of each wire API sends a request: what the URL it is given adds to the
+# server root, and the route below that URL. An Anthropic client is given the root, an
+# OpenAI client the URL that ends in /v1.
+API_ROUTES: Mapping[str, tuple[str, str]] = {
+    "anthropic-messages": ("", "/v1/messages"),
+    "openai-responses": ("/v1", "/responses"),
+    "openai-chat": ("/v1", "/chat/completions"),
+}
+MODELS_ROUTE = "/v1/models"
+# A route that no server has. Its answer is the control: a server that answers a real
+# route the same way says nothing about that route (a gateway that checks the key
+# first, a site that answers every path).
+CONTROL_ROUTE = "/v1/cairn-no-such-route"
+# A model list larger than this is not read to its end.
+MODELS_BODY_LIMIT = 1_000_000
+# Statuses that say the route is not there, and statuses that say nothing about it
+# (a proxy that wants a login, a timeout, a rate limit, a gateway with no server).
+_NO_ROUTE = (404, 405)
+_SAYS_NOTHING = (407, 408, 429, *_NOT_SERVING)
 
 
 def wire_api(peer: str, endpoint: EndpointSpec) -> str | None:
@@ -266,6 +299,19 @@ class Redactor:
         return self.text(value)
 
 
+def endpoint_key(key_env: str, env: Mapping[str, str], owner: str) -> str:
+    """The key that the variable ``key_env`` holds in ``env``. Raises ``ValueError`` when
+    it is not set or holds a key cairn cannot take (:func:`_key_fault`). ``owner`` says
+    whose key it is."""
+    key = env.get(key_env) or ""
+    if not key:
+        raise ValueError(f"the variable {key_env} is not set; it holds the key of {owner}")
+    fault = _key_fault(key)
+    if fault:
+        raise ValueError(f"the key in {key_env} {fault}")
+    return key
+
+
 def target_for(
     peer: str, endpoint: EndpointSpec, model: str, env: Mapping[str, str]
 ) -> EndpointTarget:
@@ -278,15 +324,7 @@ def target_for(
         raise ValueError(mismatch(peer, endpoint))
     key = endpoint.name  # a placeholder: a server with no key ignores it
     if endpoint.api_key_env:
-        key = env.get(endpoint.api_key_env) or ""
-        if not key:
-            raise ValueError(
-                f"the variable {endpoint.api_key_env} is not set; it holds the key of "
-                f"endpoint {endpoint.name}"
-            )
-        fault = _key_fault(key)
-        if fault:
-            raise ValueError(f"the key in {endpoint.api_key_env} {fault}")
+        key = endpoint_key(endpoint.api_key_env, env, f"endpoint {endpoint.name}")
     return EndpointTarget(
         name=endpoint.name,
         api=api,
@@ -295,6 +333,17 @@ def target_for(
         key=key,
         context_tokens=endpoint.context_tokens,
     )
+
+
+def _connection(url: str, timeout_s: float) -> http.client.HTTPConnection:
+    """A connection to the host of ``url``, not opened yet. Raises for a URL that names no
+    usable address, so call it where a failed request is handled."""
+    parts = urlsplit(url)
+    connect = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    # The port is always given: with none, http.client reads the last group of a bare
+    # IPv6 address as the port.
+    port = parts.port or _DEFAULT_PORTS[parts.scheme]
+    return connect(parts.hostname or "", port, timeout=timeout_s)
 
 
 def probe(url: str, timeout_s: float = PROBE_TIMEOUT_S) -> str | None:
@@ -311,15 +360,10 @@ def probe(url: str, timeout_s: float = PROBE_TIMEOUT_S) -> str | None:
     connection and each read, not the whole request: a server that sends its answer
     very slowly holds the probe longer.
     """
-    parts = urlsplit(url)
-    connect = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     connection = None
     try:
-        # The port is always given: with none, http.client reads the last group of a
-        # bare IPv6 address as the port.
-        port = parts.port or _DEFAULT_PORTS[parts.scheme]
-        connection = connect(parts.hostname or "", port, timeout=timeout_s)
-        connection.request("GET", parts.path or "/")
+        connection = _connection(url, timeout_s)
+        connection.request("GET", urlsplit(url).path or "/")
         status = connection.getresponse().status
     except (http.client.HTTPException, OSError, ValueError, KeyError) as exc:
         return f"no answer at {url} ({exc or type(exc).__name__})"
@@ -380,20 +424,294 @@ def describe_all(endpoints: Mapping[str, EndpointSpec], *, check: bool) -> list[
     return [describe(spec, problems) for spec in specs]
 
 
+# ---------------------------------------------------------------------------
+# The matrix: every harness against every endpoint
+# ---------------------------------------------------------------------------
+
+
+def _harness_row(peer: str) -> dict:
+    """One harness for the matrix: its CLI, where it is on PATH (``None``: not found)
+    and the wire APIs it can drive."""
+    executable = get_harness(peer).executable
+    return {
+        "name": peer,
+        "label": HARNESS_BY_NAME[peer].label,
+        "executable": executable,
+        "path": shutil.which(executable),
+        "apis": list(HARNESS_BY_NAME[peer].endpoint_apis),
+    }
+
+
+def _endpoint_row(
+    endpoint: EndpointSpec, env: Mapping[str, str], answers: Mapping[str, str | None] | None
+) -> dict:
+    """One endpoint for the matrix: its data, whether its key variable is set, and per
+    URL why no server answers there (``None``: one does). ``servers`` is ``None`` when
+    nothing was asked. Who can run on it is in the pairs, once."""
+    row = {name: value for name, value in describe(endpoint).items() if name != "peers"}
+    row["key_set"] = not endpoint.api_key_env or bool(env.get(endpoint.api_key_env))
+    row["servers"] = (
+        None
+        if answers is None
+        else {url: answers[url] for url in dict.fromkeys(endpoint.apis.values())}
+    )
+    return row
+
+
+def _route_problem(peer: str, endpoint: EndpointSpec, env: Mapping[str, str]) -> str | None:
+    """Why a round of ``peer`` on ``endpoint`` would be refused before it starts, in the
+    words of the round (:func:`target_for`, then the adapter's own route), or ``None``."""
+    router = get_harness(peer)
+    assert isinstance(router, EndpointRouter)  # its registry row names an endpoint API
+    try:
+        # No refusal reads the model, so an endpoint with no default model is judged too.
+        router.endpoint_route(target_for(peer, endpoint, endpoint.model or "MODEL", env))
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def _pair(harness: dict, endpoint: EndpointSpec, row: dict, env: Mapping[str, str]) -> dict:
+    """One harness on one endpoint: the wire API they share, the state of the pair
+    (``ready``, ``unchecked``, ``blocked`` or ``refused``), the notes that explain it, and
+    the command that runs it."""
+    peer = harness["name"]
+    pair = {"harness": peer, "endpoint": endpoint.name, "api": None, "url": None, "command": None}
+    api = wire_api(peer, endpoint)
+    if api is None:
+        return {**pair, "state": REFUSED, "notes": [mismatch(peer, endpoint)]}
+    url = endpoint.apis[api]
+    notes = []
+    if harness["path"] is None:
+        notes.append(f"the {harness['executable']} CLI is not on PATH")
+    if not row["key_set"]:
+        notes.append(f"the variable {endpoint.api_key_env} is not set")
+    elif problem := _route_problem(peer, endpoint, env):
+        notes.append(problem)
+    if row["servers"] is not None and row["servers"][url]:
+        notes.append(row["servers"][url])
+    state = BLOCKED if notes else UNCHECKED if row["servers"] is None else READY
+    # An endpoint with no default model takes the model from the command.
+    model = "" if endpoint.model else " --model MODEL"
+    command = f"cairn invoke {peer} --endpoint {endpoint.name}{model} --prompt TEXT"
+    return {**pair, "api": api, "url": url, "state": state, "notes": notes, "command": command}
+
+
+def matrix(endpoints: Mapping[str, EndpointSpec], env: Mapping[str, str], *, check: bool) -> dict:
+    """Every harness against every endpoint: ``harnesses`` (each with its CLI on PATH or
+    not), ``endpoints`` (each with its data and, with ``check``, whether its servers
+    answer) and ``pairs`` (one per harness and endpoint, :func:`_pair`). ``env`` is the
+    environment a round's peer starts from, read for the key variables; no key leaves it."""
+    specs = [endpoints[name] for name in sorted(endpoints)]
+    answers = probe_all(url for spec in specs for url in spec.apis.values()) if check else None
+    harnesses = [_harness_row(peer) for peer in INVOKE_PEERS]
+    rows = [_endpoint_row(spec, env, answers) for spec in specs]
+    pairs = [
+        _pair(harness, spec, row, env)
+        for harness in harnesses
+        for spec, row in zip(specs, rows, strict=True)
+    ]
+    return {"checked": check, "harnesses": harnesses, "endpoints": rows, "pairs": pairs}
+
+
+# ---------------------------------------------------------------------------
+# Discovery: what a server that is in no config serves
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Answer:
+    """What came back from one request: the HTTP status and the start of the body, or
+    (``status`` is ``None``) why nothing came back."""
+
+    status: int | None
+    body: bytes = b""
+    problem: str = ""
+
+    @property
+    def wants_key(self) -> bool:
+        return self.status in (401, 403)
+
+    def why(self) -> str:
+        """The answer in words, for a problem line."""
+        return self.problem if self.status is None else f"HTTP {self.status}"
+
+
+def _read(response: http.client.HTTPResponse, limit: int, deadline: float) -> bytes:
+    """Up to ``limit`` bytes of a body, and no later than ``deadline``: a server that
+    sends a byte at a time cannot hold the command."""
+    body = b""
+    while len(body) < limit and time.monotonic() < deadline:
+        chunk = response.read1(min(65536, limit - len(body)))
+        if not chunk:
+            break
+        body += chunk
+    return body
+
+
+def _request(
+    method: str, url: str, *, key: str | None, body: bytes | None, timeout_s: float, keep: int = 0
+) -> _Answer:
+    """One request sent straight to the host of ``url``, as :func:`probe` does: no proxy
+    of the environment is used and no redirect is followed, so a key goes to the host
+    the caller named and to no other. ``keep`` is how many bytes of the body to read."""
+    headers = {"content-type": "application/json"}
+    if key:
+        headers |= {"authorization": f"Bearer {key}", "x-api-key": key}
+    connection = None
+    deadline = time.monotonic() + timeout_s
+    try:
+        connection = _connection(url, timeout_s)
+        connection.request(method, urlsplit(url).path or "/", body=body, headers=headers)
+        response = connection.getresponse()
+        return _Answer(response.status, _read(response, keep, deadline))
+    except (http.client.HTTPException, OSError, ValueError, KeyError) as exc:
+        return _Answer(None, problem=str(exc) or type(exc).__name__)
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def server_root(url: str) -> str:
+    """``url`` as the root of a model server: a valid endpoint URL
+    (:func:`cairn.config.endpoint_url`) with no trailing ``/v1``, so the same server is
+    found from either form. Raises ``ValueError`` for a text that is no such URL."""
+    try:
+        return endpoint_url("URL", url).removesuffix("/v1")
+    except ConfigError as exc:
+        raise ValueError(str(exc)) from None
+
+
+def _serves(answer: _Answer, control: _Answer) -> bool:
+    """Whether an answer proves its route. A request the server understood and refused
+    (a bad body, a missing key) proves it. 404 and 405 say there is none; a redirect, a
+    gateway status and the answer the control route also got prove nothing."""
+    status = answer.status
+    if status is None or status in (*_NO_ROUTE, *_SAYS_NOTHING) or 300 <= status < 400:
+        return False
+    return status != control.status
+
+
+def _echo_note(answer: _Answer, control: _Answer) -> str:
+    """What to add to the problem of a route that got the control route's answer, when
+    that answer is not plain "no such route": the server says the same to every path."""
+    echoed = answer.status is not None and answer.status == control.status
+    if not echoed or answer.status in _NO_ROUTE:
+        return ""
+    return " (a route that does not exist gets the same answer)"
+
+
+def _model_ids(listing: _Answer) -> tuple[list[str] | None, str]:
+    """The ids of a model list in the OpenAI shape (``{"data": [{"id": ...}]}``), which
+    Anthropic's list shares, and why there is none. A character that is not printable
+    is replaced: an id is shown on a terminal."""
+    if listing.status != 200:
+        return None, listing.why()
+    if len(listing.body) > MODELS_BODY_LIMIT:
+        return None, f"the list is larger than {MODELS_BODY_LIMIT} bytes"
+    try:
+        rows = json.loads(listing.body)["data"]
+        ids = [str(row["id"]) for row in rows]
+    except (ValueError, LookupError, TypeError, RecursionError):  # the last: nested too deep
+        return None, "the answer is not a model list"
+    return sorted("".join(c if c.isprintable() else "?" for c in name) for name in ids), ""
+
+
+def discover(url: str, key: str | None = None, timeout_s: float = PROBE_TIMEOUT_S) -> dict:
+    """What the model server at ``url`` serves, found by asking it.
+
+    Each wire API gets one POST of an empty object to its route (:data:`API_ROUTES`),
+    and so does a route that cannot exist (:data:`CONTROL_ROUTE`). No request names a
+    model, so nothing is generated and nothing is billed. ``apis`` maps each API whose
+    route the server proved (:func:`_serves`) to the URL a client of it is given: the
+    ``apis`` object of an endpoint entry. ``needs_key`` says the server answered 401 or
+    403 and no key was sent; ``key_refused`` says it did so to the key that was sent.
+    ``models`` lists what the server names at :data:`MODELS_ROUTE` (``None``: no list).
+    ``answers`` is false when no request got an HTTP answer, or each got a 502, 503 or 504
+    (as :func:`probe` reads them). ``problems`` names each API that was not proved and a
+    missing model list, each with the reason. ``key`` is taken out of what the server sent
+    (:class:`Redactor`).
+
+    Raises ``ValueError`` for a ``url`` that is no endpoint URL, and for a ``key`` that
+    cairn cannot take (:func:`_key_fault`) or that a header cannot carry. The text of the
+    key is in no message.
+    """
+    root = server_root(url)
+    if key is not None:
+        fault = _key_fault(key)
+        if fault:
+            raise ValueError(f"the key {fault}")
+        if not key.isascii():
+            raise ValueError("the key holds a character that a header cannot carry")
+    redactor = Redactor(secret=key)
+    routes = {api: f"{root}{base}{route}" for api, (base, route) in API_ROUTES.items()}
+
+    def post(at: str) -> _Answer:
+        return _request("POST", at, key=key, body=b"{}", timeout_s=timeout_s)
+
+    with ThreadPoolExecutor(max_workers=len(routes) + 2) as pool:
+        listed = pool.submit(
+            _request,
+            "GET",
+            f"{root}{MODELS_ROUTE}",
+            key=key,
+            body=None,
+            timeout_s=timeout_s,
+            keep=MODELS_BODY_LIMIT + 1,
+        )
+        controlled = pool.submit(post, f"{root}{CONTROL_ROUTE}")
+        asked = dict(zip(routes, pool.map(post, routes.values()), strict=True))
+    control, listing = controlled.result(), listed.result()
+    models, no_list = _model_ids(listing)
+    every = (*asked.values(), control, listing)
+    wants_key = any(answer.wants_key for answer in every)
+    problems = [
+        f"{api}: POST {routes[api]}: {answer.why()}{_echo_note(answer, control)}"
+        for api, answer in asked.items()
+        if not _serves(answer, control)
+    ]
+    if models is None:
+        problems.append(f"models: GET {root}{MODELS_ROUTE}: {no_list}")
+    else:
+        models = [redactor.text(name) for name in models]
+    return {
+        "url": root,
+        "answers": any(answer.status not in (None, *_NOT_SERVING) for answer in every),
+        "apis": {
+            api: root + API_ROUTES[api][0]
+            for api, answer in asked.items()
+            if _serves(answer, control)
+        },
+        "needs_key": wants_key and key is None,
+        "key_refused": wants_key and key is not None,
+        "models": models,
+        "problems": [redactor.text(problem) for problem in problems],
+    }
+
+
 __all__ = [
+    "API_ROUTES",
+    "BLOCKED",
     "MIN_SECRET_CHARS",
     "PROBE_TIMEOUT_S",
+    "READY",
     "REDACTED",
+    "REFUSED",
+    "UNCHECKED",
     "WITHHELD",
     "Redactor",
     "describe",
     "describe_all",
+    "discover",
+    "endpoint_key",
     "key_mark",
+    "matrix",
     "mismatch",
     "peers_for",
     "probe",
     "probe_all",
     "resolve_model",
+    "server_root",
     "target_for",
     "wire_api",
 ]

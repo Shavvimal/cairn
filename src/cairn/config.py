@@ -756,7 +756,7 @@ def _has_control(text: str) -> bool:
     return any(ord(char) < 32 or ord(char) == 127 for char in text)
 
 
-def _endpoint_url(where: str, value: object) -> str:
+def endpoint_url(where: str, value: object) -> str:
     """``value`` as an endpoint URL: ``http`` or ``https``, a host, no credentials, no
     query. A trailing ``/`` is dropped. Raises :class:`ConfigError` otherwise."""
     if not isinstance(value, str) or not value.strip():
@@ -784,6 +784,22 @@ def _endpoint_url(where: str, value: object) -> str:
     host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
     netloc = f"{host}:{port}" if port is not None else host
     return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}"
+
+
+def key_variable(where: str, name: str) -> str:
+    """``name`` as the name of the variable that holds an endpoint's key. Raises
+    :class:`ConfigError` for a text that is no variable name (it can be the key itself,
+    so the message does not repeat it) and for a variable of the engine."""
+    if not _ENV_NAME_RE.match(name):
+        raise ConfigError(
+            f"{where} must be the name of an environment variable "
+            f"({_ENV_NAME_RULE}), not the key itself"
+        )
+    if name.startswith(_ENGINE_ENV_PREFIX):
+        raise ConfigError(
+            f"{where} may not name {name}: {_ENGINE_ENV_PREFIX}* variables belong to cairn"
+        )
+    return name
 
 
 def _string_map(where: str, value: object) -> dict[str, str]:
@@ -824,7 +840,7 @@ def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
             f"{where}.apis has unknown APIs: {', '.join(sorted(unknown_apis))}. "
             f"Known: {', '.join(WIRE_APIS)}."
         )
-    values["apis"] = {api: _endpoint_url(f"{where}.apis.{api}", url) for api, url in apis.items()}
+    values["apis"] = {api: endpoint_url(f"{where}.apis.{api}", url) for api, url in apis.items()}
     for key in _ENDPOINT_TEXT:
         value = values.get(key)
         if value is None:
@@ -834,16 +850,8 @@ def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
                 f"{where}.{key} must be a non-empty string with no control character, or null"
             )
     key_env = values.get("api_key_env")
-    if key_env is not None and not _ENV_NAME_RE.match(key_env):
-        raise ConfigError(
-            f"{where}.api_key_env must be the name of an environment variable "
-            f"({_ENV_NAME_RULE}), not the key itself"
-        )
-    if key_env is not None and key_env.startswith(_ENGINE_ENV_PREFIX):
-        raise ConfigError(
-            f"{where}.api_key_env may not name {key_env}: {_ENGINE_ENV_PREFIX}* variables "
-            "belong to cairn"
-        )
+    if key_env is not None:
+        key_variable(f"{where}.api_key_env", key_env)
     values["models"] = _string_map(f"{where}.models", values.get("models", {}))
     tokens = values.get("context_tokens")
     if tokens is not None and (
@@ -1446,12 +1454,14 @@ __all__ = [
     "check_profile_args",
     "claude_slug",
     "config_path_in_effect",
+    "endpoint_url",
     "example_template_text",
     "expand",
     "expand_home",
     "expand_routine_path",
     "find_repo_root",
     "get_config",
+    "key_variable",
     "load_config_from",
     "parse_index",
     "parse_recall",
