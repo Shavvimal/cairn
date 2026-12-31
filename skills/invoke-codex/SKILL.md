@@ -39,7 +39,9 @@ is no model cache, ask the user to run `codex` once, then retry.
 
 Default `--profile review` (Codex sandbox `read-only`). Ask before `edit` (`workspace-write`)
 or `full` (`danger-full-access`). `--sandbox` passes a native Codex sandbox mode directly and
-overrides the profile. The record stores the exact flags that ran.
+overrides the profile. The record stores the exact flags that ran. `cairn invoke deny-secrets`
+does not cover Codex: a Codex sandbox mode has no file deny rule, so `~/.ssh` and dotenv
+files stay readable.
 
 `--profile` also accepts a name from `invoke.codex.profiles` in the config: a built-in
 `base` plus `extra_args`, limited to `--add-dir DIR` and `-c KEY=VALUE` pairs (keys that

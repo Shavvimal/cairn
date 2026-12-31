@@ -25,12 +25,12 @@ from .antigravity import (
     ask_rules,
     command_rules,
     default_deny_rules,
-    grant_rules,
     needs_shell_rules,
     permission_rules,
     settings_path,
     shell_rules_present,
 )
+from .permission_file import grant_rules
 
 HOOK_NAME = "cairn"
 HOOKS_FILE_ENV = "CAIRN_ANTIGRAVITY_HOOKS_FILE"

@@ -278,6 +278,7 @@ cairn invoke wait <thread-id> --json                        # block until the ro
 cairn invoke codex --resume <thread-id> --prompt "…"         # continue the same thread, days later too
 cairn invoke claude --prompt "…" --profile review            # the mirror direction
 cairn invoke antigravity --prompt "…" --model gemini-3.1-pro-high   # Google Antigravity (agy), a Gemini opinion
+cairn invoke deny-secrets                                   # deny ~/.ssh and dotenv files in each peer's own settings
 cairn agents list                                           # peer runs and subagents of this session, with health
 cairn agents wait --session claude:<id>                     # one completion notice for a whole fan-out
 ```
@@ -296,6 +297,19 @@ Application Default Credentials on a named quota project, checked before the spa
 back from agy's log afterwards). `cairn invoke antigravity --billing ROUTE` overrides one round. The doctrine for adversarial review and the bounded debate loop is
 in [references/peer-review.md](references/peer-review.md); the design is in
 [docs/agent-exchange-plan.md](docs/agent-exchange-plan.md).
+
+A peer loads the user settings of its own CLI, so `cairn invoke deny-secrets` puts the
+deny rules for secrets there. Claude Code gets `Read` and `Edit` rules for `~/.ssh/**`
+and for `.env` and `.env.*` files anywhere on the disk (`.env.example` included). agy
+gets `read_file` rules for the common dotenv names, and `read_file` and `write_file`
+rules for the SSH directory. The command writes only the rules that are missing, prints each one, keeps every
+other setting, and skips a rule that you allow explicitly, so a second run changes
+nothing. `--dry-run` writes nothing and `--peer NAME` takes one peer. The rules hold in
+every session of that CLI, not only in a peer run. They are tool-permission rules, not an
+operating-system sandbox: a shell command that the CLI may run can still read the files.
+Codex is not covered: it takes a file deny rule only in a permission profile, and a
+permission profile does not apply when `--sandbox` is passed, which `cairn invoke codex`
+does on every run.
 
 ### `cairn routine`: run a peer on a schedule
 
@@ -563,7 +577,7 @@ Configure with `cairn hook install --harness claude|codex|antigravity`. The Anti
 installer writes one named hook (`cairn`) into the global `~/.gemini/config/hooks.json`,
 shared by the agy CLI, the IDE and the Antigravity 2.0 app; `--grant-commands` also writes
 the allow rules (read-only and test shell commands) and deny rules (cloud, database, network,
-interpreters, history-moving git, dotenv files) a headless run needs into agy's
+interpreters, history-moving git, dotenv files, the SSH directory) a headless run needs into agy's
 `settings.json`, printing every rule it adds. The Codex installer inspects
 actual hook discovery. Codex 0.160.0/0.163.0 currently expose portable skills/onboarding
 but omit portable hooks; Cairn installs a narrowly owned user hook as a fallback. If a

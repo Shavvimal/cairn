@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.0]
+
+### Added
+- `cairn invoke deny-secrets` adds deny rules for SSH keys and dotenv files to the user
+  settings of each peer CLI, which every `cairn invoke` round loads. The command writes
+  only the rules that are missing and prints each one, so a second run changes nothing.
+  `--dry-run` writes nothing, and `--peer NAME` takes one peer and exits 1 when that peer
+  is not covered.
+  - Claude Code (`settings.json` in its config directory): `Read` and `Edit` rules for
+    `~/.ssh/**`, `//**/.env` and `//**/.env.*`. The `//` form matches anywhere on the
+    disk, and `.env.*` includes `.env.example`.
+  - agy (`settings.json` in its app data): `read_file` rules for the dotenv names that
+    `--grant-commands` already denied, and `read_file` and `write_file` rules for the SSH
+    directory as an absolute path.
+  - Codex: reported as not covered. Codex takes a file deny rule only in a permission
+    profile, and its docs (read 2026-12-31) say that a permission profile does not apply
+    when `--sandbox` is passed, which `cairn invoke codex` does on every run.
+
+  The rules hold in every session of that CLI, not only in a peer run. They are
+  tool-permission rules, not an operating-system sandbox: a shell command that the CLI
+  may run can still read the files. A rule that the user allows explicitly is skipped and
+  reported, and a peer whose settings directory does not exist gets no file.
+
+### Changed
+- `cairn hook install --harness antigravity --grant-commands` also denies the SSH
+  directory (`read_file` and `write_file`), because its deny set and the new command use
+  one list of secret rules.
+- The function that adds rules to a settings file (`grant_rules`, now in
+  `cairn.harnesses.permission_file`) replaces the file in one step, keeps its mode,
+  writes through a symlink, keeps non-ASCII text as it is, and stops when the file
+  changed after it was read. It no longer adds an empty `allow` list, and an invalid
+  JSON file fails with its path.
+
 ## [2.26.0]
 
 ### Added

@@ -85,6 +85,7 @@ peer agents (one foreground round per call; run it in the background):
   cairn invoke publish THREAD_ID                        finish pending exports/index
   cairn hook install --harness claude|codex|antigravity  register the session-end hook
   cairn invoke list-models [--json]                     the Codex model catalogue
+  cairn invoke deny-secrets [--peer NAME] [--dry-run]   deny ~/.ssh and dotenv files in each peer's settings
 
 agents (peer runs and subagents of a session):
   cairn agents list [--session SOURCE:ID] [--all] [--json] [--watch]

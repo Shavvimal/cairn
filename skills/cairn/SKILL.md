@@ -191,6 +191,7 @@ cairn invoke codex --resume <thread-id> --prompt "…"        # continue the sam
 cairn invoke cancel <thread-id>                            # stop a run
 cairn invoke publish <thread-id>                           # finish pending export/link/index
 cairn invoke list-models                                   # Codex model and effort catalogue
+cairn invoke deny-secrets [--peer NAME] [--dry-run]        # deny ~/.ssh and dotenv files in the Claude and agy settings; idempotent
 cairn agents list [--session SOURCE:ID] [--all]            # peer runs plus Claude/Codex subagents, with health
 cairn agents wait --session SOURCE:ID [--timeout-s N]      # block until the fan-out has exited
 ```

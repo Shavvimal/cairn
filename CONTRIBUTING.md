@@ -189,6 +189,10 @@ A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 2. An adapter module under `src/cairn/harnesses/` that follows the `Harness` protocol of
    `harnesses/base.py`.
 3. A field for its policy on `InvokePolicy` in `src/cairn/config.py`, when it is a peer.
+4. A row in `RULES_BY_PEER` of `src/cairn/harnesses/secret_rules.py`, when it is a peer:
+   the settings file and the deny rules that keep it away from `~/.ssh` and dotenv files,
+   or the reason why cairn cannot write them. `cairn invoke deny-secrets` reads the rows,
+   and `tests/test_secret_rules.py` fails while a peer has no row.
 
 ## Adding a multiplexer
 
