@@ -140,7 +140,7 @@ class TestClassification(GuardFixture):
         assert finding is not None
         self.assertEqual((finding.kind, finding.severity), ("zero-messages", "error"))
         self.assertIn("rendered 0 messages from 5 records (100 bytes)", finding.message)
-        self.assertIn("spec target 2026-11-03 (Claude Code", finding.message)
+        self.assertIn("spec target 2026-12-31 (Claude Code", finding.message)
         self.assertTrue(finding.line.startswith("Error: parser drift: claude:demo-0001 "))
         # Known conversational records that render nothing are drift too.
         finding = _check("claude", _stats(user=2, assistant=2), {"messages_ordered": []})
@@ -153,6 +153,33 @@ class TestClassification(GuardFixture):
         finding = _check("claude", stats, {"messages_ordered": []})
         assert finding is not None
         self.assertEqual((finding.kind, finding.severity), ("empty", "info"))
+
+    def test_the_control_records_of_claude_code_2_1_358_are_known(self):
+        """Nine record types that Claude Code 2.1.358 writes beside the turns. None
+        holds a turn. A session with only such records is ``empty`` info, as a session
+        that somebody opened and closed, and not ``zero-messages`` drift."""
+        stats = _stats(
+            api_request_route=3,
+            call_started=2,
+            continued_in=1,
+            data_flow_incomplete=1,
+            data_flow_records=4,
+            derived_from=2,
+            relocated=1,
+            repl_mode=3,
+            worktree_state=1,
+            session_owner=1,
+            last_prompt=1,
+        )
+        finding = _check("claude", stats, {"messages_ordered": []})
+        assert finding is not None
+        self.assertEqual((finding.kind, finding.severity), ("empty", "info"))
+        # One type that nobody knows still reads as drift.
+        stats.types["turn-v3"] = 1
+        finding = _check("claude", stats, {"messages_ordered": []})
+        assert finding is not None
+        self.assertEqual(finding.kind, "zero-messages")
+        self.assertIn("unknown types: turn-v3", finding.detail)
 
     def test_control_only_file_is_empty_info(self):
         finding = _check("claude", _stats(attachment=3, last_prompt=1), {"messages_ordered": []})

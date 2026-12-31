@@ -19,12 +19,13 @@ Usage:
 """
 
 import argparse
+import functools
 import hashlib
 import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -466,6 +467,49 @@ def _agent_id_of(agent_jsonl: Path) -> str:
     return agent_jsonl.stem.removeprefix("agent-")
 
 
+# What a transcript line holds when it names an earlier session (see session_ancestors).
+_LINEAGE_MARKS = ('"derived-from"', '"forkedFrom"')
+
+
+def session_ancestors(session_jsonl: Path) -> frozenset[str]:
+    """The ids of the sessions a transcript says it comes from.
+
+    Claude Code gives a conversation a new session id when it is resumed, forked,
+    branched or compacted. The new transcript names the earlier session in two places:
+    ``derived-from`` records (``sessions[].id``) and the ``forkedFrom.sessionId`` of each
+    record it copied. Claude Code also copies or links the earlier session's subagent
+    transcripts into the new session's folder, and those keep the earlier ``sessionId``.
+    So this set says which foreign ``sessionId`` a child of this session may carry.
+
+    Only the lines that can name a session are decoded: a transcript can hold a hundred
+    megabytes.
+    """
+    found: set[str] = set()
+    try:
+        handle = session_jsonl.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return frozenset()
+    with handle:
+        for line in handle:
+            if not any(mark in line for mark in _LINEAGE_MARKS):
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            forked = record.get("forkedFrom")
+            if isinstance(forked, dict) and isinstance(forked.get("sessionId"), str):
+                found.add(forked["sessionId"])
+            if record.get("type") == "derived-from":
+                sessions = record.get("sessions")
+                for session in sessions if isinstance(sessions, list) else []:
+                    if isinstance(session, dict) and isinstance(session.get("id"), str):
+                        found.add(session["id"])
+    return frozenset(found)
+
+
 def subagent_index(children: list[Path], parent_doc: Path | None) -> list[SubagentRef]:
     """The parent's ``## Subagents`` rows, read from the children's metas only.
 
@@ -672,6 +716,8 @@ class ClaudeSource(ConversationSource):
         head = head_open(self.subagent_type, data["date"], self.id_field, data["session_id"])
         parent_id = data.get("parent_session_id")
         head.append(f"parent_session_id: {parent_id}")
+        if extra.get("origin_session_id"):
+            head.append(f"origin_session_id: {extra['origin_session_id']}")
         head.append(f"agent_id: {data['agent_id']}")
         for key in ("agent_type", "description"):
             value = data.get(key)
@@ -827,16 +873,18 @@ class ClaudeSource(ConversationSource):
     ) -> tuple[int, list[str]]:
         """Write every stale child of a parent into the parent's session folder.
 
-        Returns ``(exported, errors)``. A child that fails (wrong ``sessionId``,
-        malformed meta, unreadable file) is reported in ``errors`` and the rest
-        still export.
+        Returns ``(exported, errors)``. A child that fails (a ``sessionId`` that is
+        neither the parent's nor one of its ancestors', malformed meta, unreadable
+        file) is reported in ``errors`` and the rest still export.
         """
         exported = 0
         errors: list[str] = []
+        # Read once, and only if a child carries another session id.
+        ancestors = functools.cache(lambda: session_ancestors(parent_jsonl))
         for child in iter_subagent_files(parent_jsonl):
             try:
                 _path, written = self._sync_child(
-                    child, parent_id, parent_doc, project, repo, repo_subdir, quiet
+                    child, parent_id, parent_doc, project, repo, repo_subdir, quiet, ancestors
                 )
             except (OSError, ValueError) as exc:
                 errors.append(f"agent-{_agent_id_of(child)}: {exc}")
@@ -853,8 +901,17 @@ class ClaudeSource(ConversationSource):
         repo: str | None,
         repo_subdir: str | None,
         quiet: bool,
+        ancestors: Callable[[], frozenset[str]],
     ) -> tuple[Path, bool]:
-        """Export one child if stale: ``(document path, written)``."""
+        """Export one child if stale: ``(document path, written)``.
+
+        A child normally carries its parent's ``sessionId``. A child that the parent
+        inherited (the conversation was resumed, forked or compacted into a new
+        session, and Claude Code copied the transcript over) carries the id of the
+        session it ran in: it is exported when ``ancestors()`` of the parent holds that
+        id, and its document names that session as ``origin_session_id``. Any other id
+        is a transcript in the wrong folder, and is refused.
+        """
         agent_id = _agent_id_of(child)
         child_id = f"agent-{agent_id}"
         planned = subagent_path(session_dir_of(parent_doc), agent_id)
@@ -870,10 +927,11 @@ class ClaudeSource(ConversationSource):
         )
         if not self.guard_parse(child_id, child, stats, data, top_level=False):
             raise self.refusal(child_id)
-        if data.get("parent_session_id") != parent_id:
+        ran_in = data.get("parent_session_id")
+        if ran_in != parent_id and ran_in not in ancestors():
             raise ValueError(
-                f"transcript sessionId {data.get('parent_session_id')!r} "
-                f"does not match parent {parent_id!r}"
+                f"transcript sessionId {ran_in!r} does not match parent {parent_id!r}, "
+                "and the parent names no such earlier session"
             )
         if data.get("agent_id") not in (None, agent_id):
             raise ValueError(f"transcript agentId {data['agent_id']!r} does not match file")
@@ -884,6 +942,7 @@ class ClaudeSource(ConversationSource):
             meta["finished"] is True if "finished" in meta else bool(transcript_finished)
         )
         data["session_id"] = child_id
+        data["origin_session_id"] = ran_in if ran_in != parent_id else None
         first_prompt = data["user_messages"][0] if data["user_messages"] else ""
         data["title"] = fields["description"] or first_prompt.split("\n")[0].strip()[:80] or None
 
@@ -960,7 +1019,14 @@ class ClaudeSource(ConversationSource):
             repo_subdir_from_name(self.config, project, repo) if project and repo else None
         )
         path, _written = self._sync_child(
-            child, parent_id, parent_doc, project, repo, repo_subdir, quiet
+            child,
+            parent_id,
+            parent_doc,
+            project,
+            repo,
+            repo_subdir,
+            quiet,
+            functools.cache(lambda: session_ancestors(parent_jsonl)),
         )
         return path
 

@@ -82,6 +82,7 @@ Every `agent-<agentId>.jsonl` exports as its own document with `type: claude-sub
 | `parent_agent_id`, `is_fork` | for a forked agent only |
 | `stopped_by_user` | `true` when the user stopped the agent |
 | `agent_cwd` | the child's own working directory, when it differs from the parent's |
+| `origin_session_id` | the session the child ran in, when the parent inherited it from an earlier session |
 | `repo`, `git_branch`, `project`, `cwd` | the parent's values, never the child's |
 
 The body has a `Parent: [<id>](../<parent file>)` line, Artifacts, My Notes, and the
@@ -207,9 +208,16 @@ the index. There is also `cairn claude sync` (with `--session-id` / explicit tra
 for hook/explicit single-session sync - you rarely call this directly; use `export`.
 
 A parent session id exports the parent and then every stale subagent. If a subagent
-fails (for example its `sessionId` is not the parent), the parent is still written and
-the hook job fails, so it retries. An `agent-<agentId>` id (with or without its
-transcript path) refreshes the parent's index and exports that one subagent.
+fails (for example its `sessionId` is neither the parent nor a session the parent
+continues), the parent is still written and the hook job fails, so it retries. An
+`agent-<agentId>` id (with or without its transcript path) refreshes the parent's index
+and exports that one subagent.
+
+Claude Code gives a conversation a new session id when it is resumed, forked, branched or
+compacted, and puts the subagent transcripts of the earlier session into the new
+session's folder. They keep the earlier id. cairn exports such a subagent under the new
+session when the new transcript names the earlier one (a `derived-from` record, or
+`forkedFrom` on a copied record), and its document carries `origin_session_id`.
 
 ## Parser checks
 
