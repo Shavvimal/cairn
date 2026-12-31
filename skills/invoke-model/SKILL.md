@@ -66,10 +66,10 @@ Tell the user in one line what was resolved: harness, endpoint, model.
 ## 3. Profile
 
 Default `--profile review`. A model on an endpoint has none of the checks of the
-harness's own service, and an open model may never refuse a harmful step. Below
-`max_profile` `full` the engine takes a built-in profile only: it refuses a profile above
-the cap, a native permission flag, a config profile with its own arguments, and
-`--extra`. Ask before `edit`. Do not raise `max_profile` yourself.
+harness's own service, and an open model may never refuse a harmful step. The engine
+refuses `--extra` on every endpoint round and a profile above `max_profile`. Below
+`full` it takes a built-in profile only: no native permission flag and no config profile
+with arguments of its own. Ask before `edit`. Do not raise `max_profile` yourself.
 
 Pi has no shell below `full`. For a diff review on Pi, put the diff in the brief file.
 
@@ -137,7 +137,11 @@ and check `peers` and `reachable`.
   a new thread.
 - Exit 2 "now resolves to": the config moved the endpoint to another URL after the last
   round. Ask the user. `--endpoint <name>` on the resume continues the thread there.
-- Exit 2 "is above max_profile" or "cannot bound": lower the profile and drop native flags.
+- Exit 2 "is above max_profile", "cannot bound" or "--extra is not taken": lower the
+  profile and drop native flags.
+- Exit 2 "is too small for pi": the endpoint's `context_tokens` is below what Pi can
+  use. Pick another harness from `peers`.
+- Exit 2 "got another round while this one was starting": run the command again.
 - Exit 2 "the variable ... is not set": the key variable is missing in this shell. Ask
   the user to export it. Never ask for the key itself.
 - A failed round whose error names the model: the id is wrong for that server. Run the

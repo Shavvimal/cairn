@@ -744,8 +744,11 @@ _ENDPOINT_TEXT = ("api_key_env", "model", "hint")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENV_NAME_RULE = "use letters, digits and '_', not starting with a digit"
 # Variables that belong to the engine (the nesting depth, the caller, the endpoint key).
-# An endpoint's ``env`` may not set one.
+# An endpoint's ``env`` may not set one, and its ``api_key_env`` may not name one.
 _ENGINE_ENV_PREFIX = "CAIRN_"
+# Variables every process needs. An endpoint round's own variables are dropped for a
+# peer it starts, with no earlier value put back, so these may not be among them.
+_PROCESS_ENV = ("PATH", "HOME")
 
 
 def _has_control(text: str) -> bool:
@@ -836,6 +839,11 @@ def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
             f"{where}.api_key_env must be the name of an environment variable "
             f"({_ENV_NAME_RULE}), not the key itself"
         )
+    if key_env is not None and key_env.startswith(_ENGINE_ENV_PREFIX):
+        raise ConfigError(
+            f"{where}.api_key_env may not name {key_env}: {_ENGINE_ENV_PREFIX}* variables "
+            "belong to cairn"
+        )
     values["models"] = _string_map(f"{where}.models", values.get("models", {}))
     tokens = values.get("context_tokens")
     if tokens is not None and (
@@ -857,6 +865,11 @@ def _parse_endpoint(name: str, spec: object) -> EndpointSpec:
             raise ConfigError(
                 f"{where}.env may not set {variable}: {_ENGINE_ENV_PREFIX}* variables belong "
                 "to cairn"
+            )
+        if variable in _PROCESS_ENV:
+            raise ConfigError(
+                f"{where}.env may not set {variable}: a peer that this round starts would "
+                "run without it"
             )
         if not isinstance(text, str) or _has_control(text):
             raise ConfigError(
@@ -1369,6 +1382,14 @@ def _build(data: dict, config_path: Path, repo_root: Path | None) -> CairnConfig
     )
 
 
+def validate_config(data: object, path: Path) -> CairnConfig:
+    """Validate config ``data`` as if it were the contents of ``path``, without a file.
+    An editor checks the exact data it is about to write."""
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must hold a JSON object, got {type(data).__name__}")
+    return _build(data, path, find_repo_root())
+
+
 def load_config_from(path: Path) -> CairnConfig:
     """Load + validate a config from a specific file - no caching, no path resolution.
 
@@ -1379,7 +1400,7 @@ def load_config_from(path: Path) -> CairnConfig:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise ConfigError(f"Failed to read config at {path}: {e}") from e
-    return _build(data, path, find_repo_root())
+    return validate_config(data, path)
 
 
 @lru_cache(maxsize=1)
@@ -1440,4 +1461,5 @@ __all__ = [
     "routine_paths",
     "state_home",
     "user_config_path",
+    "validate_config",
 ]

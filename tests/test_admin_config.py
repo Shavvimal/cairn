@@ -237,9 +237,9 @@ class TestConfigSet(_ConfigFixture):
         self.assertEqual(admin._config_set("codex.enabled", "maybe"), 1)
 
     def test_invalid_result_is_restored(self):
-        # If the written config fails validation, the prior file must be put back (§8).
+        # If the edited config fails validation, the file on disk must stay as it was (§8).
         before = self.cfg_path.read_text(encoding="utf-8")
-        with mock.patch.object(admin, "load_config_from", side_effect=config.ConfigError("boom")):
+        with mock.patch.object(admin, "validate_config", side_effect=config.ConfigError("boom")):
             self.assertEqual(admin._config_set("qmd_binary", "/opt/qmd"), 1)
         self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), before)
 

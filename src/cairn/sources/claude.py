@@ -1123,7 +1123,7 @@ class ClaudeSource(ConversationSource):
             print(f"Error: No session_id in {target_file}", file=sys.stderr)
             return 1
 
-        from ..exchange import native_resume_argv
+        from ..resume import native_resume_argv
 
         try:
             cmd = native_resume_argv(self.config, "claude", session_id, args.fork)

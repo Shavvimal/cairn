@@ -49,9 +49,9 @@ If both match, use the endpoint and say so. If the user named nothing, omit both
 uses its own default model.
 
 `--effort` is a Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-`max`. cairn checks it for a round on Pi's own providers. On an endpoint Pi itself
-decides: it warns about a value it does not take and ignores it. Defaults come from the
-config (`cairn config show --json`, key `invoke.pi`).
+`max`. cairn refuses any other value. Defaults come from the config
+(`cairn config show --json`, key `invoke.pi`); on an endpoint the default effort is not
+used. An endpoint whose `context_tokens` is below 16,384 is refused for Pi.
 
 ## 3. Profile
 
@@ -65,7 +65,7 @@ account, in any directory. A profile is therefore a tool allowlist.
 | `full` | edit plus bash | the user's Pi configuration decides the rest |
 
 Ask before `edit` and before `full`. On an endpoint the engine refuses a profile above
-the endpoint's `max_profile` (default `edit`), and below `full` it refuses `--extra` too.
+the endpoint's `max_profile` (default `edit`), and it takes no `--extra` there.
 The record stores the exact flags that ran.
 
 ## 4. Run in the background
@@ -122,8 +122,7 @@ A thread on an endpoint continues with `cairn invoke` only.
 
 ## Errors
 
-- Exit 2 before any run: an unknown thinking level (Pi's own providers), `--fast` (Codex
-  only), `--output-schema` (Pi takes none), an endpoint refusal (see the `invoke-model`
+- Exit 2 before any run: an unknown thinking level, `--fast` (Codex only), `--output-schema` (Pi takes none), an endpoint refusal (see the `invoke-model`
   skill), or a nested run refused.
 - A failed round with an error that names the model or a status such as 404: the model id
   is wrong for that provider. List the models and retry with one of them.

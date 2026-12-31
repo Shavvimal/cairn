@@ -86,6 +86,7 @@ from .endpoints import (
     mismatch,
     probe,
     redact,
+    redact_events,
     resolve_model,
     secret_of,
     target_for,
@@ -340,6 +341,11 @@ class Replay:
             self.last_event = clip(f"{label} {detail}".strip(), 160)
             if event.kind == "thread_started" and event.thread_id:
                 self.thread_id = event.thread_id
+            elif event.kind == "run_started":
+                # The peer started the round's work again (a retry, a compaction): the
+                # verdict and the answer of the run before it no longer stand.
+                self.done = None
+                self.last_message = None
             elif event.kind == "message" and event.text:
                 self.last_message = event.text
                 self.add_progress(f"message: {event.text}")
@@ -389,12 +395,12 @@ class Replay:
 
 def replay_file(harness: Harness, path: Path, secret: str | None = None) -> Replay:
     """Re-parse an ``events-NN.jsonl`` tee with the peer's adapter. ``secret`` (an
-    endpoint key) is redacted before a line is parsed, so nothing derived from the
-    stream holds it; the tee itself is the peer's own output and is left as written."""
+    endpoint key) is redacted in each parsed event, so nothing derived from the stream
+    holds it; the tee itself is the peer's own output and is left as written."""
     replay = Replay()
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            replay.feed(harness.parse_event(redact(line, secret)))
+            replay.feed(redact_events(harness.parse_event(line), secret))
     return replay
 
 
@@ -995,7 +1001,16 @@ def _finish(
             # not): a rejected credential needs a login, a transport failure a retry.
             # A failure that is not about authentication keeps its own error.
             error, retryable = failure
-    answer = _read_text(answer_path).strip()
+    # This is the one place a round's answer and error become records, for a live
+    # runner and for an adopted round, so the endpoint key is taken out here: of the
+    # answer file a peer wrote itself, and of an error read from its stderr.
+    secret = _round_secret(round_)
+    key_env = (round_.get("endpoint") or {}).get("key_env")
+    if key_env and secret is None:
+        round_["redaction"] = f"not done: {key_env} is not set in this shell"
+    written = _read_text(answer_path).strip()
+    answer = redact(written, secret)
+    error = redact(error, secret) if error else error
     done = replay.done
     if target is None or not answer:
         # Only Codex writes an answer file (-o); the others end with the answer in
@@ -1004,8 +1019,8 @@ def _finish(
         answer = (done.text if done and done.text else None) or replay.last_message or ""
         if outcome == "denied":
             answer = ""
-        if answer:
-            atomic_write(answer_path, answer + "\n")
+    if answer and answer != written:
+        atomic_write(answer_path, answer + "\n")
     harness = get_harness(state.peer)
     reports_files = bool(getattr(harness, "reports_files", False))
     round_.update(
@@ -1040,7 +1055,7 @@ def adopt(config: CairnConfig, state: ThreadState, round_: dict, *, outcome: str
     harness = get_harness(state.peer)
     files = _round_files(state.path.parent if state.path else Path("."), int(round_["round"]))
     try:
-        replay = replay_file(harness, files["events_path"], _round_secret(config, round_))
+        replay = replay_file(harness, files["events_path"], _round_secret(round_))
         replay.observed = _soft_denials(harness, _round_log(round_, files))
         derived = stream_outcome(replay) or "aborted"
     except OSError:
@@ -1131,7 +1146,7 @@ def observe(config: CairnConfig, run_dir: Path, *, settle: bool = True) -> Obser
                 lock.release()
     files = _round_files(run_dir, int(round_["round"]))
     try:
-        replay = replay_file(harness, files["events_path"], _round_secret(config, round_))
+        replay = replay_file(harness, files["events_path"], _round_secret(round_))
         replay.observed = _soft_denials(harness, _round_log(round_, files))
     except OSError:
         replay = Replay()
@@ -1367,6 +1382,12 @@ def resolve_caller(parent: str | None) -> tuple[str | None, list[str]]:
     return None, ["caller unknown: no single host session detected; pass --parent SOURCE:ID"]
 
 
+def _open_private(path: Path) -> Any:
+    """Open a file for a peer's stream, readable by its owner only: a peer can print a
+    credential, and the stream is kept as the peer wrote it."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab")
+
+
 def _engine_owned(name: str) -> bool:
     """Whether the engine removes or sets the variable ``name`` for every peer."""
     return (
@@ -1401,8 +1422,14 @@ class EndpointBinding:
 
     @property
     def record(self) -> dict:
-        """What a round keeps of it: the name, the wire API and the URL. Never the key."""
-        return {"name": self.target.name, "api": self.target.api, "url": self.target.url}
+        """What a round keeps of it: the name, the wire API, the URL, and the name of the
+        variable that held the key (so a later reader can still redact). Never the key."""
+        return {
+            "name": self.target.name,
+            "api": self.target.api,
+            "url": self.target.url,
+            "key_env": self.spec.api_key_env,
+        }
 
     def apply(self, env: dict[str, str]) -> dict[str, str]:
         """``env`` with the endpoint's variables, the key and the route's variables,
@@ -1411,11 +1438,11 @@ class EndpointBinding:
         return {**env, **added, ENDPOINT_VARS_ENV: ",".join(sorted(added))}
 
 
-def _round_secret(config: CairnConfig, round_: dict) -> str | None:
+def _round_secret(round_: dict) -> str | None:
     """The key of the endpoint a round ran on, as this process's environment holds it,
-    to keep it out of what is read back from the peer's output."""
-    name = (round_.get("endpoint") or {}).get("name")
-    return secret_of(config.invoke.endpoints.get(name) if name else None, os.environ)
+    to keep it out of what is read back from the peer's output. The round names the
+    variable, so this works after the endpoint left the config."""
+    return secret_of((round_.get("endpoint") or {}).get("key_env"), os.environ)
 
 
 def _positive(value: str) -> int:
@@ -1444,6 +1471,10 @@ class Runner:
         self.billing: BillingPolicy | None = None
         self.endpoint: EndpointSpec | None = None
         self.binding: EndpointBinding | None = None
+        # The peer's environment before the round adds to it. Set once in run(); the
+        # endpoint key, the redirect warning and the spawn all read this one, never the
+        # caller's raw environment.
+        self.env: dict[str, str] = {}
 
     # ---- settings -------------------------------------------------------
 
@@ -1488,6 +1519,13 @@ class Runner:
                     "service it started on (omit --endpoint, or start a new thread)"
                 )
             name = recorded.endpoint
+            ran_on = (recorded.last_round or {}).get("endpoint")
+            if name is None and isinstance(ran_on, dict) and ran_on.get("name"):
+                raise UsageError(
+                    f"the record of thread {recorded.thread_id} names no endpoint, but its "
+                    f"last round ran on {ran_on['name']!r}; it is not continued on another "
+                    "service. Start a new thread"
+                )
         if name is None:
             return None
         spec = self.config.invoke.endpoints.get(name)
@@ -1513,41 +1551,54 @@ class Runner:
         native: tuple[str, ...],
         profile_args: tuple[str, ...] | None,
     ) -> None:
-        """Refuse a round whose permissions go past the endpoint's ``max_profile``.
+        """Refuse a round whose flags go past what an endpoint round may carry.
 
-        Below ``full`` a round takes a built-in profile and nothing native: a native
-        permission flag, a config profile's own args and ``--extra`` can each widen
-        what the peer may do (or send it to another server), and the cap cannot bound
-        what it cannot read.
+        ``--extra`` is refused on every endpoint round: raw native flags can name
+        another provider, model or session, so the round would run elsewhere than its
+        record says, and no profile gives that right. A profile above ``max_profile``
+        is refused. Below ``full`` a round takes a built-in profile only: a native
+        permission flag and a config profile's own args can each widen what the peer
+        may do, and the cap cannot bound what it cannot read.
         """
         cap = endpoint.max_profile
+        allowed = ", ".join(PROFILES[: PROFILES.index(cap) + 1])
+        if self.args.extra:
+            raise UsageError(
+                f"--extra is not taken on an endpoint: native flags can send the round to "
+                f"another server than {endpoint.name}. Use --profile ({allowed}) and --model"
+            )
         if PROFILES.index(base) > PROFILES.index(cap):
             raise UsageError(
                 f"profile {profile!r} is above max_profile {cap!r} of endpoint "
-                f"{endpoint.name}; choose {', '.join(PROFILES[: PROFILES.index(cap) + 1])}, or "
-                f"raise invoke.endpoints.{endpoint.name}.max_profile"
+                f"{endpoint.name}; choose {allowed}, or raise "
+                f"invoke.endpoints.{endpoint.name}.max_profile"
             )
         if cap == PROFILES[-1]:
             return
         unbounded = (
             (" ".join(native), native),
             (f"the config profile {profile!r} (its extra_args)", profile_args),
-            ("--extra", tuple(self.args.extra or ())),
         )
         for label, given in unbounded:
             if given:
                 raise UsageError(
                     f"{label} passes native flags that max_profile {cap!r} of endpoint "
-                    f"{endpoint.name} cannot bound; use a built-in profile "
-                    f"({', '.join(PROFILES[: PROFILES.index(cap) + 1])}) with no native "
-                    f"flags, or raise invoke.endpoints.{endpoint.name}.max_profile to full"
+                    f"{endpoint.name} cannot bound; use a built-in profile ({allowed}) with "
+                    f"no native flags, or raise invoke.endpoints.{endpoint.name}.max_profile "
+                    "to full"
                 )
 
-    def _bind(self, endpoint: EndpointSpec, model: str, recorded: ThreadState | None) -> None:
+    def _bind(
+        self,
+        endpoint: EndpointSpec,
+        model: str,
+        effort: str | None,
+        recorded: ThreadState | None,
+    ) -> None:
         """Resolve ``endpoint`` for this peer, check that its server answers, and ask
         the adapter for the route to it (``self.binding``)."""
         try:
-            target = target_for(self.peer, endpoint, model, os.environ)
+            target = target_for(self.peer, endpoint, model, self.env)
         except ValueError as exc:
             raise UsageError(str(exc)) from None
         self._check_destination(target, recorded)
@@ -1564,7 +1615,15 @@ class Runner:
                 f"the registry row of {self.peer} names endpoint_apis, but its adapter has "
                 "no endpoint_route"
             )
-        route = self.harness.endpoint_route(target)
+        if effort and self.harness.efforts and effort not in self.harness.efforts:
+            raise UsageError(
+                f"effort {effort!r} is not a value {self.peer} takes; supported: "
+                f"{', '.join(self.harness.efforts)}"
+            )
+        try:
+            route = self.harness.endpoint_route(target)
+        except ValueError as exc:
+            raise UsageError(f"endpoint {endpoint.name}: {exc}") from None
         clash = sorted(name for name in endpoint.env if name in route.env or _engine_owned(name))
         if clash:
             raise UsageError(
@@ -1578,16 +1637,17 @@ class Runner:
         ``--endpoint`` names the endpoint again. The config can move an endpoint to a new
         URL between rounds; the thread's history then goes to a server nobody chose for
         it, so the move needs one explicit yes."""
-        last = ((recorded.last_round or {}) if recorded is not None else {}).get("endpoint")
-        if not isinstance(last, dict) or not last.get("url"):
+        if recorded is None or not recorded.rounds or getattr(self.args, "endpoint", None):
             return
-        before = (last.get("api"), last.get("url"))
-        if before == (target.api, target.url) or getattr(self.args, "endpoint", None):
+        last = (recorded.last_round or {}).get("endpoint")
+        before = (last.get("api"), last.get("url")) if isinstance(last, dict) else (None, None)
+        if before == (target.api, target.url):
             return
+        used = f"{before[0]} at {before[1]}" if before[1] else "a server its record does not name"
         raise UsageError(
             f"endpoint {target.name} now resolves to {target.api} at {target.url}; the "
-            f"last round of this thread used {before[0]} at {before[1]}. Pass --endpoint "
-            f"{target.name} to continue it there, or start a new thread"
+            f"last round of this thread used {used}. Pass --endpoint {target.name} to "
+            "continue it there, or start a new thread"
         )
 
     def _warn_redirected(self) -> None:
@@ -1596,7 +1656,7 @@ class Runner:
         say so."""
         if not isinstance(self.harness, EndpointRouter):
             return
-        found = [name for name in self.harness.redirect_env if os.environ.get(name)]
+        found = [name for name in self.harness.redirect_env if self.env.get(name)]
         if found:
             self.warnings.append(
                 f"{', '.join(found)} is set in this environment, so {self.peer} may run on "
@@ -1769,6 +1829,7 @@ class Runner:
         if owner is not None and not valid_owner(owner):
             raise UsageError(invalid_owner_message(owner))
         caller, caller_warnings = resolve_caller(args.parent)
+        self.env = scrubbed_env(depth, caller)
         prompt = _read_prompt(args)
 
         recorded: ThreadState | None = None
@@ -1799,7 +1860,7 @@ class Runner:
             # answers, and the CLI reports a value it does not take.
             if settings.model is None:
                 raise RuntimeError("settings() left an endpoint round with no model")
-            self._bind(self.endpoint, settings.model, recorded)
+            self._bind(self.endpoint, settings.model, settings.effort, recorded)
         else:
             if recorded is None and not args.skip_self_check:
                 problems = self.harness.self_check(settings.model, settings.effort, settings.fast)
@@ -1902,6 +1963,18 @@ class Runner:
     ) -> tuple[dict, int]:
         state, blocked = self._new_state(recorded, settings, caller)
         self.state = state
+        if (
+            recorded is not None
+            and not self.args.fork
+            and len(state.rounds) != len(recorded.rounds)
+        ):
+            # Another round of this thread finished between the checks above and the
+            # lock. The model, the profile and the endpoint's server were all decided
+            # against a record that is no longer the last one.
+            raise UsageError(
+                f"thread {state.thread_id} got another round while this one was starting; "
+                "run the command again"
+            )
         if blocked:
             return self.result(
                 "busy",
@@ -2080,8 +2153,8 @@ class Runner:
         process: subprocess.Popen[bytes] | None = None
         try:
             with (
-                files["events_path"].open("ab") as events,
-                files["stderr_path"].open("ab") as stderr,
+                _open_private(files["events_path"]) as events,
+                _open_private(files["stderr_path"]) as stderr,
             ):
                 try:
                     if self.thread_id:
@@ -2092,7 +2165,7 @@ class Runner:
                             file=sys.stderr,
                             flush=True,
                         )
-                    env = scrubbed_env(depth, caller)
+                    env = dict(self.env)
                     if self.billing is not None:
                         env = billing_env(self.billing, env)
                     if self.binding is not None:
@@ -2223,11 +2296,12 @@ class Runner:
         outcome: str | None = None
         dirty = False
 
-        secret = _round_secret(self.config, self.round)
+        secret = _round_secret(self.round)
 
         def handle(line: bytes) -> bool:
-            text = redact(line.decode("utf-8", errors="replace"), secret)
-            parsed = self.harness.parse_event(text)
+            parsed = redact_events(
+                self.harness.parse_event(line.decode("utf-8", errors="replace")), secret
+            )
             replay.feed(parsed)
             message = False
             for event in parsed:
@@ -2355,7 +2429,7 @@ class Runner:
         duration: float,
     ) -> tuple[dict, int]:
         files = _round_files(self.run_dir, int(self.round["round"]))
-        stderr = redact(_tail(files["stderr_path"]), _round_secret(self.config, self.round))
+        stderr = _tail(files["stderr_path"])
         done = replay.done
         error: str | None = self.round.get("error")
         # The peer's own log (still at its pre-move path) names the soft denials the
@@ -2632,13 +2706,16 @@ def cmd_tail(
     replay = (
         Replay()
     )  # the same classification the runner applies, for a stream it has not finalised
-    secret = _round_secret(config, round_)
+    secret = _round_secret(round_)
 
     def emit(line: bytes) -> None:
         nonlocal done
-        redacted = redact(line.decode("utf-8", errors="replace"), secret)
-        for event in harness.parse_event(redacted):
+        parsed = harness.parse_event(line.decode("utf-8", errors="replace"))
+        for event in redact_events(parsed, secret):
             replay.feed([event])
+            if event.kind == "run_started":
+                done = None
+                continue
             if event.kind == "done":
                 done = event
                 continue

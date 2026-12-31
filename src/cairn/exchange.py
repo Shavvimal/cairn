@@ -44,7 +44,6 @@ from .frontmatter import (
     resolve_title,
     title_line,
 )
-from .harnesses import get_harness
 from .paths import exchange_path, session_dir_of
 from .storage import atomic_write, document_lock, locked
 from .timeutil import now_iso
@@ -155,27 +154,20 @@ class ThreadState:
 
 def thread_endpoint(config: CairnConfig, peer: str, thread_id: str) -> str | None:
     """The model endpoint a recorded thread runs on. ``None`` for the peer's own service
-    and for a session ``cairn invoke`` never ran."""
+    and for a session ``cairn invoke`` never ran (no thread record). A record that
+    exists but cannot be read raises ``ValueError``: the answer is not known, and "the
+    peer's own service" must never be the guess."""
     if not thread_id or "/" in thread_id:
         return None
+    path = invoke_root(config) / peer / thread_id / "thread.json"
     try:
-        return ThreadState.load(invoke_root(config) / peer / thread_id / "thread.json").endpoint
-    except (OSError, ValueError):
+        state = ThreadState.load(path)
+    except FileNotFoundError:
         return None
-
-
-def native_resume_argv(config: CairnConfig, source: str, session_id: str, fork: bool) -> list[str]:
-    """The harness's own command that resumes a session. Refused (``ValueError``) for a
-    session that ``cairn invoke`` ran on a model endpoint: the native command would
-    send its history to the harness's own service, which nobody chose for it."""
-    endpoint = thread_endpoint(config, source, session_id)
-    if endpoint is not None:
-        raise ValueError(
-            f"{source}:{session_id} ran on the model endpoint {endpoint!r}; a native resume "
-            f"would send its history to {source}'s own service. Continue it with: "
-            f"cairn invoke {source} --resume {session_id} --prompt '...'"
-        )
-    return get_harness(source).resume(session_id, fork)
+    except OSError as exc:
+        raise ValueError(f"cannot read the thread record {path}: {exc}") from exc
+    ran_on = (state.last_round or {}).get("endpoint")
+    return state.endpoint or (ran_on.get("name") if isinstance(ran_on, dict) else None)
 
 
 # ---------------------------------------------------------------------------
@@ -512,9 +504,9 @@ __all__ = [
     "exchange_destination",
     "exchange_document_path",
     "invoke_root",
-    "native_resume_argv",
     "peer_short_id",
     "render_exchange",
+    "thread_endpoint",
     "validate_head",
     "write_exchange",
 ]

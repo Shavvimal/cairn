@@ -189,6 +189,8 @@ class Codex:
     )
     # No variable is named: none was checked on a live Codex.
     redirect_env: tuple[str, ...] = ()
+    # Codex takes any effort string; the model's own catalogue names the valid ones.
+    efforts: tuple[str, ...] = ()
 
     def decode(self, payload: object) -> SessionEvent:
         # Event identity is authoritative. Nested client processes can inherit
@@ -352,6 +354,8 @@ class Codex:
         0.180.0 against Ollama 0.40.26 that day. Codex has no metadata for a model it
         does not know and says so in a warning; ``context_tokens`` gives it the window.
         """
+        if target.api != "openai-responses":
+            raise ValueError(f"codex speaks openai-responses, not {target.api}")
         provider = f"cairn-{target.name}"
         table = f"model_providers.{provider}"
         pairs = [

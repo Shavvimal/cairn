@@ -200,7 +200,7 @@ A harness is an agent CLI that hosts cairn or runs as a peer of `cairn invoke`.
 ## Model endpoints
 
 A peer can run on a model endpoint (`cairn invoke <peer> --endpoint <name>`) in place of
-its own service. The design is in `docs/model-endpoints-spec.md`. Three rules keep it open
+its own service. The design is in `docs/model-endpoints-spec.md`. Four rules keep it open
 for a new provider and a new harness:
 
 - An endpoint is data (`EndpointSpec`, from `invoke.endpoints` in the config). It lists
@@ -213,14 +213,16 @@ for a new provider and a new harness:
 - An adapter turns the target into its own flags and variables in `endpoint_route`. It
   reads no config and no environment there, puts the key in no argv (the runner sets
   `CAIRN_ENDPOINT_KEY` for the peer), and writes nothing to the CLI's own configuration.
-  Its `exec_argv` puts `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
+  It raises `ValueError` for a wire API outside its row. Its `exec_argv` puts
+  `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
 - The runner tests no peer name for an endpoint. What a round may not do on an endpoint
   (the profile cap, the thread's server, the environment) is checked once, in the runner,
   for every harness.
 
 `tests/test_invoke_endpoints.py` holds these: `TestHarnessRowsAndRouters` fails for a row
-that names an unknown wire API, one its adapter cannot route, or an argv that leaves the
-route out, and `TestRoutes` fails when a route puts the key in an argv. A new wire API is a name in `WIRE_APIS` of
+that names an unknown wire API, one its adapter cannot route, an argv that leaves the
+route out, or a peer with no policy or subcommand, and `TestRoutes` fails when a route
+puts the key in an argv or an adapter routes an API outside its row. A new wire API is a name in `WIRE_APIS` of
 `src/cairn/registry.py`, then the rows and adapters of the harnesses that can drive it.
 
 ## Adding a multiplexer

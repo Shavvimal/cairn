@@ -15,15 +15,16 @@ stderr. The first record is the session header (``type: session``, with the sess
 messages it made. JSON mode exits 0 after a failed answer (seen live with an unknown
 model), so the verdict is read from the stream: the ``stopReason`` of the last
 assistant message of the last ``agent_end`` (``stop`` is the only success; a failure
-carries ``errorMessage``). A run that Pi retries by itself (``willRetry``) counts as
-failed until the next ``agent_end`` replaces it, so a stream that stops in between is
-not a success.
+carries ``errorMessage``). Pi may start another run after an ``agent_end`` (a retry, a
+compaction, then the prompt again), and ``agent_settled`` ends the stream. So each
+``agent_start`` is a ``run_started`` event, which withdraws the verdict and the answer
+of the run before it: a stream that stops inside a later run is not a success, and an
+earlier answer does not stand in for a later empty one. A run that Pi says it will
+retry (``willRetry``) counts as failed until the next run replaces it.
 
-Limits of reading one line at a time: Pi may go on after an ``agent_end`` (a
-compaction, then another run) and ends the stream with ``agent_settled``, so
-``cairn invoke tail`` can print its last line before Pi has settled, while the round's
-record waits for the process. The usage of a round is that of its last run; a retried
-run's tokens are not added.
+Limits: ``cairn invoke tail`` follows the stream to the first verdict and can print
+its last line before Pi has settled, while the round's record waits for the process.
+The usage of a round is that of its last run; a retried run's tokens are not added.
 
 A session is continued with ``--session <id>`` (same id) and forked with ``--fork <id>``
 (a new id). The prompt is one argument after ``--``. A prompt too large for the command
@@ -82,6 +83,11 @@ PI_API_NAMES: dict[str, str] = {
 DEFAULT_CONTEXT_TOKENS = 128_000
 DEFAULT_MAX_OUTPUT_TOKENS = 8_192
 _OUTPUT_SHARE = 4
+# Pi 1.11.0 keeps 4,096 tokens of a window free as a safety margin, so a window of that
+# size leaves one token for the answer (seen on all three wire APIs). Below this window
+# the margin, Pi's own system prompt and a useful answer do not fit, and the round is
+# refused.
+MIN_CONTEXT_TOKENS = 16_384
 
 _READ_TOOLS = "read,grep,find,ls"
 # ``--no-approve`` and ``--no-mcp``: see the module docstring.
@@ -224,6 +230,7 @@ class Pi:
     manifest_paths: tuple[str, ...] = ()
     update_command = "pi update"
     redirect_env: tuple[str, ...] = ()
+    efforts: tuple[str, ...] = PI_THINKING
 
     def decode(self, payload: object) -> SessionEvent:
         raise ValueError("pi sends cairn no session event; it is a peer of cairn invoke only")
@@ -286,6 +293,10 @@ class Pi:
         if not isinstance(data, dict):
             return [Event("notice", text=f"non-JSON stdout: {clip(line, 500)}")]
         kind = str(data.get("type") or "")
+        if kind == "agent_start":
+            # A new run of the same round: the verdict and the answer of an earlier run
+            # no longer stand.
+            return [Event("run_started", raw_type=kind)]
         if kind == "session":
             session = data.get("id")
             return [
@@ -353,8 +364,15 @@ class Pi:
 
     def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
         """Load cairn's provider extension, hand it ``target`` and select its model."""
+        if target.api not in PI_API_NAMES:
+            raise ValueError(f"pi speaks {', '.join(PI_API_NAMES)}, not {target.api}")
         provider = f"cairn-{target.name}"
         window = target.context_tokens or DEFAULT_CONTEXT_TOKENS
+        if window < MIN_CONTEXT_TOKENS:
+            raise ValueError(
+                f"context_tokens {window} is too small for pi: it keeps 4096 tokens free, "
+                f"so a window under {MIN_CONTEXT_TOKENS} leaves no room for an answer"
+            )
         described = {
             "provider": provider,
             "name": f"{target.name} (cairn endpoint)",

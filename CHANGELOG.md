@@ -37,16 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Claude picker refuse a thread that ran on an endpoint, because the harness's own
     resume would send its history to the harness's own service.
   - cairn puts the key in the peer's environment (`CAIRN_ENDPOINT_KEY`) and in no argv and
-    no record, and redacts it from what it derives from the peer's output. The raw stream
-    files keep what the peer printed. Nothing is written to the configuration of Claude
-    Code, Codex or Pi.
-  - A round on an endpoint cannot use a profile above the endpoint's `max_profile`
-    (default `edit`). Below `full` it takes a built-in profile and nothing native: a
-    native permission flag, a config profile with arguments of its own and `--extra` are
+    no record, and redacts it from the answer, the progress, the error, the result line
+    and the exchange document. A key has 8 characters or more. The raw stream files (now
+    readable by their owner only) and the peer's exported transcript keep what the peer
+    printed. Nothing is written to the configuration of Claude Code, Codex or Pi.
+  - A round on an endpoint takes no `--extra` and cannot use a profile above the
+    endpoint's `max_profile` (default `edit`). Below `full` it takes a built-in profile
+    only: a native permission flag and a config profile with arguments of its own are
     refused. The peer's own model check, default model and default effort are not used
-    there, and `--fast` is refused.
-  - An endpoint's `env` may not set a `CAIRN_*` variable or one the engine or the route
-    sets. A nested peer does not inherit what an endpoint round set. A round on the
+    there, an effort is checked against the CLI's own list, and `--fast` is refused.
+  - An endpoint's `env` may not set a `CAIRN_*` variable, `PATH`, `HOME` or a variable the
+    engine or the route sets. A nested peer does not inherit what an endpoint round set,
+    its key included. A round on the
     peer's own service warns when the shell sets a variable that sends its CLI to
     another server (`ANTHROPIC_BASE_URL`).
   - The result line, `cairn invoke status --json`, the thread record and the exchange
@@ -56,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the stream, because Pi exits 0 after a failed answer. Pi has no sandbox, so a
   profile is a tool allowlist: `review` reads and searches, `edit` also writes files,
   `full` adds the shell. `review` and `edit` load no MCP server and no project extension.
+  A `context_tokens` below 16,384 is refused for Pi, which keeps 4,096 tokens free.
   Pi is a peer only: no hook, no host support and no export of Pi's own session files. A
   Pi round is kept as its exchange document when the caller is known, and the result
   warns when it is not.
@@ -82,8 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `cairn config set` and `unset` edit the config file in effect and no other. With
   `$CAIRN_CONFIG` naming a file that did not load, they wrote the per-user config. They
-  now validate a draft first and replace the file in one step, so an invalid or
-  half-written config is never on disk.
+  now validate the data in memory and replace the file in one step, only if nobody
+  changed it meanwhile, so an invalid or half-written config is never on disk and two
+  editors do not lose each other's edit. A null `invoke` block is filled in by an edit.
+- A resume whose thread got another round between its checks and the thread lock is
+  refused, where it ran with settings resolved against the older record.
+- The stream files of a round (`events-NN.jsonl`, `stderr-NN.log`) are created readable by
+  their owner only.
 - The Codex effort value is quoted as a TOML string in every case.
 
 ## [2.26.0]

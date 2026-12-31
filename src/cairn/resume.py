@@ -8,8 +8,24 @@ import sys
 from functools import partial
 
 from .config import CairnConfig, ConfigError, get_config
-from .exchange import native_resume_argv
+from .exchange import thread_endpoint
+from .harnesses import get_harness
 from .store import SessionStore
+
+
+def native_resume_argv(config: CairnConfig, source: str, session_id: str, fork: bool) -> list[str]:
+    """The harness's own command that resumes a session. Refused (``ValueError``) for a
+    session that ``cairn invoke`` ran on a model endpoint: the native command would
+    send its history to the harness's own service, which nobody chose for it. Refused
+    too when the thread record cannot be read, because then the service is not known."""
+    endpoint = thread_endpoint(config, source, session_id)
+    if endpoint is not None:
+        raise ValueError(
+            f"{source}:{session_id} ran on the model endpoint {endpoint!r}; a native resume "
+            f"would send its history to {source}'s own service. Continue it with: "
+            f"cairn invoke {source} --resume {session_id} --prompt '...'"
+        )
+    return get_harness(source).resume(session_id, fork)
 
 
 def run(args: argparse.Namespace, config: CairnConfig) -> int:

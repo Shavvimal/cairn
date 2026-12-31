@@ -150,50 +150,63 @@ cairn config unset invoke.endpoints.ollama
 ## 5. Rules
 
 1. **A thread stays on its server.** The thread records the endpoint's name, and each
-   round records the wire API and the URL it used. A resume or a fork runs on the
-   recorded endpoint, and `--endpoint` with another name is refused. If the config
-   moved the endpoint to another URL (or another API now wins) after the last round, the
-   resume is refused until `--endpoint <name>` states the move: the thread's history
-   goes to a server only by a decision. The harness's own resume (`cairn resume`, the
-   Claude picker, the recorded resume command) is refused for such a thread, because it
-   would send the history to the harness's own service. `cairn invoke --resume` is the
-   way to continue it.
+   round records the wire API, the URL and the name of the key variable it used. A resume
+   or a fork runs on the recorded endpoint, and `--endpoint` with another name is
+   refused. If the config moved the endpoint to another URL (or another API now wins)
+   after the last round, the resume is refused until `--endpoint <name>` states the
+   move: the thread's history goes to a server only by a decision. A round that another
+   round of the same thread overtook between its checks and the thread lock is refused
+   and must be run again. The harness's own resume (`cairn resume`, the Claude picker,
+   the recorded resume command) is refused for such a thread, because it would send the
+   history to the harness's own service; it is refused too when the thread record
+   cannot be read. `cairn invoke --resume` is the way to continue it.
 2. **The key.** cairn puts the key in the peer's environment (`CAIRN_ENDPOINT_KEY`) and
-   in no argv and no record. A route names the variable. Two limits: a tool the model
-   runs can read the variable, as with the key of any CLI; and a server or a tool can
-   print the key, and then the peer's raw stream (`events-NN.jsonl`, `stderr-NN.log`)
-   holds it. cairn redacts the key from everything it derives from the stream (the
-   answer, the progress, the error, the result line, the exchange document). A later
-   `status` or `tail` redacts too when its own shell has the key variable. Treat a run
-   directory as sensitive.
-3. **A profile cap.** A model on an endpoint has none of the checks of the peer's own
-   service, and an open model may never refuse. A round above `max_profile` is refused.
-   Below `full` a round takes a built-in profile and nothing native: a native permission
-   flag, a config profile with arguments of its own and `--extra` are refused, because
-   each can widen what the peer may do or send it to another server, and the cap cannot
-   read them. With the cap at `full`, all of them run, as on the peer's own service.
-4. **The server is asked first.** One GET with a 3 second limit, straight to the host of
-   the URL the round uses. Any HTTP answer counts, a redirect too (it is not followed).
-   No answer, or a 502, 503 or 504, ends the command with exit 2 and
-   `INVOKE_ENDPOINT_UNREACHABLE` before a peer starts. The probe uses no proxy, so a
-   server that only a proxy can reach reads as off; `--skip-self-check` skips the probe.
-   A listing asks every server at the same time.
-5. **No model or effort check on an endpoint.** The peer's own model catalogue has
-   nothing to say about an endpoint's model or its effort names; the CLI reports a value
-   it does not take. The peer's default model and default effort are not used there.
-   `--fast` is refused. A model id that a thread recorded is used as it is on a resume
-   and is not read as a short name again.
-6. **The environment.** An endpoint's `env` may not set a `CAIRN_*` variable, a
-   variable the engine removes for every peer, or one the route sets. A peer that
-   starts another peer passes its environment on; the nested round drops everything the
-   endpoint round set (`CAIRN_ENDPOINT_VARS` lists the names). A variable of the user's
-   own shell that sends a CLI to another server (`ANTHROPIC_BASE_URL`) is kept for a
-   round on the peer's own service, and the round warns that its record cannot say
-   where it ran. On an endpoint, the Claude route clears inherited request headers.
-7. **Pi has no sandbox.** A Pi profile is a tool allowlist: `review` reads and searches,
-   `edit` also writes files (anywhere the account can), `full` adds the shell. `review`
-   and `edit` load no MCP server and no project extension. Pi cannot run `git diff`
-   below `full`, so a diff review needs the diff in the prompt.
+   in no argv and no record. A route names the variable. A key must have 8 characters or
+   more, so that cairn can look for it. What cairn keeps clean: the answer (the answer
+   file of Codex too), the progress, the error, the result line, the thread record and
+   the exchange document. cairn redacts the parsed text of each event, not the raw line.
+   What it does not: the peer's own output. A tool the model runs can read the variable,
+   as with the key of any CLI. If a server or a tool prints the key, the raw stream files
+   (`events-NN.jsonl`, `stderr-NN.log`, created readable by their owner only) and the
+   peer's own transcript, which cairn exports as a session document, hold it. A later
+   `status`, `tail` or adoption of a dead round redacts when its own shell has the key
+   variable; when it does not, the round says `redaction: not done`. Treat a run
+   directory and the exported session of such a round as sensitive.
+3. **What a round may carry.** A model on an endpoint has none of the checks of the
+   peer's own service, and an open model may never refuse. `--extra` is refused on every
+   endpoint round: raw native flags can name another provider, model or session, and no
+   profile gives the right to leave the endpoint. A round above `max_profile` is
+   refused. Below `full` a round takes a built-in profile only: a native permission flag
+   and a config profile with arguments of its own are refused, because the cap cannot
+   read them.
+4. **The server is asked first.** One GET, straight to the host of the URL the round
+   uses, with a 3 second limit for the connection and for each read. Any HTTP answer
+   counts, a redirect too (it is not followed). No answer, or a 502, 503 or 504, ends the
+   command with exit 2 and `INVOKE_ENDPOINT_UNREACHABLE` before a peer starts. The probe
+   uses no proxy, so a server that only a proxy can reach reads as off;
+   `--skip-self-check` skips the probe. A listing asks eight servers at a time.
+5. **Model and effort.** The peer's own model catalogue has nothing to say about an
+   endpoint's model, and its default model and default effort are not used there. An
+   effort value is checked against what the CLI itself takes (Claude Code and Pi have a
+   fixed list; Codex takes any). `--fast` is refused. A model id that a thread recorded
+   is used as it is on a resume and is not read as a short name again.
+6. **The environment.** One cleaned environment serves the whole round: the key is read
+   from it, and the peer starts from it. An endpoint's `env` may not set a `CAIRN_*`
+   variable, `PATH`, `HOME`, a variable the engine removes for every peer, or one the
+   route sets, and `api_key_env` may not name a `CAIRN_*` variable. A peer that starts
+   another peer passes its environment on; the nested round drops everything the
+   endpoint round set (`CAIRN_ENDPOINT_VARS` lists the names) and puts no earlier value
+   back, so it never takes its caller's key. A variable of the user's own shell that
+   sends a CLI to another server (`ANTHROPIC_BASE_URL`) is kept for a round on the peer's
+   own service, and the round warns that its record cannot say where it ran. On an
+   endpoint, the Claude route clears inherited request headers.
+7. **Pi.** Pi has no sandbox. A Pi profile is a tool allowlist: `review` reads and
+   searches, `edit` also writes files (anywhere the account can), `full` adds the shell.
+   `review` and `edit` load no MCP server and no project extension. Pi cannot run
+   `git diff` below `full`, so a diff review needs the diff in the prompt. Pi keeps
+   4,096 tokens of a window free, so cairn refuses a `context_tokens` below 16,384 for
+   it. When Pi starts the work again inside one round, the verdict and the answer of the
+   run before it are withdrawn.
 
 ## 6. Evidence
 
@@ -263,6 +276,28 @@ rejected the version. What they found, and what changed:
 | A Pi round with no caller left no document and no warning | A warning, and the documents say so |
 | `cairn config set` wrote the per-user config when `$CAIRN_CONFIG` named a file that did not load | The editor writes the file in effect only, validates a draft first, and replaces the file in one step |
 
-Left open on purpose: an auth style per endpoint, facts per model, a stateful Pi stream
-reader, and a per-adapter classification of errors (a Pi "Not logged in" text still gets
-the Claude keychain advice). Each is listed in section 8 or here.
+A second round read the fix commit (5a44849): Codex on its own thread, and another fresh
+Claude agent. Both confirmed the design (a synthetic fifth harness needed a registry row
+and an adapter, and nothing else) and both rejected again, on what the fixes missed:
+
+| Finding | Change |
+|---|---|
+| The key reached the Codex answer file and the error of an adopted round; a key with a quote escaped redaction; a short key was never looked for | One owner (`_finish`) redacts the answer and the error for a live and an adopted round; events are redacted after parsing; a key under 8 characters is refused |
+| A nested endpoint round could take its caller's key, because the key was read before the environment was cleaned | One cleaned environment per round, read for the key, the warning and the spawn |
+| With the cap at `full`, `--extra` could replace the destination | `--extra` is refused on every endpoint round |
+| The destination check ran before the thread lock | A round that another round overtook is refused |
+| The native-resume guard read an unreadable record as "own service" | It refuses |
+| Two editors of the config shared one draft file | The data is validated in memory and written once, only if the file did not change |
+| An IPv6 URL with no port crashed the probe | The default port is given; every failure stays inside the probe |
+| A 4,096-token window left Pi no room for an answer | A window below 16,384 is refused for Pi |
+| A second Pi run could leave the first run's answer | A new run withdraws the verdict and the answer |
+| A bad Pi thinking level was not refused on an endpoint | The effort is checked against the CLI's own list |
+| The guard test passed for a row that names an API its adapter does not speak | Each adapter refuses an API outside its row, and a test holds it |
+
+Left open on purpose: the peer's own transcript is exported as it is (rule 2), an auth
+style per endpoint, facts per model, a stored Pi credential under the provider name
+`cairn-<endpoint>` (it would win over the endpoint's key; cairn creates none),
+`cairn invoke tail` ending before Pi has settled, and a per-adapter classification of
+errors (a Pi "Not logged in" text still gets the Claude keychain advice). An older
+defect was found on the way and is not part of this change: the Antigravity reference
+tells a caller to pass `--parent antigravity:ID`, which the engine refuses.

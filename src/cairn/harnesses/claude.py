@@ -272,6 +272,7 @@ class Claude:
     manifest_paths: tuple[str, ...] = (".claude-plugin/plugin.json",)
     update_command = "/plugin update cairn@cairn, then /reload-plugins"
     redirect_env: tuple[str, ...] = ("ANTHROPIC_BASE_URL",)
+    efforts: tuple[str, ...] = CLAUDE_EFFORTS
 
     def decode(self, payload: object) -> SessionEvent:
         return decode_event(self.name, payload)
@@ -426,6 +427,8 @@ class Claude:
         of a local server. Claude Code assumes its own context window for a model name
         it does not know, so the endpoint's ``context_tokens`` replaces that.
         """
+        if target.api != "anthropic-messages":
+            raise ValueError(f"claude speaks anthropic-messages, not {target.api}")
         env = {
             "ANTHROPIC_BASE_URL": target.url,
             "ANTHROPIC_AUTH_TOKEN": target.key,

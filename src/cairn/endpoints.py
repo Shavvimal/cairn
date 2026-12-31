@@ -19,20 +19,23 @@ from __future__ import annotations
 import http.client
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from .config import INVOKE_PEERS, EndpointSpec
-from .harnesses import EndpointTarget
+from .harnesses import EndpointTarget, Event
 from .registry import HARNESS_BY_NAME
 
-# How long one probe waits for a connection and for the first response bytes.
+# How long one probe waits for the connection, and again for each read of the answer.
 PROBE_TIMEOUT_S = 3.0
 # How many servers a listing asks at once.
 PROBE_WORKERS = 8
 # Statuses that say the server behind a gateway is not there or not ready.
 _NOT_SERVING = (502, 503, 504)
-# A key shorter than this is not looked for in a peer's output: a short string would
-# match ordinary text.
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+# The shortest key cairn takes from an ``api_key_env`` variable. cairn looks for the key
+# in what a peer prints, to keep it out of the records, and a shorter string would match
+# ordinary text.
 MIN_SECRET_CHARS = 8
 REDACTED = "<endpoint key>"
 
@@ -77,12 +80,12 @@ def resolve_model(endpoint: EndpointSpec, asked: str | None) -> str:
     return endpoint.models.get(name, name)
 
 
-def secret_of(endpoint: EndpointSpec | None, env: Mapping[str, str]) -> str | None:
-    """The key of ``endpoint`` as ``env`` holds it, for redaction: ``None`` for no
-    endpoint, no ``api_key_env``, an unset variable, or a value too short to look for."""
-    if endpoint is None or not endpoint.api_key_env:
+def secret_of(key_env: str | None, env: Mapping[str, str]) -> str | None:
+    """The endpoint key that the variable ``key_env`` holds in ``env``, for redaction.
+    ``None`` when the round had no key variable or the variable is not set here."""
+    if not key_env:
         return None
-    key = env.get(endpoint.api_key_env) or ""
+    key = env.get(key_env) or ""
     return key if len(key) >= MIN_SECRET_CHARS else None
 
 
@@ -91,12 +94,29 @@ def redact(text: str, secret: str | None) -> str:
     return text.replace(secret, REDACTED) if secret else text
 
 
+def redact_events(events: list[Event], secret: str | None) -> list[Event]:
+    """``events`` with ``secret`` redacted in their text and error. The parsed fields are
+    redacted, not the raw line: a replacement in the raw JSON could change a field name
+    or miss a key that JSON wrote with an escape."""
+    if not secret:
+        return events
+    return [
+        replace(
+            event,
+            text=redact(event.text, secret) if event.text else event.text,
+            error=redact(event.error, secret) if event.error else event.error,
+        )
+        for event in events
+    ]
+
+
 def target_for(
     peer: str, endpoint: EndpointSpec, model: str, env: Mapping[str, str]
 ) -> EndpointTarget:
     """``endpoint`` resolved for a round of ``peer`` on ``model`` (an id). ``env`` is
-    read for the variable that holds the key. Raises ``ValueError`` when the two share
-    no wire API, or when that variable is not set."""
+    the peer's environment after the engine cleaned it, read for the variable that holds
+    the key. Raises ``ValueError`` when the two share no wire API, or when that variable
+    is not set or holds too short a key."""
     api = wire_api(peer, endpoint)
     if api is None:
         raise ValueError(mismatch(peer, endpoint))
@@ -107,6 +127,12 @@ def target_for(
             raise ValueError(
                 f"the variable {endpoint.api_key_env} is not set; it holds the key of "
                 f"endpoint {endpoint.name}"
+            )
+        if len(key) < MIN_SECRET_CHARS:
+            raise ValueError(
+                f"the key in {endpoint.api_key_env} is shorter than {MIN_SECRET_CHARS} "
+                "characters; cairn could not tell it from ordinary text in the records. "
+                "A server that needs no key takes no api_key_env"
             )
     return EndpointTarget(
         name=endpoint.name,
@@ -128,24 +154,31 @@ def probe(url: str, timeout_s: float = PROBE_TIMEOUT_S) -> str | None:
     gets no response (refused, reset, timed out, unknown host, a listener that does
     not speak HTTP) is a problem. No redirect is followed and no proxy is used: either
     would test another address. A server that only a proxy can reach therefore reads
-    as off; ``--skip-self-check`` skips the probe for it.
+    as off; ``--skip-self-check`` skips the probe for it. ``timeout_s`` bounds the
+    connection and each read, not the whole request: a server that sends its answer
+    very slowly holds the probe longer.
     """
     parts = urlsplit(url)
     connect = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = connect(parts.hostname or "", parts.port, timeout=timeout_s)
+    connection = None
     try:
+        # The port is always given: with none, http.client reads the last group of a
+        # bare IPv6 address as the port.
+        port = parts.port or _DEFAULT_PORTS[parts.scheme]
+        connection = connect(parts.hostname or "", port, timeout=timeout_s)
         connection.request("GET", parts.path or "/")
         status = connection.getresponse().status
-    except (http.client.HTTPException, OSError, ValueError) as exc:
+    except (http.client.HTTPException, OSError, ValueError, KeyError) as exc:
         return f"no answer at {url} ({exc or type(exc).__name__})"
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
     return f"HTTP {status} from {url}" if status in _NOT_SERVING else None
 
 
 def probe_all(urls: Iterable[str], timeout_s: float = PROBE_TIMEOUT_S) -> dict[str, str | None]:
-    """:func:`probe` for each distinct URL, asked at the same time: a listing of many
-    dead servers costs one timeout, not one per server."""
+    """:func:`probe` for each distinct URL, :data:`PROBE_WORKERS` at a time: a listing of
+    a few dead servers costs one timeout, not one per server."""
     distinct = list(dict.fromkeys(urls))
     if not distinct:
         return {}
@@ -205,6 +238,7 @@ __all__ = [
     "probe",
     "probe_all",
     "redact",
+    "redact_events",
     "resolve_model",
     "secret_of",
     "target_for",

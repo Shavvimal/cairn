@@ -7,7 +7,9 @@
 #
 # STUB_MODE: (unset) normal | error (the answer ends with stopReason error and an
 # errorMessage; the process still exits 0, as Pi does) | retry (a failed agent_end
-# with willRetry, then a normal one). STUB_ANSWER final text.
+# with willRetry, then a normal one) | crash (the session header, then $STUB_STDERR on
+# stderr and exit 3, with no verdict) | second (a first run that answers "draft", then
+# a second agent_start with an empty answer). STUB_ANSWER final text.
 # STUB_LOG: append one JSON line per call (argv, env, cwd, stdin text, prompt).
 import json
 import os
@@ -74,6 +76,20 @@ done = {
     "stopReason": "stop",
 }
 emit({"type": "session", "version": 3, "id": session, "cwd": os.getcwd()})
+if mode == "crash":
+    print(os.environ.get("STUB_STDERR", "boom"), file=sys.stderr)
+    sys.exit(3)
+if mode == "second":
+    draft = {**done, "content": [{"type": "text", "text": "draft"}]}
+    emit({"type": "agent_start"})
+    emit({"type": "message_end", "message": draft})
+    emit({"type": "agent_end", "messages": [user, draft], "willRetry": False})
+    emit({"type": "agent_start"})
+    empty = {**done, "content": []}
+    emit({"type": "message_end", "message": empty})
+    emit({"type": "agent_end", "messages": [user, empty], "willRetry": False})
+    emit({"type": "agent_settled", "aborted": False})
+    sys.exit(0)
 emit({"type": "agent_start"})
 emit({"type": "message_end", "message": user})
 if mode == "retry":

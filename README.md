@@ -318,9 +318,10 @@ cairn invoke pi --endpoint ollama --model kimi --prompt "…"
 cairn asks the server whether it answers before it starts the peer. A thread stays on
 the endpoint and the server it started on, and the harness's own resume is refused for
 it. The key stays in an environment variable (`api_key_env` names it): cairn puts it in
-no command line and no record, and redacts it from what it reads back from the peer.
-A round there is capped at a permission profile (`max_profile`, default `edit`), and
-below `full` it takes no native flag and no `--extra`. Nothing is written to the
+no command line and no record, and redacts it from the answer, the error and the
+exchange document. The peer's own stream files and its exported transcript keep what the
+peer printed. A round there takes no `--extra` and is capped at a permission profile
+(`max_profile`, default `edit`); below `full` it takes no native permission flag. Nothing is written to the
 configuration of Claude Code, Codex or Pi. A Pi round is recorded as an exchange document
 when the caller is known. The design, the rules, the limits and the live evidence are in
 [docs/model-endpoints-spec.md](docs/model-endpoints-spec.md).

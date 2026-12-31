@@ -45,9 +45,9 @@ from .config import (
     example_template_text,
     expand,
     get_config,
-    load_config_from,
     routine_paths,
     user_config_path,
+    validate_config,
 )
 from .images import IMAGE_MODES
 from .qmd import (
@@ -62,7 +62,7 @@ from .qmd import (
     read_embed_stamp,
 )
 from .registry import HOOK_NAMES, HOST_NAMES, SOURCE_COLLECTIONS
-from .storage import atomic_write
+from .storage import ConcurrentChangeError, atomic_write
 
 # ---------------------------------------------------------------------------
 # cairn config
@@ -469,14 +469,20 @@ def _set_routine(data: dict, key: str, parts: list[str], value: str) -> None:
     raise ValueError(f"unknown routine field {'.'.join(parts[2:])!r}; known: {known}")
 
 
-def _endpoints_of(data: dict) -> dict:
-    """The ``invoke.endpoints`` object of the config dict, created when absent (a null
-    ``invoke`` or ``endpoints`` counts as absent)."""
+def _invoke_block(data: dict) -> dict:
+    """The ``invoke`` object of the config dict, created when absent or null."""
     if data.get("invoke") is None:
         data["invoke"] = {}
     invoke = data["invoke"]
     if not isinstance(invoke, dict):
         raise ValueError("'invoke' in the config is not an object")
+    return invoke
+
+
+def _endpoints_of(data: dict) -> dict:
+    """The ``invoke.endpoints`` object of the config dict, created when absent (a null
+    ``invoke`` or ``endpoints`` counts as absent)."""
+    invoke = _invoke_block(data)
     if invoke.get(ENDPOINTS_KEY) is None:
         invoke[ENDPOINTS_KEY] = {}
     endpoints = invoke[ENDPOINTS_KEY]
@@ -515,7 +521,11 @@ def _set_endpoint(data: dict, key: str, parts: list[str], value: str) -> None:
         )
     held, field = _endpoint_field(parts)
     if held is not None:
-        endpoint.setdefault(held, {})[field] = value
+        if endpoint.get(held) is None:
+            endpoint[held] = {}
+        if not isinstance(endpoint[held], dict):
+            raise ValueError(f"invoke.{ENDPOINTS_KEY}.{name}.{held} in the config is not an object")
+        endpoint[held][field] = value
     elif field in _ENDPOINT_NULLABLE and _is_null(value):
         endpoint[field] = None
     else:
@@ -544,7 +554,7 @@ def _set_profile(data: dict, key: str, parts: list[str], value: str) -> None:
     peer, name = parts[1], parts[3]
     if peer not in PROFILE_PEERS:
         raise ValueError(f"profiles are {', '.join(PROFILE_PEERS)}-only; use {_PROFILE_KEY_HINT}")
-    profiles = data.setdefault("invoke", {}).setdefault(peer, {}).setdefault("profiles", {})
+    profiles = _invoke_block(data).setdefault(peer, {}).setdefault("profiles", {})
     if not isinstance(profiles, dict):
         raise ValueError(f"invoke.{peer}.profiles in the config is not an object")
     if len(parts) == 4:
@@ -687,7 +697,7 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
             )
         if field not in _BILLING_FIELDS:
             raise ValueError(f"unknown billing field {field!r}; use {_BILLING_KEY_HINT}")
-        billing = data.setdefault("invoke", {}).setdefault(peer, {}).setdefault("billing", {})
+        billing = _invoke_block(data).setdefault(peer, {}).setdefault("billing", {})
         null = field in _BILLING_NULLABLE and value.strip().lower() in ("null", "none")
         billing[field] = None if null else value
         return []
@@ -702,8 +712,7 @@ def _set_dotted(data: dict, key: str, value: str) -> list[str]:
         if field not in _INVOKE_FIELDS:
             known = ", ".join(sorted(_INVOKE_FIELDS))
             raise ValueError(f"unknown invoke field {field!r}; known: {known}")
-        invoke = data.setdefault("invoke", {})
-        invoke.setdefault(peer, {})[field] = _coerce_invoke(field, value)
+        _invoke_block(data).setdefault(peer, {})[field] = _coerce_invoke(field, value)
         return []
     if len(parts) == 2:
         prefix, field = parts
@@ -833,19 +842,33 @@ def _edit_config(apply) -> int:
         print(str(e), file=sys.stderr)
         return 1
 
-    # Validate a copy beside the live file, then replace the live file in one step: a
-    # reader never sees a half-written or an invalid config.
-    proposed = json.dumps(data, indent=2) + "\n"
-    draft = target.with_name(f".{target.name}.draft")
+    # Validate the exact data, then replace the live file in one step, and only if
+    # nobody changed it since it was read: a reader never sees a half-written or an
+    # invalid config, and two editors never lose each other's edit silently.
     try:
-        atomic_write(draft, proposed)
-        load_config_from(draft)
+        validate_config(data, target)
     except ConfigError as e:
-        print(f"Rejected: that change made the config invalid ({e}). Restored.", file=sys.stderr)
+        print(
+            f"Rejected: that change made the config invalid ({e}). The config is unchanged.",
+            file=sys.stderr,
+        )
         return 1
-    finally:
-        draft.unlink(missing_ok=True)
-    atomic_write(target, proposed, mode=target.stat().st_mode & 0o777, follow_symlinks=True)
+    try:
+        atomic_write(
+            target,
+            json.dumps(data, indent=2) + "\n",
+            mode=target.stat().st_mode & 0o777,
+            follow_symlinks=True,
+            check_unchanged=True,
+            expected=original.encode("utf-8"),
+        )
+    except ConcurrentChangeError:
+        print(
+            f"{target} changed while this edit was being made. The config is unchanged by "
+            "this command; run it again.",
+            file=sys.stderr,
+        )
+        return 1
     get_config.cache_clear()  # so later reads in this process see the change
     print(message)
     return 0

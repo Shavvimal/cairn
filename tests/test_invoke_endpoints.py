@@ -11,17 +11,20 @@ server; nothing touches the network.
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import socket
 import subprocess
 import sys
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
-from cairn import config, endpoints
+from cairn import config, endpoints, invoke
 from cairn.config import INVOKE_PEERS, ConfigError, EndpointSpec
-from cairn.exchange import native_resume_argv
+from cairn.exchange import ThreadState
 from cairn.harnesses import (
     ENDPOINT_KEY_ENV,
     EndpointRouter,
@@ -32,6 +35,7 @@ from cairn.harnesses import (
 from cairn.harnesses.pi import ENDPOINT_ENV, ENDPOINT_EXTENSION, PI_API_NAMES
 from cairn.invoke import ENDPOINT_VARS_ENV, Replay, replay_file
 from cairn.registry import HARNESS_BY_NAME, HARNESSES, HOOK_NAMES, WIRE_APIS
+from cairn.resume import native_resume_argv
 from tests.test_invoke import FIXTURES, InvokeFixture
 from tests.test_shared_store import StoreFixture
 
@@ -176,6 +180,11 @@ class TestEndpointConfig(StoreFixture):
             "env name '1X' is invalid": {**good, "env": {"1X": "1"}},
             r"env\.X must be a string": {**good, "env": {"X": 1}},
             "env may not set CAIRN_INVOKE_DEPTH": {**good, "env": {"CAIRN_INVOKE_DEPTH": "0"}},
+            "env may not set PATH": {**good, "env": {"PATH": "/tmp/bin"}},
+            "api_key_env may not name CAIRN_ENDPOINT_KEY": {
+                **good,
+                "api_key_env": "CAIRN_ENDPOINT_KEY",
+            },
             "must be plain ASCII with no space": {"apis": {"openai-chat": "http://bad host/v1"}},
             r"apis\.openai-chat must be a non-empty string with no control": {
                 "apis": {"openai-chat": "http://h/v1\x00"}
@@ -263,10 +272,13 @@ class TestCompatibility(unittest.TestCase):
         )
         keyed = spec(api_key_env="ORCHARD_KEY")
         self.assertEqual(
-            endpoints.target_for("claude", keyed, "m", {"ORCHARD_KEY": "sekret"}).key, "sekret"
+            endpoints.target_for("claude", keyed, "m", {"ORCHARD_KEY": "sekret-key-01"}).key,
+            "sekret-key-01",
         )
         with self.assertRaisesRegex(ValueError, "the variable ORCHARD_KEY is not set"):
             endpoints.target_for("claude", keyed, "m", {"ORCHARD_KEY": ""})
+        with self.assertRaisesRegex(ValueError, "shorter than 8 characters"):
+            endpoints.target_for("claude", keyed, "m", {"ORCHARD_KEY": "sekret"})
         with self.assertRaisesRegex(ValueError, "antigravity cannot run on a model endpoint"):
             endpoints.target_for("antigravity", spec(), "m", {})
 
@@ -322,6 +334,24 @@ class TestHarnessRowsAndRouters(unittest.TestCase):
         self.assertEqual(HOOK_NAMES, ("claude", "codex", "antigravity"))
         with self.assertRaisesRegex(ValueError, "pi sends cairn no session event"):
             get_harness("pi").decode({})
+
+    def test_every_peer_has_a_policy_and_a_subcommand_from_its_row(self):
+        """A harness is a registry row and an adapter: its policy and its subcommand
+        follow from the row. A row named like a management command would clash."""
+        defaults = config.InvokePolicy()
+        choices = next(
+            action.choices
+            for action in invoke.build_parser()._actions
+            if isinstance(action.choices, dict)
+        )
+        for harness in HARNESSES:
+            with self.subTest(harness.name):
+                self.assertIsInstance(defaults.for_peer(harness.name), config.PeerPolicy)
+                self.assertIn(harness.name, choices)
+        management = set(choices) - {harness.name for harness in HARNESSES}
+        self.assertEqual(
+            management, {"status", "tail", "wait", "cancel", "publish", "list-models", "endpoints"}
+        )
 
 
 class TestProbe(unittest.TestCase):
@@ -397,6 +427,27 @@ class TestProbe(unittest.TestCase):
         url = closed_url()
         problem = endpoints.probe(url, timeout_s=1.0) or ""
         self.assertTrue(problem.startswith(f"no answer at {url} ("), problem)
+
+    def test_an_ipv6_url_with_no_port_is_a_problem_at_worst_never_a_crash(self):
+        """With no port, http.client reads the last group of a bare IPv6 address as the
+        port. The probe gives the default port, and keeps every failure inside."""
+        for url in ("http://[::1]/v1", "https://[2001:db8::abcd]/v1"):
+            with self.subTest(url):
+                problem = endpoints.probe(url, timeout_s=0.5)
+                self.assertTrue(problem is None or problem.startswith(f"no answer at {url} ("))
+
+    def test_an_ipv6_loopback_server_answers(self):
+        class _V6(http.server.ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        try:
+            server = _V6(("::1", 0), _Answering)
+        except OSError:
+            self.skipTest("no IPv6 loopback on this machine")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertIsNone(endpoints.probe(f"http://[::1]:{server.server_address[1]}/v1"))
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +527,7 @@ class TestRoutes(unittest.TestCase):
                 self.assertEqual(argv[argv.index("-m") + 1], "orchard-1")
 
     def test_pi_gets_the_extension_and_the_endpoint_as_data(self):
-        route = router("pi").endpoint_route(target("openai-chat", context_tokens=4096))
+        route = router("pi").endpoint_route(target("openai-chat", context_tokens=20000))
         self.assertEqual(
             route.argv,
             (
@@ -498,10 +549,32 @@ class TestRoutes(unittest.TestCase):
                 "api": "openai-completions",
                 "apiKey": "$CAIRN_ENDPOINT_KEY",
                 "model": "orchard-1",
-                "contextWindow": 4096,
-                "maxTokens": 1024,  # a quarter of a small window, not the 8192 default
+                "contextWindow": 20000,
+                "maxTokens": 5000,  # a quarter of the window, below the 8192 default
             },
         )
+
+    def test_pi_refuses_a_window_it_cannot_use(self):
+        """Pi keeps 4096 tokens of a window free; a 4096-token window leaves one token
+        for the answer (seen on Pi 1.11.0), so the round is refused, not started."""
+        with self.assertRaisesRegex(ValueError, "context_tokens 4096 is too small for pi"):
+            router("pi").endpoint_route(target("openai-chat", context_tokens=4096))
+        self.assertIsNotNone(router("pi").endpoint_route(target(context_tokens=16384)))
+
+    def test_an_adapter_refuses_a_wire_api_outside_its_row(self):
+        """A row that names an API its adapter does not speak must not route in silence
+        (Codex would send the Responses API to a chat URL)."""
+        for harness in HARNESSES:
+            if not harness.endpoint_apis:
+                continue
+            for api in WIRE_APIS:
+                if api in harness.endpoint_apis:
+                    continue
+                with (
+                    self.subTest(harness.name, api=api),
+                    self.assertRaisesRegex(ValueError, f"{harness.name} speaks .*, not {api}"),
+                ):
+                    router(harness.name).endpoint_route(target(api))
 
     def test_pi_keeps_the_default_answer_limit_in_a_large_window(self):
         described = json.loads(router("pi").endpoint_route(target()).env[ENDPOINT_ENV])
@@ -696,6 +769,27 @@ class TestPiEvents(unittest.TestCase):
         (done,) = self.parse({"type": "agent_end", "messages": [{"role": "user", "content": "x"}]})
         self.assertEqual(done.error, "the run ended with no assistant message")
 
+    def test_a_new_run_withdraws_the_verdict_and_the_answer_of_the_run_before(self):
+        """Pi can start the work again after an agent_end. A stream that stops inside
+        the later run did not succeed, and an earlier answer is not this round's."""
+        ok = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "draft"}],
+            "stopReason": "stop",
+        }
+        replay = Replay()
+        for record in (
+            {"type": "agent_start"},
+            {"type": "message_end", "message": ok},
+            {"type": "agent_end", "messages": [ok]},
+        ):
+            replay.feed(self.parse(record))
+        assert replay.done is not None
+        self.assertEqual((replay.done.status, replay.last_message), ("succeeded", "draft"))
+        replay.feed(self.parse({"type": "agent_start"}))
+        self.assertIsNone(replay.done)
+        self.assertIsNone(replay.last_message)
+
     def test_an_aborted_stream_fails_and_a_settled_one_adds_nothing(self):
         (done,) = self.parse({"type": "agent_settled", "aborted": True})
         self.assertEqual((done.status, done.error), ("failed", "the run was aborted"))
@@ -785,7 +879,7 @@ class TestEndpointRounds(InvokeFixture):
                     "apis": every,
                     "model": "orchard",
                     "models": {"orchard": "orchard-1:cloud"},
-                    "context_tokens": 4096,
+                    "context_tokens": 32768,
                     "env": {"ORCHARD_FLAG": "on"},
                 },
                 "keyed": {"apis": every, "model": "orchard-1", "api_key_env": "ORCHARD_KEY"},
@@ -828,7 +922,8 @@ class TestEndpointRounds(InvokeFixture):
         self.assertEqual(data["status"], "succeeded")
         self.assertEqual(data["model"], "orchard-1:cloud")  # the short name, resolved
         self.assertEqual(
-            data["endpoint"], {"name": "local", "api": "anthropic-messages", "url": self.url}
+            data["endpoint"],
+            {"name": "local", "api": "anthropic-messages", "url": self.url, "key_env": None},
         )
         (call,) = self.stub_calls()
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "orchard-1:cloud")
@@ -837,7 +932,7 @@ class TestEndpointRounds(InvokeFixture):
         self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "local")
         self.assertEqual(env[ENDPOINT_KEY_ENV], "local")
         self.assertEqual(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "orchard-1:cloud")
-        self.assertEqual(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "4096")
+        self.assertEqual(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "32768")
         self.assertEqual(env["ORCHARD_FLAG"], "on")  # the endpoint's own env
         state = self.thread_state("claude", data["thread_id"])
         self.assertEqual(state["endpoint"], "local")
@@ -862,11 +957,11 @@ class TestEndpointRounds(InvokeFixture):
         nested round is on the peer's own service, so it must not inherit the route."""
         first, _ = self.run_peer("claude", "--endpoint", "local")
         self.assertEqual(first.returncode, 0, first.stderr)
+        parent = self.stub_calls()[0]["env"]
         inherited = {
             name: value
-            for name, value in self.stub_calls()[0]["env"].items()
-            if name in self.stub_calls()[0]["env"][ENDPOINT_VARS_ENV].split(",")
-            or name == ENDPOINT_VARS_ENV
+            for name, value in parent.items()
+            if name in parent[ENDPOINT_VARS_ENV].split(",") or name == ENDPOINT_VARS_ENV
         }
         self.assertIn("ANTHROPIC_BASE_URL", inherited)
         self.assertIn(ENDPOINT_KEY_ENV, inherited)
@@ -877,6 +972,17 @@ class TestEndpointRounds(InvokeFixture):
         child = self.stub_calls()[1]["env"]
         for name in inherited:
             self.assertNotIn(name, child)
+        # The base URL was the caller's route, not the user's own: no warning about it.
+        self.assertEqual([w for w in data["warnings"] if "ANTHROPIC_BASE_URL" in w], [])
+
+    def test_a_nested_endpoint_round_does_not_take_its_callers_key(self):
+        """Endpoint B names as its key variable one that the caller's round on endpoint A
+        set. The nested round must not send A's key to B's server."""
+        inherited = {"ORCHARD_KEY": "key-of-endpoint-a-0123", ENDPOINT_VARS_ENV: "ORCHARD_KEY"}
+        result, data = self.run_peer("claude", "--endpoint", "keyed", env=inherited)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("the variable ORCHARD_KEY is not set", data["error"])
+        self.assertEqual(self.stub_calls(), [])
 
     def test_a_base_url_of_the_shell_is_kept_and_named_in_a_warning(self):
         """A user's own gateway is theirs to set; the round says that its record cannot
@@ -914,13 +1020,17 @@ class TestEndpointRounds(InvokeFixture):
         result, data = self.run_peer("claude", "--endpoint", "keyed")
         self.assertEqual(result.returncode, 2)
         self.assertIn("the variable ORCHARD_KEY is not set", data["error"])
+        short, data = self.run_peer("claude", "--endpoint", "keyed", env={"ORCHARD_KEY": "abc"})
+        self.assertEqual(short.returncode, 2)
+        self.assertIn("the key in ORCHARD_KEY is shorter than 8 characters", data["error"])
         self.assertEqual(self.stub_calls(), [])
 
     def test_codex_runs_on_the_endpoint_without_its_model_catalogue(self):
         result, data = self.run_peer("codex", "--endpoint", "local")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            data["endpoint"], {"name": "local", "api": "openai-responses", "url": f"{self.url}/v1"}
+            data["endpoint"],
+            {"name": "local", "api": "openai-responses", "url": f"{self.url}/v1", "key_env": None},
         )
         (call,) = self.stub_calls()
         argv = call["argv"]
@@ -1128,18 +1238,65 @@ class TestEndpointRounds(InvokeFixture):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(data["last_message"], "401: bad key <endpoint key>")
+        self.assertEqual(data["endpoint"]["key_env"], "ORCHARD_KEY")
         self.assertNotIn(key, result.stdout + result.stderr)
         run_dir = self.root / "data/logs/invoke/claude" / data["thread_id"]
         for name in ("thread.json", "result-01.json", "answer-01.md"):
             with self.subTest(name):
                 self.assertNotIn(key, (run_dir / name).read_text())
         self.assertIn(key, (run_dir / "events-01.jsonl").read_text())  # the peer's own output
+        self.assertEqual((run_dir / "events-01.jsonl").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((run_dir / "stderr-01.log").stat().st_mode & 0o777, 0o600)
         # A later reader redacts too, when its own shell holds the key variable.
         status, _ = self.invoke(
             "status", data["thread_id"], "--json", check_json=False, env={"ORCHARD_KEY": key}
         )
         self.assertNotIn(key, status.stdout)
         self.assertIn("401: bad key <endpoint key>", status.stdout)
+
+    def test_a_key_in_the_answer_file_of_codex_is_redacted(self):
+        """Codex writes its answer to a file itself; that file is the published answer."""
+        key = "sekret-key-0123456789"
+        result, data = self.run_peer(
+            "codex",
+            "--endpoint",
+            "keyed",
+            env={"ORCHARD_KEY": key, "STUB_ANSWER": f"the key is {key}"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(data["last_message"], "the key is <endpoint key>")
+        run_dir = self.root / "data/logs/invoke/codex" / data["thread_id"]
+        for name in ("thread.json", "result-01.json", "answer-01.md"):
+            with self.subTest(name):
+                self.assertNotIn(key, (run_dir / name).read_text())
+
+    def test_a_key_in_stderr_is_redacted_in_the_error(self):
+        key = "sekret-key-0123456789"
+        result, data = self.run_peer(
+            "pi",
+            "--endpoint",
+            "keyed",
+            env={"ORCHARD_KEY": key, "STUB_MODE": "crash", "STUB_STDERR": f"401 bad key {key}"},
+        )
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(data["error"], "401 bad key <endpoint key>")
+        self.assertNotIn(key, result.stdout + result.stderr)
+
+    def test_a_key_with_a_quote_is_redacted_and_the_stream_still_parses(self):
+        """The parsed text is redacted, not the raw JSON line: JSON writes a quote with
+        an escape, and a key that equals a field value must not change the protocol."""
+        for key in ('quo"ted-key-0123456789', "assistant"):
+            with self.subTest(key):
+                self.stub_log.unlink(missing_ok=True)
+                result, data = self.run_peer(
+                    "pi",
+                    "--endpoint",
+                    "keyed",
+                    env={"ORCHARD_KEY": key, "STUB_ANSWER": f"saw {key}"},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(data["status"], "succeeded")
+                self.assertEqual(data["last_message"], "saw <endpoint key>")
 
     def test_the_resume_command_of_an_endpoint_thread_is_the_cairn_one(self):
         _, on_endpoint = self.run_peer("claude", "--endpoint", "local")
@@ -1169,6 +1326,75 @@ class TestEndpointRounds(InvokeFixture):
             native_resume_argv(cfg, "claude", "no-such-session", True),
             ["claude", "--resume", "no-such-session", "--fork-session"],
         )
+
+    def test_a_thread_record_that_cannot_be_read_refuses_the_native_resume(self):
+        """Not knowing the service is not the same as the peer's own service."""
+        _, on_endpoint = self.run_peer("claude", "--endpoint", "local")
+        record = self.root / "data/logs/invoke/claude" / on_endpoint["thread_id"] / "thread.json"
+        cfg = config.load_config_from(self.config)
+        record.write_text("{ not json")
+        with self.assertRaisesRegex(ValueError, "unreadable"):
+            native_resume_argv(cfg, "claude", on_endpoint["thread_id"], False)
+        # A record whose top-level endpoint is gone still knows where its round ran.
+        state = {
+            "peer": "claude",
+            "cwd": self.cwd,
+            "profile": "review",
+            "thread_id": on_endpoint["thread_id"],
+            "rounds": [{"round": 1, "endpoint": {"name": "local", "url": self.url}}],
+        }
+        record.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, "ran on the model endpoint 'local'"):
+            native_resume_argv(cfg, "claude", on_endpoint["thread_id"], False)
+        refused, data = self.invoke(
+            "claude", "--json", "--resume", on_endpoint["thread_id"], "--prompt", "x"
+        )
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("names no endpoint, but its last round ran on 'local'", data["error"])
+
+    def test_a_round_that_another_round_overtook_is_refused(self):
+        """The checks run before the thread lock. A round that finished in between
+        changes what they were made against, so this round does not start."""
+        _, first = self.run_peer("claude", "--endpoint", "local")
+        acquire = invoke.ThreadLock.acquire
+
+        def overtaken(lock, run_dir):
+            state = ThreadState.load(run_dir / "thread.json")
+            state.rounds.append({**state.rounds[-1], "round": 2})
+            state.save()
+            return acquire(lock, run_dir)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.object(invoke.ThreadLock, "acquire", overtaken),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            code = invoke.main(
+                ["claude", "--json", "--no-index", "--resume", first["thread_id"], "--prompt", "x"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("got another round while this one was starting", err.getvalue())
+        self.assertEqual(len(self.stub_calls()), 1)
+
+    def test_an_effort_the_cli_does_not_take_is_refused_on_an_endpoint(self):
+        for peer in ("pi", "claude"):
+            with self.subTest(peer):
+                result, data = self.run_peer(peer, "--endpoint", "local", "--effort", "ultra")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"effort 'ultra' is not a value {peer} takes", data["error"])
+        self.assertEqual(self.stub_calls(), [])
+        # Codex takes any effort string; the endpoint's model decides.
+        codex, _ = self.run_peer("codex", "--endpoint", "local", "--effort", "ultra")
+        self.assertEqual(codex.returncode, 0, codex.stderr)
+
+    def test_a_second_pi_run_withdraws_the_answer_of_the_first(self):
+        """Pi answered "draft", started the work again and ended with an empty answer.
+        The draft is not the answer of the round."""
+        result, data = self.run_peer("pi", "--endpoint", "local", env={"STUB_MODE": "second"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(data["last_message"])
+        self.assertIn("empty answer: the peer ended without a final message", data["warnings"])
 
     def test_a_pi_round_with_no_caller_says_that_it_leaves_no_document(self):
         result, data = self.run_peer("pi", "--endpoint", "local")
@@ -1235,8 +1461,8 @@ class TestEndpointRounds(InvokeFixture):
         self.assertEqual(raised.returncode, 0, raised.stderr)
 
     def test_below_full_a_round_takes_nothing_native(self):
-        """A native flag, a config profile's own args and --extra can each widen what
-        the peer may do, and the cap cannot read them."""
+        """A native flag and a config profile's own args can each widen what the peer
+        may do, and the cap cannot read them."""
         self.write_config(
             endpoints=json.loads(self.config.read_text())["invoke"]["endpoints"],
             claude={
@@ -1252,7 +1478,6 @@ class TestEndpointRounds(InvokeFixture):
                 "--profile",
                 "shell",
             ),
-            "--extra passes native flags": ("--extra", "--allowedTools", "Bash"),
         }
         for message, flags in cases.items():
             with self.subTest(message):
@@ -1269,6 +1494,22 @@ class TestEndpointRounds(InvokeFixture):
             with self.subTest(open=flags):
                 result, _ = self.run_peer("claude", "--endpoint", "open", *flags)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_extra_is_never_taken_on_an_endpoint(self):
+        """Raw native flags can name another provider or model, so the round would run
+        elsewhere than its record says. No cap gives that right."""
+        for endpoint in ("local", "open"):
+            for peer, flags in (
+                ("pi", ("--provider", "other", "--model", "other/model")),
+                ("claude", ("--allowedTools", "Bash")),
+            ):
+                with self.subTest(endpoint, peer=peer):
+                    result, data = self.run_peer(peer, "--endpoint", endpoint, "--extra", *flags)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--extra is not taken on an endpoint", data["error"])
+        self.assertEqual(self.stub_calls(), [])
+        own, _ = self.run_peer("claude", "--extra", "--add-dir", self.cwd)
+        self.assertEqual(own.returncode, 0, own.stderr)
 
     def test_an_env_entry_that_fights_the_route_or_the_engine_is_refused(self):
         result, data = self.run_peer("claude", "--endpoint", "clash")
@@ -1426,6 +1667,42 @@ class TestEndpointCommands(StoreFixture):
         )
         self.assertEqual(made.returncode, 0, made.stderr)
         self.assertEqual(list(self.shown()), ["ollama"])
+
+    def test_a_null_block_is_filled_in_by_an_edit(self):
+        data = json.loads(self.config.read_text())
+        data["invoke"] = None
+        self.config.write_text(json.dumps(data))
+        peer = self.cairn("config", "set", "invoke.pi.model", "sonnet")
+        self.assertEqual(peer.returncode, 0, peer.stderr)
+        data = json.loads(self.config.read_text())
+        data["invoke"]["endpoints"] = {
+            "ollama": {"apis": {"openai-chat": "http://h/v1"}, "models": None}
+        }
+        self.config.write_text(json.dumps(data))
+        named = self.cairn(
+            "config", "set", "invoke.endpoints.ollama.models.kimi", "kimi-k2.7-code:cloud"
+        )
+        self.assertEqual(named.returncode, 0, named.stderr)
+        self.assertEqual(self.shown()["ollama"]["models"], {"kimi": "kimi-k2.7-code:cloud"})
+
+    def test_an_edit_does_not_overwrite_a_change_made_meanwhile(self):
+        """Two editors read the same file. The second to write must not drop the first
+        one's edit in silence."""
+        from cairn import admin
+
+        def apply(data: dict) -> str:
+            other = json.loads(self.config.read_text())
+            other["qmd_binary"] = "/somebody/else"
+            self.config.write_text(json.dumps(other))
+            data["qmd_binary"] = "/mine"
+            return "set"
+
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = admin._edit_config(apply)
+        self.assertEqual(code, 1)
+        self.assertIn("changed while this edit was being made", err.getvalue())
+        self.assertEqual(json.loads(self.config.read_text())["qmd_binary"], "/somebody/else")
 
     def test_an_edit_never_leaves_the_config_file_in_effect(self):
         """With $CAIRN_CONFIG set, an edit goes to that file or nowhere. A file that does

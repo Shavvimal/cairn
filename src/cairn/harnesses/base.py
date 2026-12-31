@@ -144,15 +144,20 @@ class EndpointRouter(Protocol):
     ``redirect_env`` names the variables that send the CLI to another server when the
     shell sets them (``ANTHROPIC_BASE_URL`` for Claude Code). The runner warns when a
     round on the peer's own service starts with one of them set, because that round
-    runs elsewhere while its record says it did not.
+    runs elsewhere while its record says it did not. ``efforts`` holds the effort
+    values the CLI itself takes, whatever the model; empty means the CLI takes any
+    value and the model decides.
     """
 
     redirect_env: tuple[str, ...]
+    efforts: tuple[str, ...]
 
     def endpoint_route(self, target: EndpointTarget) -> EndpointRoute:
         """The route to ``target``. The runner puts ``target.key`` in the peer's
         environment as :data:`ENDPOINT_KEY_ENV`, so a route names that variable and
-        never holds the key in its argv. The adapter's own ``exec_argv`` must put
+        never holds the key in its argv. Raises ``ValueError`` for a target it cannot
+        route: a wire API outside its registry row, a context window its CLI cannot
+        use. The adapter's own ``exec_argv`` must put
         ``InvokeRequest.route_argv`` in every argv it builds (fresh, resume, fork); a
         route may name the model, and ``exec_argv`` then leaves out its own model flag.
         """
