@@ -31,7 +31,7 @@ from typing import ClassVar
 from unittest import mock
 
 from cairn import endpoints
-from cairn.config import INVOKE_PEERS
+from cairn.config import INVOKE_PEERS, InvokePolicy, PeerPolicy, ProfileSpec
 from cairn.harnesses.pi import MIN_CONTEXT_TOKENS
 from cairn.matrix_tui import launcher
 from cairn.registry import WIRE_APIS
@@ -164,6 +164,7 @@ class TestDiscover(ServerFixture):
                     "openai-responses": f"{url}/v1",
                     "openai-chat": f"{url}/v1",
                 },
+                "absent": [],
                 "needs_key": False,
                 "key_refused": False,
                 "models": ["orchard-1", "orchard-2"],
@@ -398,6 +399,7 @@ class TestMatrix(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.addCleanup(server.server_close)
         self.down = closed_url()
+        self.policies = {}  # the peers with a policy of their own
         self.endpoints = {
             "up": spec(
                 "up",
@@ -412,7 +414,9 @@ class TestMatrix(unittest.TestCase):
         with mock.patch.object(
             endpoints.shutil, "which", lambda name: f"/bin/{name}" if name in found else None
         ):
-            return endpoints.matrix(self.endpoints, env or {}, check=check)
+            peers = {**InvokePolicy().peers, **self.policies}
+            policy = InvokePolicy(peers=peers, endpoints=self.endpoints)
+            return endpoints.matrix(policy, env or {}, check=check)
 
     def pair(self, view, harness, endpoint):
         return next(
@@ -519,6 +523,60 @@ class TestMatrix(unittest.TestCase):
             self.assertIn("is too small for pi", note)
             self.assertEqual(self.pair(view, "claude", "small")["state"], runnable)
             self.assertEqual(self.pair(view, "pi", "enough")["state"], runnable)
+
+    def test_an_env_that_the_route_sets_blocks_the_pairs_of_that_harness_alone(self):
+        apis = {"anthropic-messages": self.url, "openai-chat": f"{self.url}/v1"}
+        self.endpoints = {
+            "clash": spec("clash", apis, env={"ANTHROPIC_BASE_URL": "http://h", "FLAG": "on"}),
+            "engine": spec("engine", apis, env={"CLAUDE_CODE_SESSION_ID": "another"}),
+            "free": spec("free", apis, env={"FLAG": "on"}),
+        }
+        view = self.matrix()
+        blocked = {
+            (pair["harness"], pair["endpoint"]): pair["notes"]
+            for pair in view["pairs"]
+            if pair["state"] == endpoints.BLOCKED
+        }
+        text = (
+            "invoke.endpoints.{}.env sets {}, which cairn or the {} route to an endpoint sets "
+            "itself; remove it from env"
+        )
+        # The route of claude sets the first; the engine owns the second for every peer.
+        self.assertEqual(
+            blocked,
+            {
+                ("claude", "clash"): [text.format("clash", "ANTHROPIC_BASE_URL", "claude")],
+                ("claude", "engine"): [text.format("engine", "CLAUDE_CODE_SESSION_ID", "claude")],
+                ("pi", "engine"): [text.format("engine", "CLAUDE_CODE_SESSION_ID", "pi")],
+            },
+        )
+        for harness, endpoint in (("pi", "clash"), ("claude", "free"), ("pi", "free")):
+            self.assertEqual(self.pair(view, harness, endpoint)["state"], endpoints.READY)
+
+    def test_the_command_names_a_profile_when_the_endpoint_refuses_the_default_one(self):
+        shell = ProfileSpec(name="shell", base="edit", extra_args=("--allowedTools", "Bash"))
+        plain = ProfileSpec(name="plain", base="edit", extra_args=())
+        named = " --profile review"
+        for policy, cap, flag in (
+            (PeerPolicy(profile="full"), "edit", named),
+            (PeerPolicy(profile="full"), "full", ""),
+            (PeerPolicy(profile="edit"), "review", named),
+            (PeerPolicy(profile="edit"), "edit", ""),
+            (PeerPolicy(profile="shell", profiles={"shell": shell}), "edit", named),
+            (PeerPolicy(profile="shell", profiles={"shell": shell}), "full", ""),
+            (PeerPolicy(profile="plain", profiles={"plain": plain}), "edit", ""),
+        ):
+            with self.subTest(profile=policy.profile, cap=cap):
+                self.policies = {"claude": policy}
+                self.endpoints = {
+                    "up": spec("up", {"anthropic-messages": self.url}, max_profile=cap)
+                }
+                pair = self.pair(self.matrix(), "claude", "up")
+                self.assertEqual((pair["state"], pair["notes"]), (endpoints.READY, []))
+                self.assertEqual(
+                    pair["command"],
+                    f"cairn invoke claude --endpoint up --model MODEL{flag} --prompt TEXT",
+                )
 
     def test_a_pair_is_judged_on_its_own_url_when_one_server_of_an_endpoint_is_off(self):
         self.endpoints = {
@@ -747,6 +805,29 @@ class TestDiscoverCommand(CommandFixture):
         self.assertEqual(entry["apis"], {"anthropic-messages": url, "openai-chat": f"{url}/v1"})
         text = self.cairn("invoke", "discover", url, "--name", "orchard")
         self.assertIn("nothing to change", text.stdout)
+
+    def test_an_api_whose_route_gave_no_clear_answer_is_kept_not_removed(self):
+        # A rate limit on one route says nothing about it: a slow or busy server must not
+        # cost an endpoint a working API. Only "no such route" (404, 405) removes one.
+        url, _ = self.serve({**ALL_ROUTES, ("POST", RESPONSES): (429, b"")})
+        apis = {
+            "anthropic-messages": url,
+            "openai-chat": f"{url}/v1",
+            "openai-responses": f"{url}/v1",
+        }
+        self.set_endpoints(orchard={"apis": apis})
+        found = self.cairn("invoke", "discover", url, "--name", "orchard", "--json")
+        data = json.loads(found.stdout)
+        self.assertEqual((data["commands"], data["absent"]), ([], []))
+        self.assertNotIn("openai-responses", data["apis"])
+        text = self.cairn("invoke", "discover", url, "--name", "orchard")
+        self.assertIn(
+            "  kept                openai-responses: its route gave no clear answer; "
+            "run this again\n",
+            text.stdout,
+        )
+        self.assertNotIn("unset", text.stdout)
+        self.assertEqual(self.shown_endpoints()["orchard"]["apis"], apis)
 
     def test_the_text_form_lists_the_apis_the_models_and_the_command(self):
         url, _ = self.serve({**ALL_ROUTES, ("POST", RESPONSES): (404, b"")})

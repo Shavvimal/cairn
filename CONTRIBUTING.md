@@ -239,7 +239,9 @@ for a new provider and a new harness:
   `InvokeRequest.route_argv` in every argv: fresh, resume and fork.
 - The runner tests no peer name for an endpoint. What a round may not do on an endpoint
   (the profile cap, the thread's server, the environment) is checked once, in the runner,
-  for every harness.
+  for every harness. The profile rule (`profile_refusal`) and the environment rule
+  (`env_refusal`) are functions of `src/cairn/endpoints.py`, because the matrix asks them
+  too. The variables that cairn itself owns are in `src/cairn/peer_env.py`.
 - An adapter never holds the endpoint key. `Redactor` in `src/cairn/endpoints.py` takes
   the key out of each stream line before `parse_event` reads it, calls the adapter once
   for each line, and withholds the text in a process that does not hold the round's key. Every text of a peer that becomes a
@@ -250,7 +252,9 @@ for a new provider and a new harness:
 Two listings read the same join and must not restate it: `matrix` (every harness against
 every endpoint, `cairn invoke matrix`) and `discover` (what a server that is in no config
 serves, `cairn invoke discover`). `matrix` calls `target_for` and the adapter's
-`endpoint_route`, so a limit that an adapter raises there shows as a note of the pair.
+`endpoint_route`, so a limit that an adapter raises there shows as a note of the pair, and
+then `env_refusal`. It calls `profile_refusal` for the default profile of the peer, and
+puts `--profile review` in the command when the endpoint refuses that profile.
 `discover` reads its key with `endpoint_key`, as `target_for` does, and passes what the
 server sent through `Redactor.text`: add no key rule to either listing. A new wire API
 also gets its route in `API_ROUTES` of `src/cairn/endpoints.py`; `TestDiscover` in

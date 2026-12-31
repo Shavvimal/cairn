@@ -72,7 +72,7 @@ the llama.cpp repository, read 2026-12-31.
 | Key | none, unless the server was started with `--api-key`. cairn takes a key of 8 characters or more only, with no white space |
 | Models | one model named at start, or several in router mode (`--models-dir`), where each request names its model |
 | Model list | `models` of `cairn invoke discover` (`GET /v1/models`) |
-| Context | `-c` (`--ctx-size`) at start. Pass it: with no `-c`, the server fits the context to the memory of the device (`--fit`, on by default, down to 4096), which can be far below the model's size and below what a harness accepts (Pi refuses under 16,384). `GET /props` and `GET /slots` report `n_ctx`, the window of one slot |
+| Context | `-c` (`--ctx-size`) at start. Pass it: with no `-c`, the server fits the context to the memory of the device (`--fit`, on by default, down to 4096), which can be far below the model's size and below what a harness accepts (Pi refuses under 16,384). `GET /props` and `GET /slots` report `n_ctx`, the window of one slot. With an explicit `--parallel N` the context is split between the slots, so read `n_ctx` and do not assume the `-c` value |
 | Tools | Tool calls need the Jinja chat template, which is on by default (`--jinja`). Some models need `--chat-template-file` for a template that knows tools |
 
 ## LM Studio

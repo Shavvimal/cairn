@@ -372,14 +372,20 @@ A pair has one of four states:
 |---|---|
 | `ready` | Nothing known stops a round. |
 | `unchecked` | The pair can run. The server was not asked. |
-| `blocked` | The pair can run once its notes are dealt with: the CLI is not on PATH, the key variable is not set, the round would refuse the key or the context window, or no server answers. |
+| `blocked` | The pair can run once its notes are dealt with: the CLI is not on PATH, the key variable is not set, the round would refuse the key, the context window or the endpoint's `env`, or no server answers. |
 | `refused` | The two share no wire API. The note is the text a round would be refused with. |
 
-A refusal of the key (rule 2) or of the context window (rule 7) is not restated: the
-matrix resolves the target and asks the adapter for its route, as a round does, and the
+A refusal of the key (rule 2), of the context window (rule 7) or of an `env` that sets a
+variable of the route or of cairn (rule 6) is not restated: the matrix resolves the
+target, asks the adapter for its route and calls `env_refusal`, as a round does, and the
 note is the text of the refusal. The key variables are read from the cleaned environment
-of rule 6. The matrix does not read the profile: a default profile of a peer above
-`max_profile` still refuses a round of a `ready` pair.
+of rule 6.
+
+The profile (rule 3) blocks no pair, because another profile always runs. The matrix asks
+`profile_refusal`, as a round does, about the default profile of the peer. If the endpoint
+refuses it (it is above `max_profile`, or it is a config profile with arguments of its own
+below `full`), the command holds `--profile review`. If the endpoint takes it, the command names no
+profile.
 
 The servers are asked at once, each URL one time, so five servers that are off cost one
 timeout of 3 seconds.
@@ -451,7 +457,9 @@ to a route that cannot exist (the control):
   shares. It is read up to 1 MB and within the time limit of one request. A character
   of an id that is not printable is replaced.
 - `--name` must be a valid endpoint name. For an endpoint that exists, the printed
-  lines set only the addresses that differ and `unset` an API the server does not have.
+  lines set only the addresses that differ, and `unset` an API only when the server said
+  that its route is not there (404 or 405, listed as `absent`). An API whose route gave
+  no clear answer (a timeout, a rate limit) is kept.
 
 ### 10.4 Evidence (2026-12-31, macOS)
 
@@ -461,7 +469,7 @@ to a route that cannot exist (the control):
 | `cairn invoke matrix` with four endpoints (two up, one off, one with an unset key variable) | `ready`, `blocked` and `refused` pairs, each with its notes. |
 | `cairn invoke matrix --tui` in a pseudo-terminal, 100 x 30 | The first run installed 3.1 MB (`tui`, `scriptc`). The screen drew, the keys moved the selection, the help opened, `q` ended it with exit 0. |
 | The app's own tests | 58 tests on Node.js 24.22.3, and a type check with TypeScript 7.1.2. |
-| A local model: `qwen4:latest` (36 GB, `tools` in its capabilities), set up by the steps of the `setup-endpoint` skill as endpoint `ollama-local`, context 262144 as `ollama ps` reported it | One round each with a prompt that needs a file read. Pi on `openai-chat`: succeeded, 129 s. Claude Code on `anthropic-messages`: succeeded, 71 s. Codex on `openai-responses`: succeeded, 47 s. Each answer held the heading of the file. |
+| A local model: `qwen4:latest` (36 GB, `tools` in its capabilities), set up by the steps of the `setup-endpoint` skill as endpoint `ollama-local`, context 262144 as `ollama ps` reported it | One round each with a prompt that needs a file read, run twice: once when the model was first loaded, and once at the last commit of this change. Pi on `openai-chat`: succeeded, 129 s, then 10 s. Claude Code on `anthropic-messages`: succeeded, 71 s, then 20 s. Codex on `openai-responses`: succeeded, 47 s, then 31 s. Each answer held the heading of the file. |
 
 Not checked: the UI in each terminal program by a person, a server that needs a key,
 and a llama.cpp, LM Studio or vLLM server. This closes the "local model" gap of

@@ -65,8 +65,10 @@ cairn invoke endpoints --json
 cairn invoke discover http://localhost:11434 --name ollama --json
 ```
 
-In Codex, run these and every later `cairn invoke` command with escalated permissions:
-its sandbox blocks the network, and a server that runs then reads as unreachable.
+In Codex, run three groups of commands with escalated permissions: each `cairn invoke`
+command and each `ollama` command, because its sandbox blocks the network and a server
+that runs then reads as unreachable, and each `cairn config set` or `unset`, because the
+config is outside the workspace.
 
 The first command shows whether an endpoint of that name exists, with its `model`,
 `models`, `context_tokens` and `hint`. Keep that: steps 3 to 5 must not replace a value
@@ -90,8 +92,10 @@ The answer of `discover` has:
   mean that nothing runs: Ollama lists local models only, and a cloud model still answers.
 - `problems`: each API that was not proved and a missing model list, with the reason.
 - `commands`: the `cairn config` lines that write the entry. Use them as they are. For
-  an endpoint that exists they change only what differs, and they `unset` an API that
-  the server at this address no longer has.
+  an endpoint that exists they change only what differs. They `unset` an API only when
+  the server said that its route is not there (a 404 or a 405). An API whose route gave
+  no clear answer (a timeout, a rate limit, a gateway error) is kept, and `problems`
+  names it: run `discover` again before you decide about it.
 
 What each outcome means:
 
@@ -102,6 +106,7 @@ What each outcome means:
 | Exit 2, "asks for a key before it shows its routes" | Ask for the name of the environment variable that holds the key, and run again with `--key-env VARIABLE`. Never ask for the key itself and never write it anywhere. |
 | Exit 2, "is shorter than 8 characters" | cairn takes no key that short, here or in a round. If the server needs no key, run again without `--key-env`. Otherwise the user sets a longer key on their server and in the variable. |
 | Exit 2, "holds white space or a control character" | The value of the variable is not the key alone: a line end from a file is the usual cause. cairn takes no such key, here or in a round. Ask the user to set the variable again without it. |
+| Exit 2, "the variable VARIABLE is not set" | The key is not in the environment of this session. The user sets the variable in the shell that starts the agent, then starts the session again: an export in another terminal does not reach a session that already runs. Never ask for the key. |
 | Exit 2, "refused the key in VARIABLE" | The server did not take the key. Ask the user to check the key and the variable. Do not run it again unchanged. |
 | Exit 1, `INVOKE_ENDPOINT_NO_API` | Something answers, but not a model API. The address is wrong (a web page, a proxy, another port). The message lists what each route answered. Ask for the right address. |
 
@@ -143,7 +148,10 @@ then looks broken or dim. So check the window before the first round, not after.
    `ollama run MODEL "Reply with the one word: ready"`. With the prompt in the command
    it answers once and exits; without it, it opens a chat. Loading takes memory and can
    take a minute, and `ollama run` pulls a model that is missing, so run it only for a
-   model that step 3 found, and say first what it does. Then read the CONTEXT column:
+   local model that step 3 found, and say first what it does. Then read the CONTEXT
+   column. For an Ollama cloud model, skip this: it is not loaded here. Take its window
+   from the model's page of the Ollama library, or leave `context_tokens` unset and say
+   so in the report. Do not guess a number.
 
 ```bash
 ollama ps
@@ -156,7 +164,8 @@ ollama ps
    a harness can refuse it before a round starts (Pi does under 16,384), and the matrix
    then shows that pair as `blocked`.
 3. Tell the harnesses the window, so that none assumes a window of its own. Use the
-   number you read, not an example:
+   number you read, not an example. Like the lines of step 3, this one runs after the
+   entry exists (step 5 writes it first):
 
 ```bash
 cairn config set invoke.endpoints.ollama.context_tokens CONTEXT
@@ -193,7 +202,7 @@ reason on a line below the table, or `refused` (no shared wire API, which no set
 changes). Fix what blocks a pair, or report it. The user can look at the same data in a
 terminal UI with `cairn invoke matrix --tui`.
 
-Then one live round per `ready` harness. Two things first:
+Then one live round per `ready` harness. Three things first:
 
 - Name the model in each round with `--model`, the short name of step 3. Without it
   the round takes the endpoint's default, which can be another model than the one you
@@ -203,7 +212,7 @@ Then one live round per `ready` harness. Two things first:
   that service. Say so, and start the first round only after a yes.
 - The prompt must make the model use a tool, because a model can answer in words and
   still fail at tools. Give it a file of your own to read, so that the result does not
-  depend on the directory you are in. Make a directory with one file whose first line
+  depend on the directory you are in. Make a directory (`/tmp/cairn-endpoint-check`) with one file (`NOTE.md`) whose first line
   is a heading that you choose (`# Orchard 4127`), and pass the directory with `--cd`:
 
 ```bash
@@ -244,8 +253,9 @@ Run `cairn invoke matrix` first: it says which of these is wrong.
   start command. If it moved, run step 2 with the new address and the same `--name`,
   and apply its `commands`: they set each address that changed and `unset` each API
   that the server at the new address does not have.
-- `the variable ... is not set`: the key variable is missing in this shell. The user
-  exports it. Never ask for the key.
+- `the variable ... is not set`: the key variable is missing in the environment of this
+  session. The user sets it in the shell that starts the agent and starts the session
+  again. Never ask for the key.
 - `the key in ... is shorter than 8 characters` or `holds white space`: cairn refuses the
   round. See the row for it in step 2.
 - `context_tokens ... is too small for ...`: that harness cannot work in the window of the

@@ -89,13 +89,16 @@ from .config import (
 from .endpoints import (
     REFUSED,
     Redactor,
+    allowed_profiles,
     describe_all,
     discover,
     endpoint_key,
+    env_refusal,
     key_mark,
     matrix,
     mismatch,
     probe,
+    profile_refusal,
     resolve_model,
     target_for,
     wire_api,
@@ -135,8 +138,8 @@ from .harnesses.codex import resume_warnings, split_profile_args
 from .health import Health, classify, heartbeat, identity_alive, parse_iso, process_identity
 from .matrix_tui.launcher import TuiUnavailable
 from .matrix_tui.launcher import start as start_tui
-from .multiplexers import PEER_SCRUB_ENV
 from .mutations import invalid_owner_message, valid_owner
+from .peer_env import CALLER_ENV, DEPTH_ENV, ENDPOINT_VARS_ENV, engine_owned
 from .registry import BY_NAME, HARNESS_BY_NAME, HOST_NAMES
 from .sources.loader import load_source
 from .storage import atomic_write, lock_path, locked
@@ -179,33 +182,6 @@ KILL_GRACE_S = 10.0
 INDEX_LOCK_TIMEOUT_S = 60.0
 INDEX_RETRY_INTERVAL_S = 1.0
 STDERR_TAIL = 2000
-
-# Environment a peer must not inherit: the caller's identity hints and plugin roots
-# (D13), plus the Claude Code session/messaging variables that would make a nested
-# ``claude`` act as a child of the caller, plus the variables of the caller's
-# multiplexer pane, with which a peer would act on that pane as if it were its own.
-SCRUBBED_ENV = (
-    "CLAUDE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "CODEX_SESSION_ID",
-    "CAIRN_HARNESS",
-    "CLAUDE_PLUGIN_ROOT",
-    "PLUGIN_ROOT",
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    *PEER_SCRUB_ENV,
-)
-DEPTH_ENV = "CAIRN_INVOKE_DEPTH"
-CALLER_ENV = "CAIRN_INVOKE_CALLER"
-# The names of the variables an endpoint round set for its peer (the key, the route's,
-# the endpoint's own ``env``), comma-joined. A peer that starts another peer passes its
-# environment on; the nested round drops these, so it never runs on the endpoint of
-# its caller while its record says the peer's own service.
-ENDPOINT_VARS_ENV = "CAIRN_ENDPOINT_VARS"
 
 PUBLICATION_STEPS = ("exported", "caller_exported", "linked", "exchange_written", "indexed")
 _CALLER_REF = re.compile(rf"^({'|'.join(HOST_NAMES)}):\S+$")
@@ -1439,15 +1415,6 @@ def _open_private(path: Path) -> Any:
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab")
 
 
-def _engine_owned(name: str) -> bool:
-    """Whether the engine removes or sets the variable ``name`` for every peer."""
-    return (
-        name in SCRUBBED_ENV
-        or name.endswith("PLUGIN_ROOT")
-        or name in (DEPTH_ENV, CALLER_ENV, ENDPOINT_KEY_ENV, ENDPOINT_VARS_ENV)
-    )
-
-
 def scrubbed_env(depth: int, caller: str | None) -> dict[str, str]:
     """The environment a peer starts from: the caller's, without its identity hints and
     without what an endpoint round of the caller set (:data:`ENDPOINT_VARS_ENV`)."""
@@ -1455,7 +1422,7 @@ def scrubbed_env(depth: int, caller: str | None) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not _engine_owned(key) and key not in inherited
+        if not engine_owned(key) and key not in inherited
     }
     env[DEPTH_ENV] = str(depth + 1)
     env[CALLER_ENV] = caller or "unknown"
@@ -1613,38 +1580,18 @@ class Runner:
 
         ``--extra`` is refused on every endpoint round: raw native flags can name
         another provider, model or session, so the round would run elsewhere than its
-        record says, and no profile gives that right. A profile above ``max_profile``
-        is refused. Below ``full`` a round takes a built-in profile only: a native
-        permission flag and a config profile's own args can each widen what the peer
-        may do, and the cap cannot bound what it cannot read.
+        record says, and no profile gives that right. The rest is the profile rule
+        (:func:`cairn.endpoints.profile_refusal`).
         """
-        cap = endpoint.max_profile
-        allowed = ", ".join(PROFILES[: PROFILES.index(cap) + 1])
         if self.args.extra:
             raise UsageError(
                 f"--extra is not taken on an endpoint: native flags can send the round to "
-                f"another server than {endpoint.name}. Use --profile ({allowed}) and --model"
+                f"another server than {endpoint.name}. Use --profile "
+                f"({allowed_profiles(endpoint)}) and --model"
             )
-        if PROFILES.index(base) > PROFILES.index(cap):
-            raise UsageError(
-                f"profile {profile!r} is above max_profile {cap!r} of endpoint "
-                f"{endpoint.name}; choose {allowed}, or raise "
-                f"invoke.endpoints.{endpoint.name}.max_profile"
-            )
-        if cap == PROFILES[-1]:
-            return
-        unbounded = (
-            (" ".join(native), native),
-            (f"the config profile {profile!r} (its extra_args)", profile_args),
-        )
-        for label, given in unbounded:
-            if given:
-                raise UsageError(
-                    f"{label} passes native flags that max_profile {cap!r} of endpoint "
-                    f"{endpoint.name} cannot bound; use a built-in profile ({allowed}) with "
-                    f"no native flags, or raise invoke.endpoints.{endpoint.name}.max_profile "
-                    "to full"
-                )
+        refusal = profile_refusal(endpoint, profile, base, profile_args, native)
+        if refusal:
+            raise UsageError(refusal)
 
     def _bind(
         self,
@@ -1682,12 +1629,9 @@ class Runner:
             route = self.harness.endpoint_route(target)
         except ValueError as exc:
             raise UsageError(f"endpoint {endpoint.name}: {exc}") from None
-        clash = sorted(name for name in endpoint.env if name in route.env or _engine_owned(name))
-        if clash:
-            raise UsageError(
-                f"invoke.endpoints.{endpoint.name}.env sets {', '.join(clash)}, which cairn "
-                f"or the {self.peer} route to an endpoint sets itself; remove it from env"
-            )
+        refusal = env_refusal(self.peer, endpoint, route)
+        if refusal:
+            raise UsageError(refusal)
         self.binding = EndpointBinding(endpoint, target, route)
 
     def _check_destination(self, target: EndpointTarget, recorded: ThreadState | None) -> None:
@@ -3111,7 +3055,7 @@ def cmd_matrix(config: CairnConfig, as_json: bool, check: bool) -> int:
     """Every harness against every model endpoint: whether each CLI is installed, whether
     each server answers, and for each pair the wire API it would use or why it cannot
     run. The TUI (``--tui``) reads the JSON form."""
-    view = matrix(config.invoke.endpoints, scrubbed_env(0, None), check=check)
+    view = matrix(config.invoke, scrubbed_env(0, None), check=check)
     if as_json:
         print(json.dumps(view, ensure_ascii=False))
         return EXIT_OK
@@ -3134,7 +3078,9 @@ def _endpoint_commands(
     """The ``cairn config`` lines that make endpoint ``name`` match what ``discover``
     found. A new endpoint is one line with its ``apis``. An endpoint that exists gets
     one line per key that differs, so its models and its limits stay, and an ``unset``
-    for an API the server no longer has."""
+    for an API whose route the server said is not there. An API whose route gave no
+    clear answer (a timeout, a rate limit) is left as it is: a slow server must not cost
+    an endpoint a working API."""
     target = f"invoke.endpoints.{name or 'NAME'}"
     apis = found["apis"]
     if existing is None:
@@ -3145,7 +3091,8 @@ def _endpoint_commands(
             for api, url in apis.items()
             if existing.apis.get(api) != url
         ]
-        lines += [["unset", f"{target}.apis.{api}"] for api in existing.apis if api not in apis]
+        gone = [api for api in existing.apis if api in found["absent"]]
+        lines += [["unset", f"{target}.apis.{api}"] for api in gone]
     if key_env and (existing is None or existing.api_key_env != key_env):
         lines.append(["set", f"{target}.api_key_env", key_env])
     return [shlex.join(["cairn", "config", *line]) for line in lines]
@@ -3211,6 +3158,9 @@ def cmd_discover(
         print("  key                 the server asks for one: run again with --key-env VARIABLE")
     if found["key_refused"]:
         print(f"  key                 the server refused the key in {key_env} on some routes")
+    for api in existing.apis if existing else ():
+        if api not in found["apis"] and api not in found["absent"]:
+            print(f"  kept                {api}: its route gave no clear answer; run this again")
     if existing is None:
         print("add it" + ("" if name else " (replace NAME)") + ":")
     elif found["commands"]:

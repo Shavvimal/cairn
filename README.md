@@ -407,8 +407,8 @@ cairn invoke matrix --tui      # the terminal UI in the picture
 
 | State | Meaning |
 |---|---|
-| `ready` | The harness and the endpoint share a wire API, the CLI is on PATH, the key variable is set, the server answers, and the harness takes the endpoint's key and context window. |
-| `blocked` | The pair can run once its notes are dealt with. Each note names one cause: a missing CLI, an unset key variable, a key that cairn does not take (under 8 characters, or with white space), a context window that is too small for that harness, a server that gives no answer. |
+| `ready` | The harness and the endpoint share a wire API, the CLI is on PATH, the key variable is set, the server answers, and a round takes the endpoint's key, context window and `env`. If the endpoint does not take the default profile of the harness, the command names one it takes (`--profile review`). |
+| `blocked` | The pair can run once its notes are dealt with. Each note names one cause: a missing CLI, an unset key variable, a key that cairn does not take (under 8 characters, or with white space), a context window that is too small for that harness, an `env` entry that sets a variable cairn or the route sets itself, a server that gives no answer. |
 | `refused` | The two share no wire API. No setting changes that. The note is the text a round would be refused with. |
 | `unchecked` | The pair can run, and no server was asked (`--no-check`). |
 

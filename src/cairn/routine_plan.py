@@ -312,7 +312,7 @@ def child_environment(
     name: str | None = None, day: date | None = None, attempt: Path | None = None
 ) -> dict[str, str]:
     """``os.environ`` minus the caller-identity names, plus the routine names (6.2.2)."""
-    from .invoke import CALLER_ENV, SCRUBBED_ENV
+    from .peer_env import CALLER_ENV, SCRUBBED_ENV
 
     drop = {*SCRUBBED_ENV, DEPTH_ENV, CALLER_ENV}
     env = {key: value for key, value in os.environ.items() if key not in drop}

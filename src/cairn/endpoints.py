@@ -34,8 +34,18 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import urlsplit
 
-from .config import INVOKE_PEERS, ConfigError, EndpointSpec, endpoint_url
-from .harnesses import EndpointRouter, EndpointTarget, Event, get_harness
+from .config import (
+    INVOKE_PEERS,
+    PROFILES,
+    ConfigError,
+    EndpointSpec,
+    InvokePolicy,
+    PeerPolicy,
+    endpoint_url,
+    resolve_profile,
+)
+from .harnesses import EndpointRoute, EndpointRouter, EndpointTarget, Event, get_harness
+from .peer_env import engine_owned
 from .registry import HARNESS_BY_NAME
 
 # How long one probe waits for the connection, and again for each read of the answer.
@@ -335,6 +345,64 @@ def target_for(
     )
 
 
+def env_refusal(peer: str, endpoint: EndpointSpec, route: EndpointRoute) -> str | None:
+    """Why the ``env`` of ``endpoint`` cannot go with ``route``, the route of ``peer`` to it,
+    or ``None``. A variable that the route sets, or that the engine owns
+    (:func:`cairn.peer_env.engine_owned`), is not the endpoint's to set."""
+    clash = sorted(name for name in endpoint.env if name in route.env or engine_owned(name))
+    if not clash:
+        return None
+    return (
+        f"invoke.endpoints.{endpoint.name}.env sets {', '.join(clash)}, which cairn "
+        f"or the {peer} route to an endpoint sets itself; remove it from env"
+    )
+
+
+def allowed_profiles(endpoint: EndpointSpec) -> str:
+    """The built-in profiles up to the ``max_profile`` of ``endpoint``, for a message."""
+    return ", ".join(PROFILES[: PROFILES.index(endpoint.max_profile) + 1])
+
+
+def profile_refusal(
+    endpoint: EndpointSpec,
+    profile: str,
+    base: str,
+    profile_args: tuple[str, ...] | None,
+    native: tuple[str, ...] = (),
+) -> str | None:
+    """Why a round with ``profile`` may not run on ``endpoint``, or ``None``.
+
+    ``base`` is the built-in profile that ``profile`` resolves to, ``profile_args`` the
+    config profile's own args and ``native`` a native permission flag of the command. A
+    profile above ``max_profile`` is refused. Below ``full`` a round takes a built-in
+    profile only: a native permission flag and a config profile's own args can each
+    widen what the peer may do, and the cap cannot bound what it cannot read.
+    """
+    cap = endpoint.max_profile
+    allowed = allowed_profiles(endpoint)
+    if PROFILES.index(base) > PROFILES.index(cap):
+        return (
+            f"profile {profile!r} is above max_profile {cap!r} of endpoint "
+            f"{endpoint.name}; choose {allowed}, or raise "
+            f"invoke.endpoints.{endpoint.name}.max_profile"
+        )
+    if cap == PROFILES[-1]:
+        return None
+    unbounded = (
+        (" ".join(native), native),
+        (f"the config profile {profile!r} (its extra_args)", profile_args),
+    )
+    for label, given in unbounded:
+        if given:
+            return (
+                f"{label} passes native flags that max_profile {cap!r} of endpoint "
+                f"{endpoint.name} cannot bound; use a built-in profile ({allowed}) with "
+                f"no native flags, or raise invoke.endpoints.{endpoint.name}.max_profile "
+                "to full"
+            )
+    return None
+
+
 def _connection(url: str, timeout_s: float) -> http.client.HTTPConnection:
     """A connection to the host of ``url``, not opened yet. Raises for a URL that names no
     usable address, so call it where a failed request is handled."""
@@ -460,21 +528,32 @@ def _endpoint_row(
 
 def _route_problem(peer: str, endpoint: EndpointSpec, env: Mapping[str, str]) -> str | None:
     """Why a round of ``peer`` on ``endpoint`` would be refused before it starts, in the
-    words of the round (:func:`target_for`, then the adapter's own route), or ``None``."""
+    words of the round (:func:`target_for`, the adapter's own route, then
+    :func:`env_refusal`), or ``None``."""
     router = get_harness(peer)
     assert isinstance(router, EndpointRouter)  # its registry row names an endpoint API
     try:
         # No refusal reads the model, so an endpoint with no default model is judged too.
-        router.endpoint_route(target_for(peer, endpoint, endpoint.model or "MODEL", env))
+        route = router.endpoint_route(target_for(peer, endpoint, endpoint.model or "MODEL", env))
     except ValueError as exc:
         return str(exc)
-    return None
+    return env_refusal(peer, endpoint, route)
 
 
-def _pair(harness: dict, endpoint: EndpointSpec, row: dict, env: Mapping[str, str]) -> dict:
+def _profile_flag(peer: str, endpoint: EndpointSpec, policy: PeerPolicy) -> str:
+    """The ``--profile`` a command needs on ``endpoint``: none when the endpoint takes the
+    default profile of ``peer``, else the lowest built-in one, which every cap allows."""
+    base, profile_args = resolve_profile(policy, policy.profile, peer=peer)
+    refused = profile_refusal(endpoint, policy.profile, base, profile_args)
+    return f" --profile {PROFILES[0]}" if refused else ""
+
+
+def _pair(
+    harness: dict, endpoint: EndpointSpec, row: dict, env: Mapping[str, str], policy: PeerPolicy
+) -> dict:
     """One harness on one endpoint: the wire API they share, the state of the pair
     (``ready``, ``unchecked``, ``blocked`` or ``refused``), the notes that explain it, and
-    the command that runs it."""
+    the command that runs it. ``policy`` holds the default profile of the harness."""
     peer = harness["name"]
     pair = {"harness": peer, "endpoint": endpoint.name, "api": None, "url": None, "command": None}
     api = wire_api(peer, endpoint)
@@ -493,21 +572,23 @@ def _pair(harness: dict, endpoint: EndpointSpec, row: dict, env: Mapping[str, st
     state = BLOCKED if notes else UNCHECKED if row["servers"] is None else READY
     # An endpoint with no default model takes the model from the command.
     model = "" if endpoint.model else " --model MODEL"
-    command = f"cairn invoke {peer} --endpoint {endpoint.name}{model} --prompt TEXT"
+    flags = model + _profile_flag(peer, endpoint, policy)
+    command = f"cairn invoke {peer} --endpoint {endpoint.name}{flags} --prompt TEXT"
     return {**pair, "api": api, "url": url, "state": state, "notes": notes, "command": command}
 
 
-def matrix(endpoints: Mapping[str, EndpointSpec], env: Mapping[str, str], *, check: bool) -> dict:
-    """Every harness against every endpoint: ``harnesses`` (each with its CLI on PATH or
-    not), ``endpoints`` (each with its data and, with ``check``, whether its servers
-    answer) and ``pairs`` (one per harness and endpoint, :func:`_pair`). ``env`` is the
-    environment a round's peer starts from, read for the key variables; no key leaves it."""
-    specs = [endpoints[name] for name in sorted(endpoints)]
+def matrix(invoke: InvokePolicy, env: Mapping[str, str], *, check: bool) -> dict:
+    """Every harness against every endpoint of ``invoke``: ``harnesses`` (each with its CLI
+    on PATH or not), ``endpoints`` (each with its data and, with ``check``, whether its
+    servers answer) and ``pairs`` (one per harness and endpoint, :func:`_pair`). ``env`` is
+    the environment a round's peer starts from, read for the key variables; no key leaves
+    it."""
+    specs = [invoke.endpoints[name] for name in sorted(invoke.endpoints)]
     answers = probe_all(url for spec in specs for url in spec.apis.values()) if check else None
     harnesses = [_harness_row(peer) for peer in INVOKE_PEERS]
     rows = [_endpoint_row(spec, env, answers) for spec in specs]
     pairs = [
-        _pair(harness, spec, row, env)
+        _pair(harness, spec, row, env, invoke.for_peer(harness["name"]))
         for harness in harnesses
         for spec, row in zip(specs, rows, strict=True)
     ]
@@ -624,8 +705,10 @@ def discover(url: str, key: str | None = None, timeout_s: float = PROBE_TIMEOUT_
     and so does a route that cannot exist (:data:`CONTROL_ROUTE`). No request names a
     model, so nothing is generated and nothing is billed. ``apis`` maps each API whose
     route the server proved (:func:`_serves`) to the URL a client of it is given: the
-    ``apis`` object of an endpoint entry. ``needs_key`` says the server answered 401 or
-    403 and no key was sent; ``key_refused`` says it did so to the key that was sent.
+    ``apis`` object of an endpoint entry. ``absent`` lists each API whose route the server
+    said is not there (404 or 405); an API in neither gave no clear answer. ``needs_key``
+    says the server answered 401 or 403 and no key was sent; ``key_refused`` says it did
+    so to the key that was sent.
     ``models`` lists what the server names at :data:`MODELS_ROUTE` (``None``: no list).
     ``answers`` is false when no request got an HTTP answer, or each got a 502, 503 or 504
     (as :func:`probe` reads them). ``problems`` names each API that was not proved and a
@@ -682,6 +765,9 @@ def discover(url: str, key: str | None = None, timeout_s: float = PROBE_TIMEOUT_
             for api, answer in asked.items()
             if _serves(answer, control)
         },
+        # The APIs whose route the server said is not there. Any other API that was not
+        # proved gave no clear answer (a timeout, a rate limit, a gateway status).
+        "absent": [api for api, answer in asked.items() if answer.status in _NO_ROUTE],
         "needs_key": wants_key and key is None,
         "key_refused": wants_key and key is not None,
         "models": models,
@@ -700,16 +786,19 @@ __all__ = [
     "UNCHECKED",
     "WITHHELD",
     "Redactor",
+    "allowed_profiles",
     "describe",
     "describe_all",
     "discover",
     "endpoint_key",
+    "env_refusal",
     "key_mark",
     "matrix",
     "mismatch",
     "peers_for",
     "probe",
     "probe_all",
+    "profile_refusal",
     "resolve_model",
     "server_root",
     "target_for",
