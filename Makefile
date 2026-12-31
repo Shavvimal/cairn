@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test check discriminates tui-install tui-check tui-shot
+.PHONY: install lint format typecheck test check discriminates tui-install tui-check tui-shot hero
 
 # Sync the dev env including the optional `granola` extra (cryptography), so the
 # Granola decrypt/export path is exercisable locally and in CI.
@@ -52,6 +52,10 @@ tui-check:
 # The picture of the TUI in README.md, drawn from what the app draws.
 tui-shot:
 	node scripts/render-matrix-tui.mjs docs/images/matrix-tui.svg 100 24
+
+# The animated cairn at the top of README.md. It needs Node.js 24, Chrome and ffmpeg.
+hero:
+	node scripts/render-hero.mjs docs/images/hero.gif
 
 # Run one test with the fix reverted (it must fail) and with it (it must pass); print the
 # evidence line for the PR body. See CONTRIBUTING.md, "A new test must fail without its fix".

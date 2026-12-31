@@ -6,6 +6,9 @@ results and plans that were superseded. A document records what was true on its 
 the code and CHANGELOG.md say what is true now. Versions for the 2026-10-30 rows are those
 of the stacked pull requests that added them.
 
+The guides under `guides/` are the exception: each one describes the current version
+and changes with the code.
+
 Add a row when you add a file under `docs/`: the date the document states for its
 research or observation (else its first commit), a link, its kind and one decision line.
 `tests/test_test_discipline.py` fails when a file is missing, a link is broken or the
@@ -13,6 +16,12 @@ dates are out of order.
 
 | Date | Document | Kind | Decision |
 | --- | --- | --- | --- |
+| 2026-12-31 | [Install, update and remove](guides/install.md) | guide | Moved out of the top-level README.md, with the same text: Requirements, the install lines for Claude Code, Codex and Antigravity, updates, removal and a development checkout. |
+| 2026-12-31 | [Recall, search and the session commands](guides/recall.md) | guide | Moved out of the top-level README.md, with the same text: The `/recall`, `/search` and `/cairn` skills, deep recall, digests, citations, provenance, the exporter guards and the recall-first instructions. |
+| 2026-12-31 | [Peer agents, model endpoints and the matrix](guides/invoke.md) | guide | Moved out of the top-level README.md, with the same text: `cairn invoke`, model endpoints, `cairn invoke matrix` and `cairn invoke discover`. |
+| 2026-12-31 | [Routines](guides/routines.md) | guide | Moved out of the top-level README.md, with the same text: A scheduled peer run: the config keys, template variables, exit codes, catch-up and state. |
+| 2026-12-31 | [Rex](guides/rex.md) | guide | Moved out of the top-level README.md, with the same text: The resume key, recall by Rex session, peers that do not inherit the pane, and the add-on commands. |
+| 2026-12-31 | [Configuration and sync](guides/configuration.md) | guide | Moved out of the top-level README.md, with the same text: The config file, collections, profiles, hooks, the hourly sync and the nightly embed, and the limits for a large index. |
 | 2026-12-31 | [Model endpoints and the Pi peer](model-endpoints-spec.md) | spec | Implemented in 2.27.0: a model endpoint is config data (the wire APIs a server speaks), a harness row names the wire APIs its CLI drives, and one resolver joins them, so Claude Code, Codex and Pi run on a local or hosted model server. Pi is a fourth peer. Checked live on Ollama. Not checked: a llama.cpp server and a hosted key. Out: Pi as a host, a default endpoint per peer. |
 | 2026-12-30 | [Antigravity plugin acceptance](antigravity-acceptance.md) | acceptance | 2.26.0 documents and tests the plugin install in Antigravity: a reference for a session that runs there, install and update lines, and tests that keep the skills pointing at it. Checked on agy 1.5.32: validate, install from the repository address and from a copy of the release, the seven skill names. Open: a live session, setup staying explicit-only, two plugins with a skill named `setup`. Not done: host detection in the engine, a recall-first block and a version check without `--plugin-manifest`. |
 | 2026-12-08 | [Rex support](rex-support-spec.md) | spec | Implemented in 2.25.0: a `cairn.multiplexers` package with one adapter for Rex; the session-end hook stores the pane and session of a session in four `multiplexer*` keys of the preserved tail; `cairn invoke` peers start without the caller's pane variables and resume token; `cairn rex install`, `status` and `remove` manage a Lua module that adds a resume picker to Rex, checked with `rex config check`. Rejected: a harness or source row (Rex is neither), a registry for one adapter, `rex_*` keys, a marked block in the user's `init.lua`, a scrollback collection. |
