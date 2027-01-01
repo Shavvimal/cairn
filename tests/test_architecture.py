@@ -1060,9 +1060,12 @@ def _pattern_texts(tree: ast.AST) -> Iterator[tuple[int, str]]:
                 for part in node.values
             )
             yield node.lineno, "".join(parts)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) not in docstrings:
-                yield node.lineno, node.value
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+        ):
+            yield node.lineno, node.value
 
 
 def _citation_patterns(module: str) -> set[str]:
