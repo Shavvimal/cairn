@@ -1,12 +1,12 @@
 {
   "name": "cairn",
   "owner": { "name": "Shav Vimalendiran" },
-  "description": "cairn — your coding agents' memory, 100% local. Run /cairn:setup once to install the engine.",
+  "description": "cairn: the local interop layer for AI coding agents, on your own machine. Run /cairn:setup once to install the engine.",
   "plugins": [
     {
       "name": "cairn",
       "source": "./",
-      "description": "Local, searchable memory for AI coding agents — Claude Code, Codex, Cursor & Granola, indexed on-device with QMD. Run /cairn:setup first to install the cairn CLI + qmd and register the hourly sync."
+      "description": "The local interop layer for AI coding agents: one searchable memory across Claude Code, Codex, Antigravity and Cursor, agent-to-agent calls, and each harness on the model you choose. Run /cairn:setup first to install the cairn CLI + qmd and register the hourly sync."
     }
   ]
 }

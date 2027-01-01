@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cairn"
 dynamic = ["version"]
-description = "Local, searchable memory for AI coding agents - Claude Code, Codex, Cursor & Granola, indexed on-device with QMD."
+description = "The local interop layer for AI coding agents: one searchable memory across Claude Code, Codex, Antigravity and Cursor, agent-to-agent calls, and each harness on the model you choose."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

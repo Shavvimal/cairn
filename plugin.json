@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cairn",
-  "version": "2.29.0",
-  "description": "Local, searchable memory across Claude, Codex, Cursor and Granola.",
+  "version": "2.29.1",
+  "description": "The local interop layer for AI coding agents: shared recall, agent-to-agent calls and model endpoints for Claude Code, Codex, Antigravity and Pi.",
   "author": {
     "name": "Shav Vimalendiran"
   },

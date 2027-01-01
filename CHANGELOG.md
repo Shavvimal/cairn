@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.29.1]
+
+### Changed
+- The package description, the plugin manifests and the first line of `cairn help` now
+  describe cairn as the local interop layer for AI coding agents: one searchable memory,
+  agent-to-agent calls, and each harness on the model you choose. They said "local,
+  searchable memory", which left out `cairn invoke`, model endpoints and routines. The
+  README changed in the same way in the change before this one. The Claude Code plugin
+  manifest gets five more keywords (`antigravity`, `pi`, `ollama`, `model-endpoints`,
+  `agents`). No command changes its behaviour.
+
 ## [2.29.0]
 
 ### Added
