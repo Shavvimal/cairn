@@ -55,26 +55,23 @@ class _AdapterFixture(unittest.TestCase):
     module_name: str = ""
 
     def setUp(self):
+        # Every change is undone by a clean-up, never in tearDown. Clean-ups run after
+        # tearDown and in reverse order, so a subclass that patches the environment on
+        # top of this one is undone first. patch.dict puts the whole environment back,
+        # CAIRN_CONFIG of _activate included.
         self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self._home_patch = patch.dict(os.environ, home_env(self.root))
-        self._home_patch.start()
-        self._prev = os.environ.get("CAIRN_CONFIG")
+        home = patch.dict(os.environ, home_env(self.root))
+        home.start()
+        self.addCleanup(config.get_config.cache_clear)
+        self.addCleanup(home.stop)
 
     def _activate(self, stores: dict[str, str]):
         cfg_path = _write_config(self.root, stores)
         os.environ["CAIRN_CONFIG"] = str(cfg_path)
         config.get_config.cache_clear()
         return importlib.import_module(self.module_name)
-
-    def tearDown(self):
-        self._home_patch.stop()
-        if self._prev is None:
-            os.environ.pop("CAIRN_CONFIG", None)
-        else:
-            os.environ["CAIRN_CONFIG"] = self._prev
-        config.get_config.cache_clear()
-        self._tmp.cleanup()
 
 
 class TestCodexExport(_AdapterFixture):
