@@ -170,16 +170,23 @@ ends with each skipped test and its reason, and with each warning and the number
 times it showed. A test that still runs after 60 s is named while it runs.
 
 Options: `--jobs 1` runs the classes one after another, `--durations 20` lists the 20
-slowest tests, and `--logs DIR` keeps the whole output of every worker in `DIR`.
+slowest tests, `--logs DIR` keeps the whole output of every worker in `DIR`, and
+`--grace SECONDS` sets how long a worker gets to end after a signal (5 s).
 
 Ctrl-C, `SIGTERM` and `SIGHUP` stop the run, unless the run started with that signal
-ignored (`nohup`, or a background job of a script). The test that runs gets one
-`KeyboardInterrupt`, so its `finally` blocks and `with` blocks run. `tearDown` and the
-`addCleanup` functions do not run after an interrupt: `unittest` skips them, as it does
-in one process. A worker that has not ended after 5 s is stopped. The workers are in the
-process group of the script, so a terminal reaches them and the processes of their
-tests as it reaches one process. A worker whose parent process is gone ends at its next
-test.
+ignored (`nohup`, or a background job of a script). A worker handles signals as one
+Python process does, because the script installs nothing in it:
+
+- Ctrl-C in a terminal goes to the script and to the workers. Each test gets one
+  `KeyboardInterrupt`, so its `finally` blocks and `with` blocks run. `tearDown` and the
+  `addCleanup` functions do not run after an interrupt: `unittest` skips them.
+- `SIGTERM` or `SIGHUP` to the script: the script sends each worker that runs a test
+  one interrupt, with the same effect. One process would end at once.
+- An interrupt to the script alone (`kill -INT` with its process id) does not reach the
+  workers. A test that does not end in 5 s is then stopped.
+
+A worker that has not ended after 5 s is stopped, and a worker whose parent process is
+gone ends at its next test.
 
 ### Recording harness evidence
 

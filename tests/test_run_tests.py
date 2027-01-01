@@ -95,13 +95,21 @@ class StubbornTest(unittest.TestCase):
                 (MARKS / "caught").write_text("x")
 """
 
-# Start the script with signals ignored, as nohup or a background job of a shell does.
-IGNORES = (
+# Start the script with known signal handling, whatever this test run was started with
+# (nohup, a background job of a script). The first argument names the signals that the
+# script starts with ignored, as in "SIGINT,SIGHUP". The other ones get the default.
+STARTS = (
     "import os, signal, sys\n"
-    "for name in sys.argv[1].split(','):\n"
-    "    signal.signal(getattr(signal, name), signal.SIG_IGN)\n"
+    "ignored = sys.argv[1].split(',')\n"
+    "for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):\n"
+    "    handling = signal.SIG_IGN if name in ignored else signal.SIG_DFL\n"
+    "    signal.signal(getattr(signal, name), handling)\n"
     "os.execv(sys.executable, [sys.executable, *sys.argv[2:]])\n"
 )
+
+
+def script(*args: str, ignored: str = "") -> list[str]:
+    return [sys.executable, "-c", STARTS, ignored, str(SCRIPT), "--jobs", "2", *args]
 
 
 class RunnerFixture(unittest.TestCase):
@@ -130,7 +138,7 @@ class RunnerFixture(unittest.TestCase):
 
     def run_suite(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--jobs", "2", *args],
+            script(*args),
             cwd=self.tmp,
             env=self.env,
             capture_output=True,
@@ -139,11 +147,10 @@ class RunnerFixture(unittest.TestCase):
         )
 
     def start_suite(self, *args: str, ignored: str = "") -> subprocess.Popen[str]:
-        """The script, started so that a test can send it a signal. ``ignored`` names
-        the signals that it starts with ignored, as in "SIGINT,SIGHUP"."""
-        python = [sys.executable, "-c", IGNORES, ignored] if ignored else [sys.executable]
+        """The script in a process group of its own, so that a test can send a signal to
+        it alone or to its group, as a terminal does."""
         proc = subprocess.Popen(
-            [*python, str(SCRIPT), "--jobs", "2", *args],
+            script(*args, ignored=ignored),
             cwd=self.tmp,
             env=self.env,
             stdout=subprocess.PIPE,
@@ -193,13 +200,23 @@ class RunnerFixture(unittest.TestCase):
 
     @staticmethod
     def is_gone(pid: int) -> bool:
+        """True when the process has ended. A process that ended and that nobody has
+        collected yet still has its number (a container with no init leaves it so)."""
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
             return True
         except PermissionError:
             return False
-        return False
+        stat = Path(f"/proc/{pid}/stat")
+        if stat.is_file():  # Linux: the state is the field after the name in brackets
+            with contextlib.suppress(OSError, IndexError):
+                return stat.read_text("utf-8", "replace").rsplit(")", 1)[1].split()[0] == "Z"
+            return True
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        )
+        return state.returncode != 0 or state.stdout.strip().startswith("Z")
 
     def wait_until_gone(self, pids: list[int]) -> None:
         self.wait_for("every worker to end", lambda: all(self.is_gone(pid) for pid in pids))
@@ -534,6 +551,16 @@ class TestFailuresShow(RunnerFixture):
 
                 def test_c(self):
                     pass
+
+
+            class ATestMore(unittest.TestCase):
+                # Its name starts with the name of ATest, and it is not skipped.
+                @classmethod
+                def setUpClass(cls):
+                    raise RuntimeError("broke too")
+
+                def test_d(self):
+                    pass
             """,
         )
         done = self.run_suite()
@@ -543,8 +570,11 @@ class TestFailuresShow(RunnerFixture):
         self.assertIn(
             "  test_unit.BTest.test_b: setUpClass (test_unit.BTest): no node", done.stdout
         )
-        self.assertIn("1 tests gave no result: test_unit.CTest.test_c", done.stdout)
-        self.assertEqual(done.stdout.splitlines()[-1], "FAILED (errors=1, skipped=2, problems=1)")
+        self.assertIn(
+            "2 tests gave no result: test_unit.ATestMore.test_d, test_unit.CTest.test_c",
+            done.stdout,
+        )
+        self.assertEqual(done.stdout.splitlines()[-1], "FAILED (errors=2, skipped=2, problems=1)")
 
     def test_a_warning_filter_that_a_module_sets_at_import_does_not_hide_a_warning(self):
         # unittest sets its filters after the imports, so such a module changes nothing.
@@ -662,7 +692,14 @@ class TestFailuresShow(RunnerFixture):
             """,
         )
         done = subprocess.run(
-            [sys.executable, "-W", "error::DeprecationWarning", str(SCRIPT), "--jobs", "2"],
+            [
+                sys.executable,
+                "-W",
+                "error::DeprecationWarning",
+                str(SCRIPT),
+                "--jobs",
+                "2",
+            ],  # the option is the point: no launcher here
             cwd=self.tmp,
             env=self.env,
             capture_output=True,
@@ -691,7 +728,7 @@ class TestFailuresShow(RunnerFixture):
             """,
         )
         done = subprocess.run(
-            [sys.executable, str(SCRIPT), "--jobs", "2"],
+            script(),
             cwd=self.tmp,
             env=self.env,
             input="typed by a person\n",
@@ -848,7 +885,7 @@ class TestAWorkerThatEnds(RunnerFixture):
         report = self.tmp / "report.txt"
         with open(report, "w", encoding="utf-8") as out:
             done = subprocess.run(
-                [sys.executable, str(SCRIPT), "--jobs", "2"],
+                script(),
                 cwd=self.tmp,
                 env=self.env,
                 stdout=out,
@@ -885,7 +922,7 @@ class TestAWorkerThatEnds(RunnerFixture):
         report = self.tmp / "report.txt"
         with open(report, "w", encoding="utf-8") as out:
             done = subprocess.run(
-                [sys.executable, str(SCRIPT), "--jobs", "2"],
+                script(),
                 cwd=self.tmp,
                 env=self.env,
                 stdout=out,
@@ -1174,11 +1211,16 @@ class TestStopping(RunnerFixture):
             r"run-tests: still running after \d+s: test_wait\.[AB]WaitTest\.test_waits",
         )
 
-    def stopped_by(self, signum: int, to_group: bool = False, ignored: str = "") -> str:
+    def stopped_by(
+        self, signum: int, to_group: bool = False, ignored: str = "", cleaned: bool = True
+    ) -> str:
         """Start two tests that wait, send the signal, and check that the run stopped:
-        exit code 128 + N, each test ran its finally block, and no worker is left."""
+        exit code 128 + N and no worker left. With ``cleaned``, each test also ran its
+        finally block."""
         self.write("test_wait.py", WAITS)
-        proc = self.start_suite(ignored=ignored)
+        # Where the tests clean up, the long time: a worker must end by itself. Where
+        # they cannot, a short time, so that the test does not wait for it.
+        proc = self.start_suite("--grace", "30" if cleaned else "1", ignored=ignored)
         workers = self.wait_for_workers(proc, 2)
         if to_group:
             os.killpg(proc.pid, signum)
@@ -1189,27 +1231,35 @@ class TestStopping(RunnerFixture):
         self.assertIn(f"run-tests: stopped by signal {signum}", out)
         self.assertRegex(out, r"run-tests: worker \d was in test_wait\.[AB]WaitTest\.test_waits")
         self.wait_until_gone(workers)
-        self.assertEqual(sorted(self.cleaned()), sorted(workers), "each finally block ran")
+        if cleaned:
+            self.assertEqual(sorted(self.cleaned()), sorted(workers), "each finally block ran")
         self.assertEqual(list(self.scratch.iterdir()), [])
         return out
 
-    def test_sigterm_lets_each_test_clean_up_ends_every_worker_and_exits_143(self):
+    def test_sigterm_to_the_script_lets_each_test_clean_up_and_exits_143(self):
+        # One process would die of it at once. Here each test gets an interrupt.
         self.stopped_by(signal.SIGTERM)
 
     def test_sighup_stops_the_run_as_sigterm_does(self):
         self.stopped_by(signal.SIGHUP)
 
-    def test_an_interrupt_to_the_script_alone_stops_the_run(self):
-        self.stopped_by(signal.SIGINT)
-
-    def test_ctrl_c_in_a_terminal_stops_the_run(self):
-        # A terminal sends the interrupt to the whole process group, so a worker gets it
-        # from the terminal and the stop signal from the script. It must take one only:
-        # the finally block of the test takes 0.3 s, and a second one would cut it.
+    def test_ctrl_c_in_a_terminal_stops_the_run_and_each_test_cleans_up(self):
+        # A terminal sends the interrupt to the whole process group, workers included.
+        # The script must not send one more: the finally block of the test takes 0.3 s,
+        # and a second interrupt would cut it.
         self.stopped_by(signal.SIGINT, to_group=True)
 
-    def test_sigterm_to_the_whole_group_stops_the_run(self):
-        self.stopped_by(signal.SIGTERM, to_group=True)
+    def test_an_interrupt_to_the_script_alone_ends_the_workers(self):
+        # The workers got no interrupt, so a test that does not end in 5 s is stopped.
+        self.stopped_by(signal.SIGINT, cleaned=False)
+
+    def test_sigterm_to_the_whole_group_ends_everything_as_in_one_process(self):
+        self.stopped_by(signal.SIGTERM, to_group=True, cleaned=False)
+
+    def test_sigterm_ends_the_workers_of_a_run_that_ignores_the_interrupt(self):
+        # A background job of a script ignores the interrupt, and so do its workers, as
+        # one process would. They are stopped after 5 s.
+        self.stopped_by(signal.SIGTERM, ignored="SIGINT", cleaned=False)
 
     def test_ctrl_c_reaches_the_processes_that_a_test_started(self):
         # As in one process: the terminal signals the group, and the child is in it.
@@ -1257,10 +1307,6 @@ class TestStopping(RunnerFixture):
         self.assertEqual(sorted(self.cleaned()), sorted(workers), "each finally block ran")
         self.assertEqual(list(self.scratch.iterdir()), [])
 
-    def test_sigterm_stops_a_run_that_started_with_the_interrupt_ignored(self):
-        # A shell starts a background job of a script with the interrupt ignored.
-        self.stopped_by(signal.SIGTERM, ignored="SIGINT")
-
     def test_a_run_that_started_with_a_signal_ignored_goes_on_ignoring_it(self):
         # nohup ignores the hang-up, and a background job of a script the interrupt.
         self.write("test_wait.py", WAITS)
@@ -1280,7 +1326,7 @@ class TestStopping(RunnerFixture):
         # Two at once, as "timeout" and a tool in front of the script send them, and one
         # more while the script waits for its worker.
         self.write("test_stubborn.py", STUBBORN)
-        proc = self.start_suite()
+        proc = self.start_suite("--grace", "1")
         workers = self.wait_for_workers(proc, 1)
         os.kill(proc.pid, signal.SIGTERM)
         os.kill(proc.pid, signal.SIGTERM)
@@ -1303,9 +1349,55 @@ class TestStopping(RunnerFixture):
         (self.tmp / "release").write_text("x")
         self.wait_until_gone(workers)
 
+    def test_a_test_sees_the_signal_handling_of_a_plain_process(self):
+        # This file must install nothing in a worker: a handler of its own would change
+        # what asyncio does with Ctrl-C, and what a forked child does with SIGTERM.
+        self.write(
+            "test_plain_signals.py",
+            """\
+            import os
+            import signal
+            import unittest
+
+
+            class PlainSignalsTest(unittest.TestCase):
+                def test_handlers(self):
+                    self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+                    self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+                    self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_DFL)
+            """,
+        )
+        done = self.run_suite()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_test_that_ends_its_process_with_sigterm_fails_the_run(self):
+        self.write(
+            "test_term.py",
+            """\
+            import os
+            import signal
+            import time
+            import unittest
+
+
+            class TermTest(unittest.TestCase):
+                def test_sends_itself_sigterm(self):
+                    try:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                        time.sleep(60)
+                    except BaseException:
+                        pass
+            """,
+        )
+        done = self.run_suite()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(
+            "worker 0 ended with signal 15 while it ran test_term.TermTest.test_sends_itself_sigterm",
+            done.stdout,
+        )
+
     def test_a_process_that_a_test_forks_handles_signals_as_the_system_does(self):
-        # The handlers of a worker must not go into a forked child: multiprocessing ends
-        # such a child with SIGTERM and expects that it dies of it.
+        # multiprocessing ends a forked child with SIGTERM and expects that it dies of it.
         self.write(
             "test_fork.py",
             """\
