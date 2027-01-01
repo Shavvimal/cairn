@@ -149,13 +149,15 @@ before it, and while other tests run in other processes:
 
 The script checks what it can on every run, and each error names the class or the test.
 It cannot see other state that a class leaves in its process, such as a module attribute
-or a filled cache (`config.get_config` is one), so a fixture clears those itself.
+or a filled cache (`config.get_config` is one), so a fixture clears those itself. A signal
+handler that a class leaves at the default of the system is put back with no error,
+because a library that takes its handler away again does that (`asyncio`).
 
 | The run fails when | The error says |
 |---|---|
 | a test that discovery found gives no result, or a result arrives that discovery did not ask for | `N tests gave no result: ...` |
 | a class leaves a file in the home of its worker | `left files in HOME:` and the paths |
-| a class leaves an environment variable, the working directory, the umask or a signal handler changed (the worker then puts it back) | `(the process after the class)` and the names of the variables, never their values |
+| a class leaves an environment variable, the working directory or the umask changed, or leaves a signal handler of its own or an ignored signal (the worker then puts the old state back) | `(the process after the class)` and the names of the variables, never their values |
 | `load_tests` of a test module returns a suite class of its own, whose `run` method no worker would call | `(a suite class of a test module)` |
 | a worker process ends while it runs a test | `worker N ended with exit code C while it ran ...`; the other workers go on |
 | a worker process ends with an exit code other than 0 after its last class | `worker N ended with exit code C after its last class` |

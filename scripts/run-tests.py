@@ -19,10 +19,11 @@ These hold, so that the parallel run checks as much as one process did:
   leaves a file there fails with ``left files in HOME`` and the paths. A file that
   appears after its class ended (a process that the test left running) fails the run at
   the end with ``tests left files in HOME:``.
-- A class must leave the environment variables, the working directory, the umask and
-  the signal handlers of its process as it found them. A class that changes one fails,
-  and the worker puts it back, so the next class does not see it. Other state that a
-  class leaves (a module attribute, a cache) is not checked.
+- A class must leave the environment variables, the working directory and the umask of
+  its process as it found them, and no signal handler of its own and no ignored signal.
+  A class that does fails, and the worker puts the old state back, so the next class
+  does not see it. A handler that a class leaves at the default of the system is put
+  back with no error. Other state (a module attribute, a cache) is not checked.
 - A worker that ends early, or ends with an exit code other than 0, fails the run. The
   other workers go on with the other classes.
 
@@ -175,6 +176,17 @@ class Worker:
     classes: dict[str, list[unittest.TestCase]] | None = None
     own_suites: list[str] = []  # noqa: RUF012 (one process, one Worker)
     units: dict[str, tuple[str, str]] = {}  # noqa: RUF012 (test id: its module, its class)
+    pid: int = 0
+
+
+def only_the_worker() -> None:
+    """End a process that a test forked and that went on as if it were the worker. It
+    holds the pipe of the worker, and its copy of a result would stand in for the result
+    of the worker, also when the worker fails. In one process such a child runs on and
+    nobody reads what it reports, so it ends here with no report."""
+    if os.getpid() != Worker.pid:
+        flush()
+        os._exit(0)
 
 
 def worker_entry(setup: str) -> int:
@@ -182,10 +194,9 @@ def worker_entry(setup: str) -> int:
     given = json.loads(setup)
     sys.argv = sys.argv[:1]  # a test must not read the worker's own arguments
     conn = multiprocessing.connection.Connection(given["fd"])
-    worker_main(
+    return worker_main(
         conn, given["index"], given["homes"], given["logs"], given["start_dir"], given["terms"]
     )
-    return EXIT_OK
 
 
 def worker_main(
@@ -195,36 +206,39 @@ def worker_main(
     logs: str,
     start_dir: str,
     terms: str | None,
-) -> None:
-    """Take one message after another until the parent says stop, or is gone."""
+) -> int:
+    """Take one message after another until the parent says stop, or is gone. The exit
+    code: 0, or 1 when a result could not go to the parent."""
     worker_init(conn, index, homes, logs, start_dir, terms)
     try:
-        conn.send((READY,))
+        conn.send((READY,))  # it has started: an interrupt now reaches a test or the wait
     except OSError:
-        return  # the run ended while this worker started: the parent closed the pipe
+        return EXIT_OK  # the run ended while this worker started: the pipe is closed
     while True:
+        only_the_worker()
         try:
             message = conn.recv()
         except (EOFError, OSError):
             # The parent closed the pipe: no class is left, or the parent is gone. Linux
             # says "connection reset" when the parent had not read everything.
-            return
+            return EXIT_OK
         if message is None:
-            return
+            return EXIT_OK
         kind, name = message
         reply: tuple[object, ...]
         try:
             reply = (CLASSES, *list_classes()) if kind == LIST else (DONE, *run_class(name))
         except BrokenPipeError:
-            return  # the parent is gone: a test could not announce itself
+            return EXIT_FAILED  # the parent is gone: a test could not announce itself
         except BaseException:
             # Discovery itself failed, or this file has a fault.
             detail = "the worker failed:\n" + traceback.format_exc()
             reply = (DONE, [], [(name or DISCOVERY, ERROR, 0.0, detail)])
+        only_the_worker()
         try:
             conn.send(reply)
         except OSError:
-            return
+            return EXIT_FAILED  # nobody took the result: that must not look like success
 
 
 def worker_init(
@@ -236,6 +250,7 @@ def worker_init(
     terms: str | None,
 ) -> None:
     Worker.conn = conn
+    Worker.pid = os.getpid()
     # A process that a test starts must not hold the pipe to the parent. Nothing else of
     # this process is set for the runner: no signal handler, no thread. A test must see
     # the process that ``python -m unittest`` gives it.
@@ -312,6 +327,7 @@ class Recorder(unittest.TestResult):
 
     def startTest(self, test: unittest.TestCase) -> None:
         super().startTest(test)
+        only_the_worker()
         flush()
         Worker.conn.send((TEST, test.id()))
         self._outcome = NO_RESULT

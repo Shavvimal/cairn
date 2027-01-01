@@ -136,9 +136,9 @@ class RunnerFixture(unittest.TestCase):
     def write(self, name: str, body: str) -> None:
         (self.suite / name).write_text(textwrap.dedent(body), "utf-8")
 
-    def run_suite(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_suite(self, *args: str, ignored: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            script(*args),
+            script(*args, ignored=ignored),
             cwd=self.tmp,
             env=self.env,
             capture_output=True,
@@ -931,6 +931,43 @@ class TestAWorkerThatEnds(RunnerFixture):
             )
         self.assertEqual(done.returncode, 0, report.read_text("utf-8"))
 
+    def test_a_forked_child_that_goes_on_as_the_worker_does_not_speak_for_it(self):
+        # The child returns from the test as if it were the worker, and it holds the pipe
+        # of the worker. Its "ok" must not stand in for the failure of the worker.
+        self.write(
+            "test_forkret.py",
+            """\
+            import os
+            import unittest
+
+            from tests.seen import seen
+
+
+            class AForkTest(unittest.TestCase):
+                def test_the_worker_fails_after_the_child_returned(self):
+                    child = os.fork()
+                    if child:
+                        os.waitpid(child, 0)
+                        self.fail("the failure of the real process")
+
+
+            class BNextTest(unittest.TestCase):
+                def test_runs_once(self):
+                    seen(self)
+            """,
+        )
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                self.seen_file.unlink(missing_ok=True)
+                done = self.run_suite("--jobs", jobs)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("the failure of the real process", done.stdout)
+                self.assertIn("Ran 2 tests in ", done.stdout)
+                self.assertEqual(done.stdout.splitlines()[-1], "FAILED (failures=1)")
+                self.assertEqual(
+                    [test for _, test in self.seen()], ["test_forkret.BNextTest.test_runs_once"]
+                )
+
     def test_a_test_that_interrupts_itself_is_an_error_and_the_next_class_runs(self):
         self.write(
             "test_int.py",
@@ -1144,7 +1181,8 @@ class TestAClassLeavesItsProcessAsItFoundIt(RunnerFixture):
         self.assertEqual(done.stdout.splitlines()[-1], "FAILED (errors=1)")
 
     def test_a_library_that_takes_its_signal_handler_away_again_is_no_change(self):
-        # asyncio puts the default of the system back, not the handler that was there.
+        # asyncio puts the default of the system back, not the handling that was there.
+        # Under nohup the hang-up was ignored before, so that is a change, and no fault.
         self.write(
             "test_loop.py",
             """\
@@ -1153,18 +1191,23 @@ class TestAClassLeavesItsProcessAsItFoundIt(RunnerFixture):
             import unittest
 
 
-            class LoopTest(unittest.TestCase):
+            class ALoopTest(unittest.TestCase):
                 def test_handlers_come_and_go(self):
                     async def main():
                         loop = asyncio.get_running_loop()
-                        for signum in (signal.SIGINT, signal.SIGTERM):
+                        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                             loop.add_signal_handler(signum, lambda: None)
                             loop.remove_signal_handler(signum)
 
                     asyncio.run(main())
+
+
+            class BNextTest(unittest.TestCase):
+                def test_the_hang_up_is_ignored_again(self):
+                    self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
             """,
         )
-        done = self.run_suite()
+        done = self.run_suite("--jobs", "1", ignored="SIGHUP")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stdout.splitlines()[-1], "OK")
 
@@ -1229,7 +1272,8 @@ class TestStopping(RunnerFixture):
         out, _ = proc.communicate(timeout=DEADLINE_S)
         self.assertEqual(proc.returncode, 128 + signum, out)
         self.assertIn(f"run-tests: stopped by signal {signum}", out)
-        self.assertRegex(out, r"run-tests: worker \d was in test_wait\.[AB]WaitTest\.test_waits")
+        # The class for certain. The test too, when the script had read its name by then.
+        self.assertRegex(out, r"run-tests: worker \d was in test_wait\.[AB]WaitTest")
         self.wait_until_gone(workers)
         if cleaned:
             self.assertEqual(sorted(self.cleaned()), sorted(workers), "each finally block ran")
