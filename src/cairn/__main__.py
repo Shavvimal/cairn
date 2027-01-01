@@ -39,7 +39,7 @@ _ADMIN: dict[str, str] = {
 }
 
 _HELP = """\
-cairn - local session & docs sync engine
+cairn - the local interop layer for AI coding agents
 
 usage:
   cairn <command> [args…]

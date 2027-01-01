@@ -5,19 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.29.1]
 
 ### Changed
+- The package description, the plugin manifests and the first line of `cairn help` now
+  describe cairn as the local interop layer for AI coding agents: one searchable memory,
+  agent-to-agent calls, and each harness on the model you choose. They said "local,
+  searchable memory", which left out `cairn invoke`, model endpoints and routines. The
+  README changed in the same way in the change before this one. The Claude Code plugin
+  manifest gets five more keywords (`antigravity`, `pi`, `ollama`, `model-endpoints`,
+  `agents`). No command changes its behaviour.
 - For contributors: `make test` and CI run the suite on every core, with the new
   `scripts/run-tests.py` (standard library only). Each test class goes to one of the
   worker processes, and each worker has its own empty home. On 18 cores the suite takes
   about 35 s, where one process took 260 s. A run fails when the results are not exactly
   the tests that discovery found, when a worker process ends early or with an exit code
   other than 0, when a class leaves a file in its home, and when a class leaves an
-  environment variable, the working directory, the umask or a signal handler of its
-  process changed. Each of these errors names the class or the test. The report shows the output of a failed test only, with the
-  command that runs that test again, and lists each skipped test with its reason and
-  each warning with its count. Not shipped in the plugin, so no version changes.
+  environment variable, the working directory or the umask of its process changed, or a
+  signal handler of its own. Each of these errors names the class or the test. The
+  report shows the output of a failed test only, with the command that runs that test
+  again, and lists each skipped test with its reason and each warning with its count.
+  Not shipped in the plugin.
 
 ### Fixed
 - Tests: the fixture of the source adapters restored the environment in `tearDown`, and a

@@ -1,7 +1,7 @@
 {
   "name": "cairn",
-  "version": "2.29.0",
-  "description": "Local, searchable memory for AI coding agents - Claude Code, Codex, Cursor & Granola, indexed on-device with QMD.",
+  "version": "2.29.1",
+  "description": "The local interop layer for AI coding agents: one searchable memory across Claude Code, Codex, Antigravity and Cursor, agent-to-agent calls, and each harness on the model you choose.",
   "author": {
     "name": "Shav Vimalendiran"
   },
@@ -16,6 +16,11 @@
     "claude-code",
     "codex",
     "cursor",
-    "granola"
+    "granola",
+    "antigravity",
+    "pi",
+    "ollama",
+    "model-endpoints",
+    "agents"
   ]
 }
