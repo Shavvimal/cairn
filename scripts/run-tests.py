@@ -33,9 +33,10 @@ reason, and each warning with the number of times it showed. ``--logs DIR`` keep
 whole output of every worker.
 
 Ctrl-C, SIGTERM and SIGHUP stop the run, unless the run started with that signal ignored
-(nohup, a background job of a script). Each worker that runs a test gets one interrupt
-from this process, so the ``finally`` blocks of the test run, and a worker that has not
-ended after a few seconds is stopped. A worker whose parent is gone ends at its next test.
+(nohup, a background job of a script). Each worker that runs a test gets one interrupt,
+from the terminal or from this process, so the ``finally`` blocks of the test run. A
+worker that has not ended after a few seconds is stopped. A worker whose parent is gone
+ends at its next test.
 
 Exit codes: 0 every test passed, 1 a test failed or a rule above was broken, 2 usage
 error, 128 + N stopped by signal N (130 for Ctrl-C).
@@ -114,6 +115,7 @@ TAIL_LINES = 20
 GRACE_S = 5.0
 EXIT_WAIT_S = 30.0
 RULE = "-" * 70
+FIXTURE = re.compile(r"setUp(?:Class|Module) \((?P<name>.+)\)")
 WARNING_LINE = re.compile(r"^(?P<where>.+:\d+): (?P<what>\w*Warning: .+)$")
 
 # One result: (test id, outcome, seconds, detail). A tuple of built-in types, because a
@@ -173,16 +175,43 @@ class Worker:
     start_dir: str
     classes: dict[str, list[unittest.TestCase]] | None = None
     own_suites: list[str] = []  # noqa: RUF012 (one process, one Worker)
-    stopping: bool = False
+    inherited: dict[int, Any] = {}  # noqa: RUF012
+    interrupted_at: float = -GRACE_S
+
+
+def on_interrupt(_signum: int, _frame: object) -> None:
+    """Ctrl-C, as Python handles it, and the time of it for on_stop."""
+    Worker.interrupted_at = time.monotonic()
+    raise KeyboardInterrupt
 
 
 def on_stop(_signum: int, _frame: object) -> None:
-    """The parent stops the run: raise KeyboardInterrupt in the test that runs, once.
-    A worker is in a process group of its own, so the parent is the only sender, and an
-    interrupt that a test sends to itself stays what Python makes of it."""
-    if not Worker.stopping:
-        Worker.stopping = True
+    """The parent stops the run: raise KeyboardInterrupt in the test that runs. After
+    Ctrl-C in a terminal the worker has its interrupt already, and a second one would cut
+    the clean-up that the first one started, so this one does nothing then."""
+    now = time.monotonic()
+    if now - Worker.interrupted_at >= GRACE_S:
+        Worker.interrupted_at = now
         raise KeyboardInterrupt
+
+
+def own_handlers() -> None:
+    Worker.inherited = {
+        int(signum): signal.getsignal(signum) for signum in (signal.SIGINT, STOP_SIGNAL)
+    }
+    # A run that started with the interrupt ignored (a background job) keeps ignoring it.
+    if Worker.inherited[signal.SIGINT] is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, on_interrupt)
+    signal.signal(STOP_SIGNAL, on_stop)
+    os.register_at_fork(after_in_child=inherited_handlers)
+
+
+def inherited_handlers() -> None:
+    """A process that a test forks is not a worker: it gets back what the worker was
+    started with. A process that a test starts as a program gets that by itself."""
+    for signum, handler in Worker.inherited.items():
+        if handler is not None:
+            signal.signal(signum, handler)
 
 
 def worker_entry(setup: str) -> int:
@@ -246,7 +275,7 @@ def worker_init(
     Worker.conn = conn
     # A process that a test starts must not hold the pipe to the parent.
     os.set_inheritable(conn.fileno(), False)
-    signal.signal(STOP_SIGNAL, on_stop)
+    own_handlers()
     Worker.home = Path(homes) / f"worker-{index}"
     Worker.home.mkdir()
     Worker.log = Path(logs) / f"worker-{index}.log"
@@ -256,12 +285,11 @@ def worker_init(
     os.environ.update(home_env(Worker.home))
     if terms is not None:
         os.environ[PRIVATE_TERMS] = terms
-    # ``python -m unittest`` has the working directory first on the path, and it shows
-    # warnings once per place. This file's own folder must not be importable by a test.
-    here = str(Path(__file__).resolve().parent)
-    sys.path[:] = [os.getcwd(), *(entry for entry in sys.path if entry != here)]
-    if not sys.warnoptions:
-        warnings.simplefilter("default")
+    # ``python -m unittest`` has the working directory first on the path. Python put the
+    # folder of this file there, and a test must not import from it by accident.
+    if sys.path and sys.path[0] == str(Path(__file__).resolve().parent):
+        del sys.path[0]
+    sys.path.insert(0, os.getcwd())
     flush()
     Worker.log_fd = os.open(Worker.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     output_to_log()
@@ -405,7 +433,12 @@ def run_class(name: str) -> tuple[list[Record], list[Record]]:
     recorder = Recorder()
     ended = ""
     try:
-        suite.run(recorder)
+        # unittest sets the warning filters at the start of a run, after every module is
+        # imported, and puts the old ones back at the end. The same here for each unit.
+        with warnings.catch_warnings():
+            if not sys.warnoptions:
+                warnings.simplefilter("default")
+            suite.run(recorder)
     except BrokenPipeError:
         raise
     except BaseException:
@@ -449,14 +482,18 @@ def skipped_by_fixture(
     unittest reports one skip for the fixture and runs none of the tests. Here each of
     those tests gets the skip, so the count of results stays the count of tests."""
     skips = [record for record in others if record[1] == SKIP]
-    if not skips:
-        return
     not_run = ids - collections.Counter(record[0] for record in tests)
-    if not not_run:
-        return
-    fixture, _, _, reason = skips[0]
-    tests.extend((name, SKIP, 0.0, f"{fixture}: {reason}") for name in not_run.elements())
-    others[:] = [record for record in others if record[1] != SKIP]
+    used = []
+    for name in not_run.elements():
+        # unittest names the fixture "setUpClass (module.Class)" or "setUpModule (module)".
+        # A class fixture is the closer one, so it is asked first.
+        for fixture, _, _, reason in sorted(skips, key=lambda record: -len(record[0])):
+            guarded = FIXTURE.fullmatch(fixture)
+            if guarded and name.startswith(guarded["name"] + "."):
+                tests.append((name, SKIP, 0.0, f"{fixture}: {reason}"))
+                used.append(fixture)
+                break
+    others[:] = [record for record in others if record[1] != SKIP or record[0] not in used]
 
 
 @dataclass
@@ -503,14 +540,12 @@ def restore_process(before: ProcessState) -> list[str]:
         now_handler = signal.getsignal(signum)
         if now_handler is handler:
             continue
-        if handler is on_stop and now_handler is signal.SIG_DFL:
-            # A library that takes a handler away sets the default of the system
-            # (asyncio does). For the stop signal of this file that is no fault.
-            signal.signal(signum, handler)
-            continue
-        changed.append(f"handler of {signal.Signals(signum).name}")
         with contextlib.suppress(OSError, ValueError, TypeError):
             signal.signal(signum, handler)
+        # A library that takes its handler away again sets the default of the system,
+        # not the handler that was there (asyncio does). That is put back and is no fault.
+        if now_handler not in (signal.SIG_DFL, signal.default_int_handler):
+            changed.append(f"handler of {signal.Signals(signum).name}")
     return changed
 
 
@@ -551,8 +586,18 @@ class Stopped(Exception):
         self.signum = signum
 
 
+class Stop:
+    """The signal that stops this run: 0 while it runs, -1 once it ends by itself."""
+
+    signum = 0
+
+
 def on_signal(signum: int, _frame: object) -> None:
-    raise Stopped(signum)
+    """The first signal stops the run. A later one changes nothing, because the stop is
+    on its way and must not be cut."""
+    if Stop.signum == 0:
+        Stop.signum = signum
+        raise Stopped(signum)
 
 
 def cores() -> int:
@@ -663,23 +708,27 @@ def main(argv: list[str] | None = None) -> int:
     homes.mkdir()
     logs.mkdir()
     slots: list[Slot] = []
-    for handled in (signal.SIGTERM, signal.SIGHUP):
-        # A run that started with a signal ignored (nohup) goes on ignoring it.
+    for handled in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        # A run that started with a signal ignored (nohup, a background job) goes on
+        # ignoring it.
         if signal.getsignal(handled) is not signal.SIG_IGN:
             signal.signal(handled, on_signal)
     try:
         return run(args, args.jobs or cores(), homes, logs, slots)
-    except (KeyboardInterrupt, Stopped) as stop:
-        ignore_signals()
-        signum = stop.signum if isinstance(stop, Stopped) else int(signal.SIGINT)
-        say(f"\n{PROG}: stopped by signal {signum}")
-        for slot in slots:
-            if slot.job:
-                say(f"{PROG}: worker {slot.index} was in {slot.doing}")
+    except Stopped as stop:
         stop_workers(slots)
-        return 128 + signum
+        try:
+            say(f"\n{PROG}: stopped by signal {stop.signum}")
+            for slot in slots:
+                if slot.job:
+                    say(f"{PROG}: worker {slot.index} was in {slot.doing}")
+        except OSError:
+            # A hang-up can mean that the terminal is gone. Python must not fail on it
+            # again when it ends, or the exit code would not be that of the signal.
+            sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+        return 128 + stop.signum
     finally:
-        ignore_signals()
+        Stop.signum = Stop.signum or -1  # a signal from here on changes nothing
         for slot in slots:
             if slot.proc.poll() is None:
                 slot.proc.kill()
@@ -691,16 +740,11 @@ def main(argv: list[str] | None = None) -> int:
             shutil.rmtree(root, ignore_errors=True)
 
 
-def ignore_signals() -> None:
-    """From here on the run ends by itself, so one more signal must not cut the clean-up."""
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, signal.SIG_IGN)
-
-
 def stop_workers(slots: list[Slot]) -> None:
     """Send each worker that runs a class the stop signal, so the test can clean up, then
-    wait. The caller stops the ones that have not ended. A worker with no class, or one
-    that is still starting, ends when its pipe closes."""
+    wait. The caller stops the ones that have not ended. A worker that the terminal has
+    interrupted already takes no second interrupt (see on_stop). A worker with no class,
+    or one that is still starting, ends when its pipe closes."""
     for slot in slots:
         with contextlib.suppress(EOFError, OSError):
             while slot.conn.poll(0):  # what it sent and this process has not read yet
@@ -730,11 +774,11 @@ def run(args: argparse.Namespace, jobs: int, homes: Path, logs: Path, slots: lis
             "start_dir": args.start_dir,
             "terms": terms,
         }
-        # A plain process of this file, with the options of this interpreter (-W, -X, -O).
-        # The standard library has one function that lists them, and it is what
-        # multiprocessing calls. Standard input is empty, so a test that reads it does not
-        # wait for a person. The process group is its own, so Ctrl-C in a terminal reaches
-        # this process only, and a worker gets its one stop signal from here.
+        # A plain process of this file, in the process group of this one, so a terminal
+        # reaches it and the processes of its tests as it reaches one process. It gets the
+        # interpreter options that the standard library passes on to a child (-W, -O, -B,
+        # -I and most of -X): one function lists them, and multiprocessing calls it too.
+        # Standard input is empty, so a test that reads it does not wait for a person.
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -745,7 +789,6 @@ def run(args: argparse.Namespace, jobs: int, homes: Path, logs: Path, slots: lis
             ],
             pass_fds=(theirs.fileno(),),
             stdin=subprocess.DEVNULL,
-            process_group=0,
         )
         theirs.close()
         slots.append(Slot(index, proc, ours))

@@ -160,8 +160,12 @@ class RunnerFixture(unittest.TestCase):
     def stop_everything(self, proc: subprocess.Popen[str]) -> None:
         """When a test ends, nothing of the script may stay, also after a failure."""
         for pid in [proc.pid, *self.workers()]:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
+            self.kill(pid)
+
+    @staticmethod
+    def kill(pid: int) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
 
     def workers(self) -> list[int]:
         """The workers that run a test: each test of WAITS and STUBBORN names its process."""
@@ -176,8 +180,15 @@ class RunnerFixture(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f"waited {DEADLINE_S}s for {what}")
             time.sleep(0.01)
 
-    def wait_for_workers(self, count: int) -> list[int]:
-        self.wait_for(f"{count} workers to start a test", lambda: len(self.workers()) == count)
+    def wait_for_workers(self, proc: subprocess.Popen[str], count: int) -> list[int]:
+        """The workers, once ``count`` of them run a test. A script that has ended will
+        start none, so that fails at once and not after the deadline."""
+
+        def ready() -> bool:
+            self.assertIsNone(proc.poll(), "the script ended before its tests started")
+            return len(self.workers()) == count
+
+        self.wait_for(f"{count} workers to start a test", ready)
         return self.workers()
 
     @staticmethod
@@ -487,6 +498,91 @@ class TestFailuresShow(RunnerFixture):
         self.assertIn("Ran 3 tests in ", done.stdout)
         self.assertEqual(done.stdout.splitlines()[-1], "OK (skipped=3)")
 
+    def test_a_skip_in_a_module_unit_goes_to_the_tests_of_its_own_class_only(self):
+        self.write(
+            "test_unit.py",
+            """\
+            import unittest
+
+
+            def tearDownModule():
+                pass
+
+
+            class ATest(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("no rg")
+
+                def test_a(self):
+                    pass
+
+
+            class BTest(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("no node")
+
+                def test_b(self):
+                    pass
+
+
+            class CTest(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise RuntimeError("broke")
+
+                def test_c(self):
+                    pass
+            """,
+        )
+        done = self.run_suite()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("Skipped (2):", done.stdout)
+        self.assertIn("  test_unit.ATest.test_a: setUpClass (test_unit.ATest): no rg", done.stdout)
+        self.assertIn(
+            "  test_unit.BTest.test_b: setUpClass (test_unit.BTest): no node", done.stdout
+        )
+        self.assertIn("1 tests gave no result: test_unit.CTest.test_c", done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], "FAILED (errors=1, skipped=2, problems=1)")
+
+    def test_a_warning_filter_that_a_module_sets_at_import_does_not_hide_a_warning(self):
+        # unittest sets its filters after the imports, so such a module changes nothing.
+        self.write(
+            "test_quiet.py",
+            """\
+            import unittest
+            import warnings
+
+            warnings.simplefilter("ignore")
+
+
+            class QuietTest(unittest.TestCase):
+                def test_warns(self):
+                    warnings.warn("the old way", DeprecationWarning)
+            """,
+        )
+        done = self.run_suite()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("DeprecationWarning: the old way", done.stdout)
+
+    def test_a_folder_on_pythonpath_stays_importable_when_it_holds_the_script(self):
+        self.write(
+            "test_path.py",
+            """\
+            import importlib.util
+            import unittest
+
+
+            class PathTest(unittest.TestCase):
+                def test_finds_a_module_of_that_folder(self):
+                    self.assertIsNotNone(importlib.util.find_spec("sync_plugin_manifest"))
+            """,
+        )
+        self.env["PYTHONPATH"] = str(SCRIPT.parent)
+        done = self.run_suite()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_a_warning_shows_once_with_its_count(self):
         self.write(
             "test_warn.py",
@@ -591,10 +687,18 @@ class TestFailuresShow(RunnerFixture):
                     self.assertEqual(len(sys.argv), 1, sys.argv)
                     self.assertEqual(multiprocessing.current_process().name, "MainProcess")
                     self.assertIsNone(multiprocessing.parent_process())
-                    self.assertEqual(sys.stdin.read(), "")
+                    self.assertEqual(sys.stdin.read(), "", "a test does not read the terminal")
             """,
         )
-        done = self.run_suite()
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "--jobs", "2"],
+            cwd=self.tmp,
+            env=self.env,
+            input="typed by a person\n",
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_test_can_choose_the_start_method_of_its_own_processes(self):
@@ -1075,7 +1179,7 @@ class TestStopping(RunnerFixture):
         exit code 128 + N, each test ran its finally block, and no worker is left."""
         self.write("test_wait.py", WAITS)
         proc = self.start_suite(ignored=ignored)
-        workers = self.wait_for_workers(2)
+        workers = self.wait_for_workers(proc, 2)
         if to_group:
             os.killpg(proc.pid, signum)
         else:
@@ -1099,9 +1203,59 @@ class TestStopping(RunnerFixture):
         self.stopped_by(signal.SIGINT)
 
     def test_ctrl_c_in_a_terminal_stops_the_run(self):
-        # A terminal sends the interrupt to the process group of the script. A worker is
-        # in a group of its own, so it gets one stop signal, from the script.
+        # A terminal sends the interrupt to the whole process group, so a worker gets it
+        # from the terminal and the stop signal from the script. It must take one only:
+        # the finally block of the test takes 0.3 s, and a second one would cut it.
         self.stopped_by(signal.SIGINT, to_group=True)
+
+    def test_sigterm_to_the_whole_group_stops_the_run(self):
+        self.stopped_by(signal.SIGTERM, to_group=True)
+
+    def test_ctrl_c_reaches_the_processes_that_a_test_started(self):
+        # As in one process: the terminal signals the group, and the child is in it.
+        self.write(
+            "test_child.py",
+            """\
+            import os
+            import subprocess
+            import sys
+            import unittest
+            from pathlib import Path
+
+            MARKS = Path(os.environ["MARKS"])
+            # Longer than any deadline of these tests: the child must not end by itself.
+            CHILD = "import time\\ntime.sleep(600)\\n"
+
+
+            class ChildTest(unittest.TestCase):
+                def test_waits_for_a_child(self):
+                    with subprocess.Popen([sys.executable, "-c", CHILD]) as child:
+                        (MARKS / f"child-{child.pid}").write_text("x")
+                        (MARKS / f"pid-{os.getpid()}").write_text("x")
+                        child.wait()
+            """,
+        )
+        proc = self.start_suite()
+        workers = self.wait_for_workers(proc, 1)
+        children = [int(path.name.removeprefix("child-")) for path in self.tmp.glob("child-*")]
+        self.addCleanup(lambda: [self.kill(pid) for pid in children])
+        os.killpg(proc.pid, signal.SIGINT)
+        out, _ = proc.communicate(timeout=DEADLINE_S)
+        self.assertEqual(proc.returncode, 130, out)
+        self.assertEqual(len(children), 1)
+        self.wait_until_gone(workers + children)
+
+    def test_a_hang_up_with_the_terminal_gone_still_stops_the_run_cleanly(self):
+        self.write("test_wait.py", WAITS)
+        proc = self.start_suite()
+        workers = self.wait_for_workers(proc, 2)
+        assert proc.stdout is not None
+        proc.stdout.close()  # whatever the script prints now fails
+        os.kill(proc.pid, signal.SIGHUP)
+        self.assertEqual(proc.wait(timeout=DEADLINE_S), 129)
+        self.wait_until_gone(workers)
+        self.assertEqual(sorted(self.cleaned()), sorted(workers), "each finally block ran")
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_sigterm_stops_a_run_that_started_with_the_interrupt_ignored(self):
         # A shell starts a background job of a script with the interrupt ignored.
@@ -1111,7 +1265,7 @@ class TestStopping(RunnerFixture):
         # nohup ignores the hang-up, and a background job of a script the interrupt.
         self.write("test_wait.py", WAITS)
         proc = self.start_suite(ignored="SIGINT,SIGHUP")
-        workers = self.wait_for_workers(2)
+        workers = self.wait_for_workers(proc, 2)
         for signum in (signal.SIGINT, signal.SIGHUP):
             os.killpg(proc.pid, signum)
             for worker in workers:
@@ -1122,12 +1276,16 @@ class TestStopping(RunnerFixture):
         self.assertIn("Ran 2 tests in ", out)
         self.assertEqual(out.splitlines()[-1], "OK")
 
-    def test_a_second_sigterm_does_not_cut_the_stop_short(self):
+    def test_more_signals_do_not_cut_the_stop_short(self):
+        # Two at once, as "timeout" and a tool in front of the script send them, and one
+        # more while the script waits for its worker.
         self.write("test_stubborn.py", STUBBORN)
         proc = self.start_suite()
-        workers = self.wait_for_workers(1)
+        workers = self.wait_for_workers(proc, 1)
+        os.kill(proc.pid, signal.SIGTERM)
         os.kill(proc.pid, signal.SIGTERM)
         self.wait_for("the worker to take the interrupt", (self.tmp / "caught").exists)
+        os.kill(proc.pid, signal.SIGINT)
         os.kill(proc.pid, signal.SIGTERM)
         out, _ = proc.communicate(timeout=DEADLINE_S)
         self.assertEqual(proc.returncode, 143, out)
@@ -1138,12 +1296,41 @@ class TestStopping(RunnerFixture):
     def test_workers_end_when_the_script_is_killed(self):
         self.write("test_wait.py", WAITS)
         proc = self.start_suite()
-        workers = self.wait_for_workers(2)
+        workers = self.wait_for_workers(proc, 2)
         os.kill(proc.pid, signal.SIGKILL)
         proc.wait(timeout=DEADLINE_S)
         # Each worker ends at the end of its test, when it finds nobody to give the result to.
         (self.tmp / "release").write_text("x")
         self.wait_until_gone(workers)
+
+    def test_a_process_that_a_test_forks_handles_signals_as_the_system_does(self):
+        # The handlers of a worker must not go into a forked child: multiprocessing ends
+        # such a child with SIGTERM and expects that it dies of it.
+        self.write(
+            "test_fork.py",
+            """\
+            import os
+            import signal
+            import unittest
+
+
+            class ForkTest(unittest.TestCase):
+                def test_the_child_dies_of_sigterm(self):
+                    ready, tell = os.pipe()
+                    child = os.fork()
+                    if child == 0:
+                        os.write(tell, b"x")  # the child is past fork and handles signals
+                        signal.pause()
+                        os._exit(0)
+                    os.read(ready, 1)
+                    os.kill(child, signal.SIGTERM)
+                    _, status = os.waitpid(child, 0)
+                    self.assertTrue(os.WIFSIGNALED(status), status)
+                    self.assertEqual(os.WTERMSIG(status), signal.SIGTERM)
+            """,
+        )
+        done = self.run_suite()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_test_gets_the_interrupt_that_it_sends_to_itself_every_time(self):
         self.write(

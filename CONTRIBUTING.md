@@ -176,9 +176,10 @@ Ctrl-C, `SIGTERM` and `SIGHUP` stop the run, unless the run started with that si
 ignored (`nohup`, or a background job of a script). The test that runs gets one
 `KeyboardInterrupt`, so its `finally` blocks and `with` blocks run. `tearDown` and the
 `addCleanup` functions do not run after an interrupt: `unittest` skips them, as it does
-in one process. A worker that has not ended after 5 s is stopped. Each worker is in a
-process group of its own, so a signal to the group of the script reaches the script
-only. A worker whose parent process is gone ends at its next test.
+in one process. A worker that has not ended after 5 s is stopped. The workers are in the
+process group of the script, so a terminal reaches them and the processes of their
+tests as it reaches one process. A worker whose parent process is gone ends at its next
+test.
 
 ### Recording harness evidence
 
