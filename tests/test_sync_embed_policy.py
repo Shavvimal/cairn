@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime
@@ -327,7 +328,11 @@ class TestLoop(EmbedFixture):
     def test_embed_exit_code_fails_the_step_but_verify_decides_the_outcome(self):
         self.scenario(embed={"out": "", "rc": 2})
         self.assertEqual(self.run_sync("--nightly"), 1)
-        self.assertIn("[qmd-embed] FAILED (0.0s) - exit 2", self.log_text)
+        # The duration is that of a real process, so it is not always 0.0. It is still a
+        # duration: a clock time in its place would be far over a minute.
+        found = re.search(r"\[qmd-embed\] FAILED \((\d+\.\d)s\) - exit 2", self.log_text)
+        assert found is not None, self.log_text
+        self.assertLess(float(found.group(1)), 60)
         self.assertIn("failed steps: qmd-embed\n", self.log_text)
         stamp = qmd.read_embed_stamp()
         assert stamp is not None

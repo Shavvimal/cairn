@@ -108,16 +108,87 @@ Two things hold this:
   every process it starts. The engine keeps lock files under `HOME` and its receipts,
   catalogs and stamps under the `XDG_*` directories, so a fixture that sets only some of
   the five leaves the rest in the real home.
-- `make test` (and so `make check`) runs the suite with the same five variables set to
-  an empty temporary directory, and fails with `tests left files in HOME:` and the paths
-  when a test leaves anything there. CI runs the suite in the runner's own home and
-  checks afterwards that `~/.local/state/cairn` and `~/.cache/cairn` do not exist. A fixture that forgot a variable shows
-  as that error, not as files in a real home. The private-terms list of the hygiene
-  test is the one file read from the real home; `make test` passes its path in
-  `CAIRN_PRIVATE_TERMS`.
+- `make test` (and so `make check`) gives each worker process of the suite its own
+  empty temporary home, with the same five variables set. A class that leaves anything
+  there fails with `left files in HOME:`, the paths and the name of the class. A file
+  that appears later, from a process that a test left running, fails the run at the end
+  with `tests left files in HOME:`. CI runs the same command, and checks afterwards that
+  `~/.local/state/cairn` and `~/.cache/cairn` do not exist in the runner's own home. A
+  fixture that forgot a variable shows as that error, not as files in a real home. The
+  private-terms list of the hygiene test is the one file read from the real home; the
+  test script passes its path in `CAIRN_PRIVATE_TERMS`.
 
 A single test run by hand (`python -m unittest tests.test_x`) has only the first of the
 two, so write the fixture first.
+
+### The suite runs in parallel
+
+`make test` runs `scripts/run-tests.py`. The script finds the tests as
+`python -m unittest discover -s tests` does, starts one worker process for each core and
+gives each test class to the next free worker. The tests of a class keep their order and
+stay in one process. A module with a `setUpModule` or a `tearDownModule` goes to one worker
+as a whole, so that fixture runs once. On 18 cores the suite takes about 35 s, where one process took
+260 s (1,841 tests, 2026-12-31).
+
+Which classes share a process changes from run to run. So a test must pass whatever ran
+before it, and while other tests run in other processes:
+
+- It writes only under its own temporary directory, never to a fixed path such as
+  `/tmp/cairn-test`.
+- It listens on port 0 and reads the port that the system gave it.
+- It waits for a state (a file, a line of output, an exit) with a deadline that fails
+  the test. It does not sleep for a fixed time and then assert, and it does not expect
+  an exact duration in a text, because on a loaded machine a process can be slower.
+- It leaves its process as it found it. A fixture undoes each change of an environment
+  variable, the working directory, the umask or a signal handler with `addCleanup`, for example
+  `patch.dict(os.environ, ...)` started in `setUp` and stopped with
+  `self.addCleanup(patcher.stop)`. Clean-ups run after `tearDown` and in reverse order,
+  so a fixture built on another fixture is undone first. A base fixture that restores in
+  `tearDown` gets this order wrong when a subclass adds a patch.
+- It does not need a test of another class to run first.
+
+The script checks what it can on every run, and each error names the class or the test.
+It cannot see other state that a class leaves in its process, such as a module attribute
+or a filled cache (`config.get_config` is one), so a fixture clears those itself. A signal
+handler that a class leaves at the default of the system is put back with no error,
+because a library that takes its handler away again does that (`asyncio`).
+
+| The run fails when | The error says |
+|---|---|
+| a test that discovery found gives no result, or a result arrives that discovery did not ask for | `N tests gave no result: ...` |
+| a class leaves a file in the home of its worker | `left files in HOME:` and the paths |
+| a class leaves an environment variable, the working directory or the umask changed, or leaves a signal handler of its own or an ignored signal (the worker then puts the old state back) | `(the process after the class)` and the names of the variables, never their values |
+| `load_tests` of a test module returns a suite class of its own, whose `run` method no worker would call | `(a suite class of a test module)` |
+| a worker process ends while it runs a test | `worker N ended with exit code C while it ran ...`; the other workers go on |
+| a worker process ends with an exit code other than 0 after its last class | `worker N ended with exit code C after its last class` |
+| a fixture ends the process with `sys.exit`, also with code 0 | `outside a test, the class ended with:` |
+
+The report shows the output of a test only when that test fails, under its traceback,
+with the command that runs that one test again. After a failure it also names the
+classes that the same process ran before. If the test passes alone, run it after those
+classes in one process, for example
+`uv run python -m unittest tests.test_a.FirstTest tests.test_b.FailingTest`. Every run
+ends with each skipped test and its reason, and with each warning and the number of
+times it showed. A test that still runs after 60 s is named while it runs.
+
+Options: `--jobs 1` runs the classes one after another, `--durations 20` lists the 20
+slowest tests, `--logs DIR` keeps the whole output of every worker in `DIR`, and
+`--grace SECONDS` sets how long a worker gets to end after a signal (5 s).
+
+Ctrl-C, `SIGTERM` and `SIGHUP` stop the run, unless the run started with that signal
+ignored (`nohup`, or a background job of a script). A worker handles signals as one
+Python process does, because the script installs nothing in it:
+
+- Ctrl-C in a terminal goes to the script and to the workers. Each test gets one
+  `KeyboardInterrupt`, so its `finally` blocks and `with` blocks run. `tearDown` and the
+  `addCleanup` functions do not run after an interrupt: `unittest` skips them.
+- `SIGTERM` or `SIGHUP` to the script: the script sends each worker that runs a test
+  one interrupt, with the same effect. One process would end at once.
+- An interrupt to the script alone (`kill -INT` with its process id) does not reach the
+  workers. A test that does not end in 5 s is then stopped.
+
+A worker that has not ended after 5 s is stopped, and a worker whose parent process is
+gone ends at its next test.
 
 ### Recording harness evidence
 

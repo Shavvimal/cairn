@@ -15,6 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   README changed in the same way in the change before this one. The Claude Code plugin
   manifest gets five more keywords (`antigravity`, `pi`, `ollama`, `model-endpoints`,
   `agents`). No command changes its behaviour.
+- For contributors: `make test` and CI run the suite on every core, with the new
+  `scripts/run-tests.py` (standard library only). Each test class goes to one of the
+  worker processes, and each worker has its own empty home. On 18 cores the suite takes
+  about 35 s, where one process took 260 s. A run fails when the results are not exactly
+  the tests that discovery found, when a worker process ends early or with an exit code
+  other than 0, when a class leaves a file in its home, and when a class leaves an
+  environment variable, the working directory or the umask of its process changed, or a
+  signal handler of its own. Each of these errors names the class or the test. The
+  report shows the output of a failed test only, with the command that runs that test
+  again, and lists each skipped test with its reason and each warning with its count.
+  Not shipped in the plugin.
+
+### Fixed
+- Tests: the fixture of the source adapters restored the environment in `tearDown`, and a
+  fixture built on it restored an older copy afterwards. So five classes of
+  `tests/test_subagents_codex.py` left `HOME` and the four `XDG_*` variables pointing
+  at a deleted directory for every later test of the process. The fixture now undoes each
+  change with `addCleanup`, in reverse order.
+- Tests: one test of the embed step expected the text `FAILED (0.0s)`, and failed when the
+  stub process took 0.05 s or more. It now accepts any duration under a minute.
 
 ## [2.29.0]
 
