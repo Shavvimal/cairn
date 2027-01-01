@@ -65,6 +65,9 @@ class DiscriminationScriptTests(unittest.TestCase):
         self.scratch.mkdir()
         self.env["TMPDIR"] = str(self.scratch)
         self.git("init", "-q", "-b", "main")
+        # A commit starts `git maintenance run --auto --detach` in the background. Its lock
+        # file (.git/objects/maintenance.lock) can be in one tree_digest and not in the next.
+        self.git("config", "maintenance.auto", "false")
         self.write("src/demo/__init__.py", BASE_CODE)
         self.write("tests/__init__.py", "")
         self.write(".gitignore", "__pycache__/\n")
